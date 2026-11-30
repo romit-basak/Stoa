@@ -9,6 +9,7 @@ Code: `src/simulation/forecast.py` (the method) and `src/simulation/forecast_run
 1. **How many:** the spec's `expected_crowd`. "Sellout" is refused until venue capacities come from public data.
 2. **From where:** `arrival_modes` splits the crowd by mode. Each mode's share goes to access points near the venue:
    - train, tram and bus: the extract's stations and stops within the mode's radius, the nearest few, with platforms and bays of one place merged by name. Nearer places take more, 1 / (1 + d / 400 m);
+   - a train station is placed at its mapped entrance nearest the venue, within 150 m of the station's point, because the extract keeps each station as a single point in its middle;
    - car and rideshare: the parking and drop-off points the user confirmed on the map. A car share with no confirmed parking is refused;
    - walk and bike: graph nodes about 1 km (walk) or 1.5 km (bike) along the network from the nearest gate, equal shares.
 
@@ -40,25 +41,42 @@ A 30,000-person game at Marvel Stadium with three gates, half by train, 30% by t
 
 ## Validation: Marvel Stadium AFL games (failed, 29 November 2026)
 
-`src/simulation/forecast_validate.py` (settings `forecast_validation` in `configs/simulation.yaml`) forecasts every AFL game at Marvel Stadium in 2023 to 2026 (175 games) from its published attendance and start time, with all nine gates open, gates opening 90 minutes before the start and a 3-hour game. It scores the 12 sensors within 500 m walking distance from 2 hours before the start to 1 hour after the end: 10,777 sensor-hours. Model: the published release `rich-v3_portable-v3_teaae2634` (`stoa-flow-rich` v3).
+`src/simulation/forecast_validate.py` (settings `forecast_validation` in `configs/simulation.yaml`) forecasts every AFL game at Marvel Stadium in 2023 to 2026 (175 games) from its published attendance and start time, with all nine gates open and a 3-hour game. It scores the 12 sensors within 500 m walking distance from 2 hours before the start to 1 hour after the end. Model: the published release `rich-v3_portable-v3_teaae2634` (`stoa-flow-rich` v3). Games before 2025 (4,276 sensor-hours) choose the settings and fit one scale on the walkers; games from 2025 on (6,501 sensor-hours) are scored once.
 
-| Arrival shares (train, tram, walk) | Flow model as is | Model, event features off | Forecast mode | Forecast, walkers scaled (after 2025) |
-|---|---|---|---|---|
-| 0.6, 0.2, 0.2 | 0.353 | 0.437 | 0.615 | 0.408 |
-| 0.45, 0.3, 0.25 | 0.353 | 0.437 | 0.590 | 0.407 |
-| 0.3, 0.3, 0.4 | 0.353 | 0.437 | 0.556 | 0.409 |
+The first run (walkers routed on segment length alone, stations at their middle point, sensors seeing only their matched segment) did worse than the background with no event crowd at all: log MAE 0.56 to 0.62 against 0.44. Three fixes followed:
+- **Station exits.** Southern Cross was placed at its middle, so its walkers left along one street and crossed sensor 9 (about 1,400 an hour against an observed extra 26). Stations now start from the exit facing the venue.
+- **Sensor corridors.** A sensor counts walkers on its own segment and on segments within 20 m running the same way (within 30 degrees), so a parallel footway or carriageway isn't missed. Each route counts once per sensor.
+- **Busy-street routing.** A segment's cost can be its length times (median prediction / its prediction) ^ alpha, clipped to 0.25 to 4, using the flow model's prediction for a Saturday evening with the event features off, so walkers favour streets that are busy anyway.
 
-Log MAE on the hourly counts. The scale on the walkers, fitted on games before 2025, came out at 0.025: the best fit almost switches them off. The forecast mode's walkers don't correlate with the observed extra traffic over the background (correlation -0.02 to 0.02), while the flow model's own event bump does (0.66). The flow model is scored in-sample here (it was trained on these sensors and days), so it is an optimistic bar, but the forecast mode misses it by a wide margin under every arrival scenario.
+Tuning, on the games before 2025 with balanced shares: distance decay 400 m or 150 m, gates opening 90 or 120 minutes before the start, and alpha 0, 0.5 or 1. The best was 150 m, 120 minutes and alpha 0.5, though all twelve settings scored within about 0.005 of each other after scaling. Alpha 0.5 doubled the walkers' correlation with the observed extra traffic (0.21, against 0.11 at alpha 0 and 0.07 at alpha 1).
 
-What went wrong, from the sensor-by-sensor breakdown (balanced scenario):
-- **Where.** The walkers pile onto two sensors (9 and 164; on average about 1,400 and 900 an hour, against observed extra traffic of about 26 and 54), and almost none reach the sensors that see the crowd: sensor 58 (+409 an hour on average), 135 (+258), 77 (+204) and 12 (+195). Shortest paths from the gates to the access points don't follow the streets the crowd uses, or they run on parallel segments next to the sensors' own.
-- **When.** Roughly right: averaged over sensors, the observed counts and the walkers both peak in the hour before the start and about 3 hours after it. The observed rise starts earlier, 2 hours before the start, than gates opening 90 minutes before allows.
-- **How many.** On average the walkers add about twice the observed extra traffic at the sensors they reach.
+Scored on the games from 2025 on, log MAE on the hourly counts:
 
-So the forecast mode isn't fit to show planners yet. Next steps, in order:
-1. Check the routes against the sensors' positions: count walkers on segments within a few metres of each sensor, not only its matched segment, and see where the Southern Cross and Bourke Street bridge flows go.
-2. Route choice from the flow model: weight each segment's cost by how busy the model predicts it is, so walkers prefer the streets crowds actually use, and test that against the same games.
-3. Earlier arrivals, and access-point weights from the data (the observed extra traffic per sensor) rather than distance alone, with the shares fitted before 2025 and scored after.
+| Arrival shares (train, tram, walk) | Flow model as is | Model, event features off | Forecast mode (scaled) | Forecast mode (unscaled) | Correlation with extra traffic: walkers / model |
+|---|---|---|---|---|---|
+| 0.6, 0.2, 0.2 | 0.349 | 0.422 | 0.414 | 0.572 | 0.25 / 0.63 |
+| 0.45, 0.3, 0.25 | 0.349 | 0.422 | 0.413 | 0.563 | 0.25 / 0.63 |
+| 0.3, 0.3, 0.4 | 0.349 | 0.422 | 0.412 | 0.573 | 0.26 / 0.63 |
+
+The fitted scale on the walkers is about 0.02 in every scenario (fitted on a log grid from 0.0001 to 2, so it is a real optimum, not the grid's floor). In other words, the best use of the walkers is to count about one in fifty of them. Scaled that far down, they improve on the background by about 0.01, a quarter of the gap between the background and the flow model. Unscaled, as a planner would see them, they are worse than no event crowd at all. The flow model is scored in-sample here (it was trained on these sensors and days), so it is an optimistic bar, but the forecast mode stays well short of it.
+
+Where the walkers go is still the main problem. Average walkers an hour against the observed extra traffic over the background (balanced scenario, all 175 games, walkers unscaled):
+
+| Sensor | Walkers | Observed extra |
+|---|---|---|
+| 134 | 2,443 | 87 |
+| 78 | 1,129 | 36 |
+| 58 | 1,079 | 409 |
+| 12 | 266 | 195 |
+| 77 | 76 | 204 |
+| 135 | 76 | 258 |
+| 9, 10, 164 | 0 | 26, 36, 54 |
+
+The routes now reach sensor 58, which sees the most extra traffic, but they overload 134 and 78 and largely miss 135 and 77. A single scale can't fix that: it shrinks the overloaded sensors and the missed ones together.
+
+So the forecast mode isn't fit to show planners yet, and the tuned settings aren't the defaults in `forecast`. Next, in order:
+1. Access-point shares learned from the data: keep the access points' relative weights from distance, and fit how much each mode's points carry (a free share per mode) on the games before 2025. The microsimulation work found fitted destination shares swing from seed to seed at Melbourne Park, so check that these are identified and stable over three seeds before trusting them.
+2. If that still leaves 134 and 78 overloaded, look at which access points feed them and whether the routes cross the rail yards or the Bourke Street bridge where people don't walk.
 
 The flow model's own event features remain the better forecast for these sensors in the meantime.
 

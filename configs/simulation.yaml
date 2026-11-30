@@ -105,7 +105,9 @@ forecast:
   max_points: 4
   distance_decay_m: 400
   access:
-    train: {transit_modes: [rail_station], radius_m: 1500}
+    # Train: the extract keeps a station as one point, its middle, so the access point is
+    # the station's mapped entrance nearest the venue, within exit_radius_m of that point.
+    train: {transit_modes: [rail_station], radius_m: 1500, exit_radius_m: 150}
     tram: {transit_modes: [tram_stop], radius_m: 800}
     bus: {transit_modes: [bus_stop], radius_m: 600}
     walk: {ring_m: 1000, width_m: 150}
@@ -138,6 +140,22 @@ forecast_validation:
   hours_before: 2
   hours_after: 1
   split_date: "2025-01-01"
+  # A sensor sees walkers on its own segment and on segments within corridor_m of it that run
+  # within corridor_bearing_deg of the same direction (a parallel footway or carriageway);
+  # each route counts once per sensor.
+  corridor_m: 20
+  corridor_bearing_deg: 30
+  # Route choice can favour streets the flow model predicts are busy: a segment's cost is
+  # its length x (median prediction / its prediction) ^ route_alpha, clipped to 0.25-4,
+  # with predictions at this hour (a Saturday evening, event features off).
+  route_reference_hour: "2024-05-04 18:00"
+  # Settings tried on the games before split_date (balanced shares); the one with the lowest
+  # log MAE there, after its fitted scale, is scored on the games after.
+  tuning:
+    distance_decay_m: [400, 150]
+    gates_open_minutes: [90, 120]
+    route_alpha: [0.0, 0.5, 1.0]
+  tuning_scenario: balanced
   # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
   share_scenarios:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}

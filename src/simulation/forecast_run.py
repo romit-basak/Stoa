@@ -62,6 +62,29 @@ def transit_table(path: Path, crs: Any) -> pd.DataFrame:
     return pd.DataFrame({"name": t["name"], "mode": t["mode"], "x": pt.x, "y": pt.y})
 
 
+def point_table(path: Path, crs: Any) -> pd.DataFrame:
+    """x, y of every feature in an extract layer (site CRS)."""
+    g = gpd.read_parquet(path).to_crs(crs)
+    pt = g.geometry.representative_point()
+    return pd.DataFrame({"x": pt.x.to_numpy(), "y": pt.y.to_numpy()})
+
+
+def access_transit(site: str, crs: Any, fcfg: dict[str, Any], venue_xy) -> pd.DataFrame:
+    """The transit layer, with stations moved to their exit facing the venue."""
+    transit = transit_table(REPO_ROOT / fcfg["transit_layer"].format(site=site), crs)
+    train = fcfg["access"]["train"]
+    entrances = point_table(
+        REPO_ROOT / f"data/interim/osm/{site}/entrances.parquet", crs
+    )
+    return fc.exits_towards(
+        transit,
+        entrances,
+        venue_xy,
+        train["transit_modes"],
+        train.get("exit_radius_m", 0),
+    )
+
+
 def osm_points(paths: list[Path], crs: Any) -> dict[str, tuple[float, float]]:
     """'node/123' -> x, y for the extract's entrances and stops, to place confirmed gates."""
     out: dict[str, tuple[float, float]] = {}
@@ -210,7 +233,7 @@ def main() -> None:
     plan = plan_from_spec(
         spec, dt.date.fromisoformat(args.today), site_cfg["timezone"], locate, ids, tree
     )
-    transit = transit_table(REPO_ROOT / fcfg["transit_layer"].format(site=site), crs)
+    transit = access_transit(site, crs, fcfg, venue_xy)
 
     background = None
     if args.model_uri:

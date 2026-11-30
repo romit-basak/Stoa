@@ -98,6 +98,33 @@ def snap(xy: np.ndarray, ids: np.ndarray, tree: cKDTree) -> list[Any]:
     return [ids[i] for i in np.atleast_1d(idx)]
 
 
+def exits_towards(
+    transit: pd.DataFrame,
+    entrances: pd.DataFrame,
+    venue_xy: tuple[float, float],
+    modes: list[str],
+    radius_m: float,
+) -> pd.DataFrame:
+    """Move each station of `modes` to its mapped entrance nearest the venue.
+
+    The extract keeps a station as one point, its middle. People leave by the exit facing
+    where they're going, so a station's access point is the entrance within `radius_m` of
+    that point that is nearest the venue; a station with no entrance in reach stays put.
+    `entrances` has x, y in the site CRS.
+    """
+    out = transit.copy()
+    if entrances.empty:
+        return out
+    ex, ey = entrances["x"].to_numpy(), entrances["y"].to_numpy()
+    to_venue = np.hypot(ex - venue_xy[0], ey - venue_xy[1])
+    for i in out.index[out["mode"].isin(modes)]:
+        near = np.hypot(ex - out.at[i, "x"], ey - out.at[i, "y"]) <= radius_m
+        if near.any():
+            j = np.flatnonzero(near)[np.argmin(to_venue[near])]
+            out.at[i, "x"], out.at[i, "y"] = ex[j], ey[j]
+    return out
+
+
 def transit_points(
     transit: pd.DataFrame,
     venue_xy: tuple[float, float],
@@ -229,21 +256,30 @@ def sample_routes(
     draws: int,
     noise: float,
     seed: int,
+    cost_factor: dict[str, float] | None = None,
 ) -> list[walkers.Route]:
     """Distinct routes from the nearest gate to every origin, from noisy shortest paths.
 
     The same idea as walkers.sample_routes, but one search per draw reaches every origin
     (walkers.sample_routes runs one per origin per draw, too slow for a walk-in ring of
-    hundreds of nodes). Routes start at the gate.
+    hundreds of nodes). Routes start at the gate. `cost_factor` multiplies a segment's
+    length in the cost (below 1 makes it more attractive); missing segments keep 1.
     """
     rng = np.random.default_rng(seed)
     edges = list(graph.edges())
+    base = np.array(
+        [
+            graph[u][v]["length_m"]
+            * (cost_factor or {}).get(graph[u][v]["segment_id"], 1.0)
+            for u, v in edges
+        ]
+    )
     seen: set[tuple[str, tuple]] = set()
     routes = []
     for _ in range(draws):
         factor = 1.0 + noise * rng.random(len(edges))
-        for (u, v), f in zip(edges, factor):
-            graph[u][v]["_cost"] = graph[u][v]["length_m"] * f
+        for (u, v), c in zip(edges, base * factor):
+            graph[u][v]["_cost"] = c
         _, paths = nx.multi_source_dijkstra(graph, set(gates), weight="_cost")
         for name, node in origins.items():
             path = paths.get(node)
@@ -341,6 +377,7 @@ def forecast(
     cfg: dict[str, Any],
     ends: dict[Any, tuple[float, float]],
     background: Background | None = None,
+    cost_factor: dict[str, float] | None = None,
 ) -> Forecast:
     """The event crowd's walk in and out, per segment and block, plus the background."""
     ids, tree = node_index(ends)
@@ -353,6 +390,7 @@ def forecast(
         cfg["route_draws"],
         cfg["route_noise"],
         cfg["seed"],
+        cost_factor,
     )
     reached = {r.destination for r in routes}
     lost = sum(p.weight for p in points if p.name not in reached)

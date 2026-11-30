@@ -161,22 +161,76 @@ def test_validation_reads_games_in_local_time_and_fits_a_scale(tmp_path):
     )
     g = fv.games(csv, "Docklands", [2024], "Australia/Melbourne")
     assert len(g) == 1 and g.loc[0, "crowd"] == 41000
-    assert g.loc[0, "start"] == pd.Timestamp("2024-05-03 19:40", tz="Australia/Melbourne")
+    assert g.loc[0, "start"] == pd.Timestamp(
+        "2024-05-03 19:40", tz="Australia/Melbourne"
+    )
 
     bg = np.full(50, 100.0)
     walk = np.linspace(0, 400, 50)
     assert fv.fit_scale(bg + 0.5 * walk, bg, walk) == pytest.approx(0.5, abs=0.03)
 
 
-def test_unit_routes_keep_only_scored_segments_and_scale_with_the_crowd():
+def test_unit_routes_pass_sensors_once_and_scale_with_the_crowd():
     from src.simulation import forecast_validate as fv
 
     g, ends = grid()
-    keep = {"h7_5", "v5_7"}
-    routes, unit = fv.unit_routes(plan(), g, transit(), (500.0, 500.0), cfg(), ends, keep)
+    corridor = {
+        1: {"h7_5", "h8_5"},
+        2: {"v5_7"},
+    }  # sensor 1's corridor has two segments
+    routes, unit = fv.unit_routes(
+        plan(), g, transit(), (500.0, 500.0), cfg(), ends, corridor
+    )
     assert unit.sum() == pytest.approx(1.0)
-    assert all(set(r.segments) <= keep for r in routes)
+    for r in routes:
+        assert set(r.segments) <= {"sensor:1", "sensor:2"}
+        assert len(r.segments) == len(set(r.segments))  # each sensor once per route
     hours = pd.date_range(T0.floor("h") - pd.Timedelta(hours=1), periods=8, freq="h")
     one = fv.event_walkers(routes, unit, plan(crowd=1000), cfg(), hours)
     two = fv.event_walkers(routes, unit, plan(crowd=2000), cfg(), hours)
     assert two["walkers"].sum() == pytest.approx(2 * one["walkers"].sum())
+
+
+def test_corridor_takes_parallel_segments_but_not_crossing_ones():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from src.simulation import forecast_validate as fv
+
+    edges = gpd.GeoDataFrame(
+        {"segment_id": ["a", "b", "c", "d"]},
+        geometry=[
+            LineString([(0, 0), (100, 0)]),  # the sensor's segment
+            LineString([(0, 10), (100, 10)]),  # parallel, 10 m away
+            LineString([(50, -40), (50, 40)]),  # crossing
+            LineString([(0, 60), (100, 60)]),  # parallel but too far
+        ],
+    )
+    sensors = pd.DataFrame({"location_id": [7], "segment_id": ["a"]})
+    assert fv.corridors(edges, sensors, 20, 30)[7] == {"a", "b"}
+
+
+def test_stations_move_to_their_exit_facing_the_venue_and_busy_streets_cost_less():
+    stations = pd.DataFrame(
+        {
+            "name": ["S", "Stop"],
+            "mode": ["rail_station", "tram_stop"],
+            "x": [1000.0, 900.0],
+            "y": [500.0, 500.0],
+        }
+    )
+    exits = pd.DataFrame({"x": [1080.0, 940.0, 400.0], "y": [500.0, 500.0, 500.0]})
+    moved = fc.exits_towards(stations, exits, (500.0, 500.0), ["rail_station"], 150)
+    assert moved.loc[0, ["x", "y"]].tolist() == [
+        940.0,
+        500.0,
+    ]  # nearest the venue in reach
+    assert moved.loc[1, "x"] == 900.0  # tram stops stay
+
+    from src.simulation import forecast_validate as fv
+
+    pred = pd.Series({"quiet": 10.0, "mid": 100.0, "busy": 1000.0})
+    f = fv.busy_factor(pred, 0.5)
+    assert f["busy"] < f["mid"] < f["quiet"]
+    assert f["mid"] == pytest.approx(1.0)
+    assert fv.busy_factor(pred, 0.0) == {}

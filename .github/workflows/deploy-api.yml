@@ -1,0 +1,283 @@
+# Deploy the prediction API (src/api/) to Cloud Run with the current release baked in
+# (docs/api/deployment.md).
+#
+# The release is what stoa_train's publish_champion task (src/serving/publish.py) put in
+# gs://stoa-dvc-data/serving/<site>/CURRENT: the registry's champions plus the tables the API
+# reads. This job pulls it, builds ops/gcp/api.Dockerfile, pushes the image to Artifact
+# Registry and deploys it as a new revision that gets no traffic yet. Only when the smoke test
+# (ops/gcp/smoke_api.sh) passes against that revision's own URL does traffic move to it; if
+# the check after the switch fails, traffic goes back to the previous revision. A revision
+# that fails either check is left with no traffic and no URL (Cloud Run doesn't let the newest
+# revision be deleted); ops/gcp/rollback_api.sh smoke-tests any revision before giving it
+# traffic, so it can't be rolled back to. The old revision keeps serving, and GitHub emails
+# whoever triggered the run. The `candidate` tag is removed after every run, so each deploy
+# assigns it afresh.
+#
+# Triggers:
+# - workflow_dispatch with `release`: publish_champion moved CURRENT (when the VM has
+#   STOA_GITHUB_DISPATCH_TOKEN, a token with only Actions: read and write);
+# - every 6 hours: deploys CURRENT if the live API serves another release (the fallback for
+#   the dispatch). A release that keeps failing is retried, and emails, at each check until
+#   it is fixed or CURRENT moves;
+# - a push to main that changes the API's code or image;
+# - by hand (Actions > Deploy prediction API > Run workflow), optionally a named release.
+#
+# Needs the repo secret GCP_CI_KEY (stoa-ci-trigger@stoa-511822: run.admin,
+# artifactregistry.writer, iam.serviceAccountUser on the runtime account, and read access to
+# gs://stoa-dvc-data/serving/). Without it the job says so and stops without failing.
+name: Deploy prediction API
+
+on:
+  schedule:
+    - cron: "30 */6 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "src/api/**"
+      - "src/features/**"
+      - "src/ingest/common.py"
+      - "src/bias/slices.py"
+      - "configs/features.yaml"
+      - "configs/data.yaml"
+      - "configs/events.yaml"
+      - "configs/bias.yaml"
+      - "configs/calendars/**"
+      - "ops/gcp/api.Dockerfile"
+      - "ops/gcp/api-requirements.txt"
+      - "ops/gcp/build_api_context.sh"
+      - "ops/gcp/smoke_api.sh"
+      - ".github/workflows/deploy-api.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release to deploy (default: CURRENT in the bucket)"
+        type: string
+        default: ""
+      force:
+        description: "Deploy even if the live API already serves this release and commit"
+        type: boolean
+        default: false
+
+# One deployment at a time, never cancelled half way through a traffic switch.
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: stoa-511822
+  REGION: us-east1
+  SERVICE: stoa-api
+  SITE: melbourne
+  BUCKET: stoa-dvc-data
+  IMAGE: us-east1-docker.pkg.dev/stoa-511822/stoa/stoa-api
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_KEY: ${{ secrets.GCP_CI_KEY != '' }}
+    steps:
+      - name: Check for the service-account key
+        if: env.HAS_KEY != 'true'
+        run: echo "::warning::GCP_CI_KEY is not set, so the API was not deployed (see docs/api/deployment.md)."
+
+      - uses: actions/checkout@v5
+        if: env.HAS_KEY == 'true'
+
+      - uses: google-github-actions/auth@v2
+        if: env.HAS_KEY == 'true'
+        with:
+          credentials_json: ${{ secrets.GCP_CI_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+        if: env.HAS_KEY == 'true'
+
+      - name: Decide what to deploy
+        id: plan
+        if: env.HAS_KEY == 'true'
+        env:
+          # Through env, never pasted into the script: it is text from whoever triggered the run.
+          INPUT_RELEASE: ${{ inputs.release }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          root="gs://$BUCKET/serving/$SITE"
+          release=${INPUT_RELEASE:-}
+          if [ -z "$release" ]; then
+            release=$(gcloud storage cat "$root/CURRENT" | tr -d '[:space:]')
+          fi
+          # The only shape src/serving/publish.py writes; anything else stops here.
+          if ! [[ "$release" =~ ^rich-v[0-9]+_portable-v[0-9]+_t[0-9a-f]{8}$ ]]; then
+            echo "::error::not a release name: '$release'"
+            exit 1
+          fi
+          gcloud storage ls "$root/releases/$release/COMPLETE" >/dev/null \
+            || { echo "::error::release $release isn't complete in $root/releases/"; exit 1; }
+          commit=$(git rev-parse --short=7 HEAD)
+
+          # What the live API serves, asked of the API itself.
+          url=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
+            --format='value(status.url)' 2>/dev/null || true)
+          live_release=""; live_commit=""
+          if [ -n "$url" ]; then
+            model=$(curl -sS --max-time 120 --retry 3 --retry-all-errors "$url/model" || true)
+            live_release=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("release") or "")' <<<"$model" || true)
+            live_commit=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("commit") or "")' <<<"$model" || true)
+          fi
+          echo "release=$release (live: ${live_release:-none}), commit=$commit (live: ${live_commit:-none})"
+
+          deploy=true
+          case "$EVENT" in
+            schedule) [ "$live_release" = "$release" ] && deploy=false ;;
+            workflow_dispatch)
+              [ "$FORCE" != true ] && [ "$live_release" = "$release" ] \
+                && [ "$live_commit" = "$commit" ] && deploy=false ;;
+          esac
+          [ "$deploy" = false ] && echo "The live API already serves $release at $commit: nothing to deploy."
+          {
+            echo "release=$release"
+            echo "commit=$commit"
+            echo "deploy=$deploy"
+            echo "exists=$([ -n "$url" ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the image
+        id: image
+        if: steps.plan.outputs.deploy == 'true'
+        env:
+          RELEASE: ${{ steps.plan.outputs.release }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          # Whole-file downloads: sliced ones of the larger tables can fail their checksum.
+          CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl"
+          gcloud storage cp -r "gs://$BUCKET/serving/$SITE/releases/$RELEASE" "$RUNNER_TEMP/dl/"
+          ops/gcp/build_api_context.sh "$RUNNER_TEMP/dl/$RELEASE" "$RUNNER_TEMP/ctx"
+          tag="$IMAGE:$RELEASE-$COMMIT"
+          gcloud auth configure-docker us-east1-docker.pkg.dev --quiet
+          docker build --platform linux/amd64 -f "$RUNNER_TEMP/ctx/ops/gcp/api.Dockerfile" \
+            --build-arg STOA_RELEASE="$RELEASE" --build-arg STOA_COMMIT="$COMMIT" \
+            -t "$tag" "$RUNNER_TEMP/ctx"
+          docker push "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy a revision without traffic
+        id: deploy
+        if: steps.plan.outputs.deploy == 'true'
+        env:
+          RELEASE: ${{ steps.plan.outputs.release }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          TAG: ${{ steps.image.outputs.tag }}
+          EXISTS: ${{ steps.plan.outputs.exists }}
+        run: |
+          set -euo pipefail
+          describe() { gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" "$@"; }
+          previous=""
+          if [ "$EXISTS" = true ]; then
+            previous=$(describe --format=json | python3 -c '
+          import json, sys
+          t = [x for x in json.load(sys.stdin)["status"]["traffic"] if x.get("percent")]
+          print(max(t, key=lambda x: x["percent"])["revisionName"])')
+            no_traffic=(--no-traffic --tag candidate)
+          else
+            no_traffic=() # a new service can't start without traffic; nothing is serving yet
+          fi
+          # 1 vCPU / 2 GiB: the tables take ~600 MiB. min 0 keeps idle cost at zero (a cold
+          # start loads in seconds); max 2 caps the bill on a public URL. --clear-env-vars:
+          # gcloud otherwise keeps env vars set on the service earlier, which would override
+          # the image's settings; each revision runs exactly what its image says.
+          gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$TAG" \
+            --cpu 1 --memory 2Gi --min-instances 0 --max-instances 2 --concurrency 8 \
+            --timeout 120 --cpu-boost --port 8080 --allow-unauthenticated \
+            --clear-env-vars \
+            --labels "stoa-release=$RELEASE,stoa-commit=$COMMIT" \
+            ${no_traffic[@]+"${no_traffic[@]}"} --quiet
+          revision=$(describe --format='value(status.latestCreatedRevisionName)')
+          url=$(describe --format='value(status.url)')
+          candidate_url=$url
+          if [ -n "$previous" ]; then
+            candidate_url=$(describe --format=json | python3 -c '
+          import json, sys
+          print(next(x["url"] for x in json.load(sys.stdin)["status"]["traffic"] if x.get("tag") == "candidate"))')
+          fi
+          {
+            echo "previous=$previous"
+            echo "revision=$revision"
+            echo "url=$url"
+            echo "candidate_url=$candidate_url"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the new revision
+        if: steps.plan.outputs.deploy == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.candidate_url }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+        run: ops/gcp/smoke_api.sh "$URL" "$RELEASE"
+
+      - name: Move traffic to the new revision
+        if: steps.plan.outputs.deploy == 'true' && steps.deploy.outputs.previous != ''
+        env:
+          REVISION: ${{ steps.deploy.outputs.revision }}
+        run: |
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+            --to-revisions "$REVISION=100" --quiet
+
+      - name: Check the live URL, roll back if it fails
+        if: steps.plan.outputs.deploy == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+        run: |
+          if ops/gcp/smoke_api.sh "$URL" "$RELEASE"; then
+            exit 0
+          fi
+          if [ -n "$PREVIOUS" ]; then
+            echo "::error::the live URL failed its check: moving traffic back to $PREVIOUS"
+            gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+              --to-revisions "$PREVIOUS=100" --quiet
+          fi
+          exit 1
+
+      # The candidate tag goes after every run, so the next deploy assigns it afresh and a
+      # failed revision keeps no URL. (A first deploy has no tag: it serves directly.)
+      - name: Remove the candidate tag
+        if: always() && steps.deploy.outputs.previous != ''
+        run: |
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+            --remove-tags candidate --quiet || echo "::warning::couldn't remove the candidate tag"
+
+      - name: Summary
+        if: always() && steps.plan.outputs.deploy == 'true'
+        env:
+          RELEASE: ${{ steps.plan.outputs.release }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          TAG: ${{ steps.image.outputs.tag }}
+          REVISION: ${{ steps.deploy.outputs.revision }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous || 'none (first deploy)' }}
+          URL: ${{ steps.deploy.outputs.url }}
+          RESULT: ${{ job.status }}
+        run: |
+          {
+            echo "## Prediction API deployment"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Release | \`$RELEASE\` |"
+            echo "| Commit | \`$COMMIT\` |"
+            echo "| Image | \`$TAG\` |"
+            echo "| New revision | \`$REVISION\` |"
+            echo "| Previous revision | \`$PREVIOUS\` |"
+            echo "| URL | $URL |"
+            echo "| Result | $RESULT |"
+            echo
+            echo "Logs: https://console.cloud.google.com/run/detail/$REGION/$SERVICE/logs?project=$PROJECT"
+            echo
+            echo "Roll back by hand: \`ops/gcp/rollback_api.sh\` (smoke-tests the target first, then pins CURRENT to it)."
+          } >> "$GITHUB_STEP_SUMMARY"

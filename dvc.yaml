@@ -392,6 +392,15 @@ stages:
     deps: [src/models/flow/registry.py, src/models/flow/notify.py, configs/models.yaml]
     always_changed: true
 
+  publish_champion:
+    cmd: python -m src.serving.publish
+    deps:
+      - src/serving/publish.py
+      - src/api/model.py
+      - data/processed/features/melbourne/osm_segment_features.parquet
+      - data/processed/features/melbourne/segment_steepness.parquet
+    always_changed: true
+
   notify_team:
     cmd: python -m src.models.flow.notify
     deps: [src/models/flow/notify.py, src/pipeline/alerts.py]

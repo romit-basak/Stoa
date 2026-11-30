@@ -2,15 +2,19 @@
 
 `uri` is anything mlflow.pyfunc.load_model takes: `models:/stoa-flow-rich@champion` through
 a tunnel to the team's MLflow during development, or a local directory holding a saved
-bundle (what the serving image will carry). Loading checks that the model expects exactly
-the columns src/api/features.py builds for its variant, so a schema change in training
-can't reach serving unnoticed.
+bundle. The serving image carries a published release (src/serving/publish.py): a folder
+per variant with the MLflow model in `model/` and its registry details in `model.json`, so
+the label still names the registered version without a registry to ask. Loading checks
+that the model expects exactly the columns src/api/features.py builds for its variant, so a
+schema change in training can't reach serving unnoticed.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -79,10 +83,27 @@ def resolve(
     )
 
 
+def published(
+    uri: str,
+) -> tuple[str, str | None, str | None, dict[str, float], str | None] | None:
+    """resolve()'s answer for a published variant folder (model/ + model.json), else None."""
+    meta_path = Path(uri) / "model.json"
+    if not meta_path.is_file():
+        return None
+    meta = json.loads(meta_path.read_text())
+    return (
+        str(Path(uri) / "model"),
+        meta.get("name"),
+        str(meta["version"]) if meta.get("version") is not None else None,
+        meta.get("metrics", {}),
+        meta.get("run_id"),
+    )
+
+
 def load(variant: str, uri: str) -> LoadedModel:
     import mlflow.pyfunc
 
-    load_uri, name, version, metrics, run_id = resolve(uri)
+    load_uri, name, version, metrics, run_id = published(uri) or resolve(uri)
     pyfunc = mlflow.pyfunc.load_model(load_uri)
     bundle = pyfunc.unwrap_python_model()
     columns = list(getattr(bundle, "columns", []))

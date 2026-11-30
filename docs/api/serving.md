@@ -1,6 +1,6 @@
 # The prediction API
 
-`src/api/` serves the registered flow model over HTTP. A caller sends street segments and local hours. It gets back the predicted pedestrians per hour with an 80% range, in the Predictions interface from CLAUDE.md: `(segment_id, hour, predicted_count, lower, upper, model_version)`. This first version serves the training site (Melbourne) with both variants, and runs locally. The Docker image, the Cloud Run deployment and publishing the champion come next.
+`src/api/` serves the registered flow model over HTTP. A caller sends street segments and local hours. It gets back the predicted pedestrians per hour with an 80% range, in the Predictions interface from CLAUDE.md: `(segment_id, hour, predicted_count, lower, upper, model_version)`. It serves the training site (Melbourne) with both variants. It runs locally against MLflow (below) or on Cloud Run with the champion baked into the image ([deployment.md](deployment.md)).
 
 ## Endpoints
 
@@ -90,7 +90,7 @@ It needs the DVC data (`dvc pull`) and `segment_steepness.parquet` (`python -m s
 
 | Setting | Default |
 |---|---|
-| `STOA_MODEL_URI_RICH`, `STOA_MODEL_URI_PORTABLE` | `models:/stoa-flow-<variant>@champion`. Any MLflow model URI, or a local folder with a saved bundle. Set one to `""` to skip that variant |
+| `STOA_MODEL_URI_RICH`, `STOA_MODEL_URI_PORTABLE` | `models:/stoa-flow-<variant>@champion`. Any MLflow model URI, a local folder with a saved bundle, or a published variant folder (`model/` + `model.json`, what the Cloud Run image uses). Set one to `""` to skip that variant |
 | `STOA_SITE` | the training site (`counts_hourly.site`) |
 
 Only bundles can be served (`src/models/flow/bundle.py`: the mean model plus the 80% interval). The v1 versions are the mean model alone; since the retrain of 22 November 2026, the champions are v3 bundles, so the defaults work.
@@ -105,6 +105,4 @@ On 21 November 2026, with v2 of both variants loaded, 96 segment-hours took 0.43
 
 ## Next
 
-- A Docker image with the model and tables baked in, deployed to Cloud Run by a GitHub workflow, with a smoke test and rollback by traffic split.
-- `publish_champion` in `stoa_train`: export the champion so a promotion triggers a deploy.
 - Other sites (portable model and that site's tables), monitoring and drift checks.

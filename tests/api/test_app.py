@@ -124,8 +124,11 @@ def client(tables):
 
 def test_health_and_model(client):
     assert client.get("/health").json() == {"status": "ok", "variants": ["rich"]}
-    info = client.get("/model").json()["models"]["rich"]
+    body = client.get("/model").json()
+    info = body["models"]["rich"]
     assert info["version"] == "3" and info["features"] == 163
+    # The smoke test's segment: one with a count sensor, from the served tables.
+    assert body["example_segment_id"] == "100-0"
 
 
 def test_health_is_503_without_a_model(tables):

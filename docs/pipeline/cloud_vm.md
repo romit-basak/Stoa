@@ -77,6 +77,8 @@ Once `stoa_pipeline` is unpaused on the VM, it is the one machine that runs it. 
 | Monthly | The 2nd of each month at 12:00 UTC (the retrain cadence in CLAUDE.md), clear of the daily 00:00 UTC run |
 | By hand | Actions > Train flow model > Run workflow, with an optional `tune` box for the Optuna search |
 
+Each run emails the team "[Stoa] Retraining triggered (code change / monthly / by hand)" once `stoa_train` is queued, or "couldn't be started" if it failed (`src/pipeline/ci_notify.py`; needs the repo secrets in [docs/api/deployment.md](../api/deployment.md#notifications)). Cancelling the workflow on GitHub doesn't stop `train.sh` on the VM if it is still waiting for an active run; it gives up after `STOA_TRAIN_WAIT` minutes (90) without deploying or training.
+
 It runs `ops/vm/vm.sh train`, which starts the VM and runs `ops/vm/train.sh` on it, taken from `main`:
 1. wait (up to 90 minutes) for any active DAG run to finish;
 2. deploy `main`, so the run trains the code that triggered it;

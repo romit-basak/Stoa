@@ -440,13 +440,11 @@ def append_ledger(tcfg: dict[str, Any], row: dict[str, Any]) -> None:
 def log_mlflow(
     spec: Spec, params: dict[str, Any], metrics: dict[str, Any]
 ) -> str | None:
-    """Log the candidate to the local tracking store; skipped unless MLFLOW_TRACKING_URI is
-    a local file store, so no shared server is ever written to by this study."""
+    """Log the candidate to a local tracking store (MLFLOW_TRACKING_URI must be a sqlite: or
+    file: URI), so no shared server is ever written to by this study."""
     uri = os.environ.get("MLFLOW_TRACKING_URI", "")
-    if not uri.startswith("file:"):
-        log.warning(
-            "MLFLOW_TRACKING_URI is not a local file store; not logging to MLflow"
-        )
+    if not uri.startswith(("file:", "sqlite:")):
+        log.warning("MLFLOW_TRACKING_URI is not a local store; not logging to MLflow")
         return None
     import mlflow
 
@@ -477,7 +475,12 @@ def run_candidate(ctx: Context, spec: Spec, split: str = "selection") -> dict[st
     totals.to_csv(out / f"totals_{split}.csv", index=False)
     nyc = nyc_scores(totals, ctx.tcfg)
     metrics = {**res["metrics"], **nyc}
-    run_id = None if ctx.fcfg.get("quick") else log_mlflow(spec, res["params"], metrics)
+    run_id = None
+    if not ctx.fcfg.get("quick"):
+        try:
+            run_id = log_mlflow(spec, res["params"], metrics)
+        except Exception as e:  # noqa: BLE001 - tracking must never lose a scored candidate
+            log.warning("MLflow logging failed for %s: %s", spec.name, e)
     row = {
         "candidate": spec.name,
         "parent": spec.parent or "",

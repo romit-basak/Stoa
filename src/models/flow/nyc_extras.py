@@ -6,6 +6,10 @@ Each set is computed for the segments asked for, around each segment's midpoint:
   docs/data_cards/ghsl.md): resident population (GHS-POP), built-up volume (GHS-BUILT-V) and its
   non-residential part (GHS-BUILT-V NRES), summed over the cells whose centres lie within each
   radius. One global product built the same way in every city, unlike OSM tagging.
+- osm_routes: distinct public transport routes stopping near the segment, from OSM route
+  relations (surface routes within 400 m, rail within 800 m), standing in for timetable
+  frequency, whose NYC source has unclear terms;
+- onstreet_stop: bus_stop_dist_m reworked as the nearest bus or tram stop (fix 2);
 - floor_area: OSM building footprints times their floors, summed over the buildings whose
   centroids lie within each radius. Floors come from the height tag, else building:levels, else
   the shade feature's default height (src/features/shade.py, a labelled assumption), at 3 m a
@@ -165,10 +169,97 @@ def onstreet_stop(site: str, segment_ids: pd.Index) -> pd.DataFrame:
     return pd.DataFrame({"bus_stop_dist_m": both.to_numpy()}, index=segment_ids)
 
 
-SETS = {"ghsl": ghsl, "floor_area": floor_area, "onstreet_stop": onstreet_stop}
+SURFACE = {"bus", "trolleybus", "tram"}
+RAIL = {"subway", "train", "light_rail", "monorail"}
+ROUTE_RADII_M = {"surface": 400, "rail": 800}
+
+
+def route_stops(site: str) -> pd.DataFrame:
+    """Every stop of every OSM public transport route in the site's extract: mode group
+    (surface: bus, trolleybus, tram; rail: subway, train, light rail, monorail), the route's
+    key (mode and ref, else name, so a route's direction variants count once) and the stop's
+    position. Cached in data/processed/features/<site>/nycfix_route_stops.parquet."""
+    import osmium
+
+    cache = (
+        REPO_ROOT
+        / load_features_config()["processed_dir"]
+        / "features"
+        / site
+        / "nycfix_route_stops.parquet"
+    )
+    if cache.exists():
+        return pd.read_parquet(cache)
+    pbf = raw_dir() / "osm" / f"{site}.osm.pbf"
+    members: dict[int, set[tuple[str, str]]] = {}
+    fp = osmium.FileProcessor(str(pbf), osmium.osm.RELATION).with_filter(
+        osmium.filter.KeyFilter("route")
+    )
+    for r in fp:
+        mode = r.tags.get("route")
+        group = "surface" if mode in SURFACE else "rail" if mode in RAIL else None
+        if group is None:
+            continue
+        key = f"{mode}:{r.tags.get('ref') or r.tags.get('name') or r.id}"
+        for m in r.members:
+            if m.type == "n" and (
+                m.role.startswith("stop") or m.role.startswith("platform")
+            ):
+                members.setdefault(m.ref, set()).add((group, key))
+    ids = set(members)
+    rows = []
+    fp = osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(
+        osmium.filter.IdFilter(ids)
+    )
+    for n in fp:
+        if n.location.valid():
+            for group, key in members[n.id]:
+                rows.append((group, key, n.location.lon, n.location.lat))
+    out = pd.DataFrame(rows, columns=["group", "route", "lon", "lat"])
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    if cache.is_symlink():
+        raise RuntimeError(f"{cache} is a symlink; refusing to write through it")
+    out.to_parquet(cache, index=False)
+    return out
+
+
+def osm_routes(site: str, segment_ids: pd.Index) -> pd.DataFrame:
+    """Distinct public transport routes stopping near each segment, from OSM route
+    relations (ODbL): surface routes within 400 m, rail routes within 800 m.
+
+    A stand-in for timetable frequency: NYC's timetable (MTA GTFS) has unclear terms
+    (docs/data_licenses.md), and OSM maps routes in both cities the same way."""
+    stops = route_stops(site)
+    mid = midpoints(site, segment_ids)
+    have = mid.notna() & ~mid.is_empty
+    crs = mid.crs
+    pts = gpd.GeoSeries(
+        gpd.points_from_xy(stops["lon"], stops["lat"]), crs=4326
+    ).to_crs(crs)
+    q = np.c_[mid[have].x.to_numpy(), mid[have].y.to_numpy()]
+    out = pd.DataFrame(index=segment_ids)
+    for group, r in ROUTE_RADII_M.items():
+        m = stops["group"].eq(group).to_numpy()
+        routes = stops["route"].to_numpy()[m]
+        tree = cKDTree(np.c_[pts.x.to_numpy()[m], pts.y.to_numpy()[m]])
+        hits = tree.query_ball_point(q, r)
+        v = np.full(len(segment_ids), np.nan)
+        v[have.to_numpy()] = [len(set(routes[i])) for i in hits]
+        out[f"routes_{group}_{r}"] = v
+    return out
+
+
+SETS = {
+    "ghsl": ghsl,
+    "floor_area": floor_area,
+    "onstreet_stop": onstreet_stop,
+    "osm_routes": osm_routes,
+}
 
 
 def columns(name: str) -> list[str]:
+    if name == "osm_routes":
+        return [f"routes_{g}_{r}" for g, r in ROUTE_RADII_M.items()]
     if name == "onstreet_stop":
         return ["bus_stop_dist_m"]
     if name == "ghsl":

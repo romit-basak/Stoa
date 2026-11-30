@@ -8,6 +8,10 @@ themselves (--if-stale) unless the extract, the feature config or code, the sens
 locations or the sensor overrides changed. To move to a newer extract, trigger the DAG with
 refresh_osm = true. That renumbers graph segments, so re-check the sensor overrides
 afterwards; osm_sensor_match fails until stale ones are fixed.
+
+After the data is versioned, drift_decision compares the latest weeks with the same weeks of
+earlier years: drifted counts ask request_retrain for a retrain, drifted inputs alone send an
+alert.
 """
 
 import os
@@ -247,6 +251,14 @@ def stoa_pipeline():
         # uploads the data; committing the updated data/*.dvc pointers is left to a person.
         return f"{STOA} src.pipeline.dvc_push"
 
+    # The data-drift monitor (src/pipeline/drift_trigger.py, docs/pipeline/drift_retrain.md):
+    # the latest 28 days against the same weeks of earlier years. Drifted counts ask the
+    # shared trigger for a retrain (request_retrain decides); drifted inputs alone send an
+    # alert. none_failed, so a skipped dvc_push (no bucket credentials) doesn't skip it.
+    @task.bash(trigger_rule="none_failed")
+    def drift_decision():
+        return f"{STOA} src.pipeline.drift_trigger"
+
     # Merged simulation + web dashboard: runs after dvc_push with none_failed so a skipped
     # dvc_push (missing bucket credentials) still refreshes predictions, video, and dashboard.
     @task.bash(trigger_rule="none_failed")
@@ -337,7 +349,11 @@ def stoa_pipeline():
     pushed >> run_simulation() >> dashboard
     decay = check_decay()
     [checked, dashboard] >> decay
-    decay >> request_retrain() >> retrain
+    # Data drift reads only the columns it compares (well under 1 GB), so it can run beside
+    # the decay check. Both monitors feed the one trigger.
+    drift = drift_decision()
+    dashboard >> drift
+    [decay, drift] >> request_retrain() >> retrain
 
 
 stoa_pipeline()

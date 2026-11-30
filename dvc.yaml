@@ -260,6 +260,16 @@ stages:
       - src/pipeline/alerts.py
       - configs/validation.yaml
       - configs/schemas/counts_hourly.yaml
+  
+  drift_decision:
+    cmd: python -m src.pipeline.drift_trigger
+    deps:
+      - data/processed/features/melbourne/counts_hourly.parquet
+      - src/pipeline/drift_trigger.py
+      - src/models/flow/retrain_trigger.py
+      - src/pipeline/alerts.py
+      - configs/validation.yaml
+    always_changed: true
 
   # --- Per-minute counts (stoa_minute_feed): written to the bucket, not to data/ ---
 

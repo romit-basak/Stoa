@@ -60,6 +60,7 @@ def test_has_every_stage(dag):
         "dvc_push",
         "run_simulation",
         "build_dashboard",
+        "drift_decision",
         "check_decay",
         "request_retrain",
         "retrain",
@@ -119,7 +120,9 @@ def test_wiring(dag):
     assert upstream("build_dashboard") == {"run_simulation"}
     # The decay check is last and only runs on data that passed validate.
     assert upstream("check_decay") == {"validate", "build_dashboard"}
-    assert upstream("request_retrain") == {"check_decay"}
+    # The drift monitor also runs last, and both monitors feed the one shared trigger.
+    assert upstream("drift_decision") == {"build_dashboard"}
+    assert upstream("request_retrain") == {"check_decay", "drift_decision"}
     assert upstream("retrain") == {"request_retrain"}
 
 

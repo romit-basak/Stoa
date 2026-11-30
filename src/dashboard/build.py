@@ -1,4 +1,4 @@
-"""Build the universal STOA Liquid Glass monitoring, real-map, and simulation dashboard.
+"""Build the STOA Liquid Glass monitoring, real-map, and hourly forecast playback dashboard.
 
 Usage:
     python -m src.dashboard.build [--sim-root data/simulation] [--out data/dashboard]
@@ -245,19 +245,20 @@ def classify_sensor_status(
 
 
 def _infer_site_label(
-    scenario_id: str, meta: dict[str, Any], center: tuple[float, float]
+    scenario_id: str, meta: dict[str, Any], center: tuple[float, float] | None
 ) -> str:
     if meta.get("site_label"):
         return str(meta["site_label"])
     if meta.get("scenario_name"):
         return str(meta["scenario_name"])
-    lat, lon = center
-    if -38.1 <= lat <= -37.5 and 144.7 <= lon <= 145.3:
-        return "Melbourne CBD"
-    if 42.1 <= lat <= 42.5 and -71.3 <= lon <= -70.9:
-        return "NEU Boston"
-    if 40.5 <= lat <= 40.95 and -74.25 <= lon <= -73.7:
-        return "New York City"
+    if center is not None:
+        lat, lon = center
+        if -38.1 <= lat <= -37.5 and 144.7 <= lon <= 145.3:
+            return "Melbourne CBD"
+        if 42.1 <= lat <= 42.5 and -71.3 <= lon <= -70.9:
+            return "NEU Boston"
+        if 40.5 <= lat <= 40.95 and -74.25 <= lon <= -73.7:
+            return "New York City"
     return scenario_id.replace("_", " ").replace("-", " ").title()
 
 
@@ -410,7 +411,7 @@ def compute_scenario_payload(
             [round(max_lat, 6), round(max_lon, 6)],
         ]
     else:
-        center = (0.0, 0.0)
+        center = None
         bounds = None
     site_label = _infer_site_label(scenario_id, meta, center)
 
@@ -470,7 +471,7 @@ def compute_scenario_payload(
         "has_observed": has_any_obs,
         "has_video": video_relpath is not None,
         "video_file": video_relpath,
-        "map_center": list(center),
+        "map_center": list(center) if center is not None else None,
         "map_bounds": bounds,
         "meta": {
             "date": meta.get("date", "unknown"),

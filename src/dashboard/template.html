@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>STOA · Pedestrian Flow Monitoring, Real Map &amp; Simulation</title>
+  <title>STOA · Pedestrian Flow Monitoring, Real Map &amp; Hourly Forecast Playback</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <style>
@@ -255,13 +255,13 @@
 
   <section class="glass control-panel">
     <div class="section-head">
-      <div class="section-title">Interactive On-Demand Forecast &amp; Simulation Query</div>
-      <span class="subcard-note">Zero hardcoded predictions · Every run calls live <code>stoa-api /predict</code> with real-time forecast weather</span>
+      <div class="section-title">Interactive On-Demand Hourly Forecast Query</div>
+      <span class="subcard-note">Zero hardcoded predictions · Every run calls live <code>stoa-api /predict</code> with Open-Meteo forecast weather (past 92d – next 16d)</span>
     </div>
 
     <div class="query-grid">
       <div class="field">
-        <label for="dateInput">Date (Local Site Clock)</label>
+        <label for="dateInput">Date (Local Site Clock · Forecast Window)</label>
         <input id="dateInput" type="date" />
       </div>
 
@@ -270,7 +270,7 @@
         <select id="timeModeSel">
           <option value="single">Single Hour</option>
           <option value="range" selected>Custom Hour Range</option>
-          <option value="full24">Full 24-Hour Live Simulation</option>
+          <option value="full24">Full 24-Hour Forecast Playback</option>
         </select>
       </div>
 
@@ -296,7 +296,7 @@
       <div class="section-head">
         <div class="field-row">
           <span class="section-title">Locations (<span id="selectedCount">0</span> selected)</span>
-          <input id="locSearch" type="search" placeholder="Search street or segment ID…" style="padding:6px 12px;font-size:12.5px;" />
+          <input id="locSearch" type="search" placeholder="Search sensor name or segment ID…" style="padding:6px 12px;font-size:12.5px;" />
           <input id="customSegInput" type="text" placeholder="Add custom segment_id…" style="padding:6px 12px;font-size:12.5px;width:190px;" />
           <button id="btnAddCustomSeg" class="chip-btn">+ Add ID</button>
         </div>
@@ -317,7 +317,7 @@
 
   <section class="glass stage-panel">
     <div class="section-head">
-      <div class="section-title">Interactive Real Map &amp; Live On-The-Fly Simulation</div>
+      <div class="section-title">Interactive Real Map &amp; Hourly Forecast Playback</div>
       <div class="field-row">
         <select id="basemapSel" aria-label="Basemap style">
           <option value="voyager" selected>Real Street Atlas</option>
@@ -353,18 +353,18 @@
     </div>
 
     <div class="sim-bar">
-      <button id="btnPlay" class="btn btn-primary" disabled>Play Simulation</button>
+      <button id="btnPlay" class="btn btn-primary" disabled>Play Forecast</button>
       <div class="sync-clock" id="liveClock" style="min-width:155px;">—</div>
       <div class="scrub-wrap">
         <input id="timeRange" type="range" min="0" max="0" step="1" value="0" disabled />
       </div>
-      <select id="selSpeed" aria-label="Simulation speed">
+      <select id="selSpeed" aria-label="Playback speed">
         <option value="1200">0.5×</option>
         <option value="700" selected>1×</option>
         <option value="400">1.5×</option>
         <option value="220">2×</option>
       </select>
-      <span class="subcard-note" id="simStepNote">Run a multi-hour query to animate across time</span>
+      <span class="subcard-note" id="simStepNote">Run a multi-hour query to play back hourly forecasts</span>
     </div>
   </section>
 
@@ -495,12 +495,21 @@ function setStatus(kind, msg) {
   el.textContent = msg;
 }
 
+function formatIsoDate(d) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function initTimeControls() {
   const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
-  document.getElementById("dateInput").value = `${yyyy}-${mm}-${dd}`;
+  const minDate = new Date(now.getTime() - 92 * 86400000);
+  const maxDate = new Date(now.getTime() + 16 * 86400000);
+  const dateEl = document.getElementById("dateInput");
+  dateEl.value = formatIsoDate(now);
+  dateEl.min = formatIsoDate(minDate);
+  dateEl.max = formatIsoDate(maxDate);
 
   const opts = Array.from({ length: 24 }, (_, h) => {
     const hh = String(h).padStart(2, "0");
@@ -558,13 +567,18 @@ function buildRequestedHours() {
   return out;
 }
 
+function isValidCenter(c) {
+  return Array.isArray(c) && c.length === 2 && !(Number(c[0]) === 0 && Number(c[1]) === 0);
+}
+
 function initMap() {
   if (typeof L === "undefined") {
     document.getElementById("realMap").textContent = "Connect to the internet to load OpenStreetMap tiles.";
     return;
   }
-  const initCenter = SCENARIO && SCENARIO.map_center ? SCENARIO.map_center : [0, 0];
-  const initZoom = SCENARIO && SCENARIO.map_center ? 14 : 2;
+  const hasScenarioCenter = SCENARIO && isValidCenter(SCENARIO.map_center);
+  const initCenter = hasScenarioCenter ? SCENARIO.map_center : [0, 0];
+  const initZoom = hasScenarioCenter ? 14 : 2;
   map = L.map("realMap", { zoomControl: true, preferCanvas: true }).setView(initCenter, initZoom);
   L.tileLayer(OSM_TILE_URL, { attribution: OSM_ATTR, maxZoom: 19 }).addTo(map);
   markerLayer = L.layerGroup().addTo(map);
@@ -585,8 +599,10 @@ function fitMapToCatalog() {
     map.fitBounds(pts, { padding: [28, 28], maxZoom: 16 });
   } else if (pts.length === 1) {
     map.setView(pts[0], 15);
-  } else if (modelMeta && Array.isArray(modelMeta.center) && modelMeta.center.length === 2) {
+  } else if (modelMeta && isValidCenter(modelMeta.center)) {
     map.setView([modelMeta.center[1], modelMeta.center[0]], 14);
+  } else if (SCENARIO && isValidCenter(SCENARIO.map_center)) {
+    map.setView(SCENARIO.map_center, 14);
   }
 }
 
@@ -721,7 +737,7 @@ function renderEmptyKpis() {
   const cards = [
     { id: "kpiPeak", label: "Peak Predicted (Live)", val: "—", sub: "Run live query to compute", color: "var(--blue)" },
     { id: "kpiMean", label: "Mean Predicted (Live)", val: "—", sub: "Across selected locations", color: "var(--sky)" },
-    { id: "kpiTotal", label: "Total Selected Flow", val: "—", sub: "Sum at active simulated hour", color: "var(--indigo)" },
+    { id: "kpiTotal", label: "Total Selected Flow", val: "—", sub: "Sum at active forecast hour", color: "var(--indigo)" },
     { id: "kpiLocs", label: "Locations Scored", val: "0", sub: "Select on map or chips", color: "var(--emerald)" },
     { id: "kpiModel", label: "Active Model", val: activeVariants, sub: releaseLabel, color: "var(--blue)" },
     { id: "kpiBand", label: "Median 80% Range", val: "—", sub: "Upper minus lower bound", color: "var(--cyan)" },
@@ -878,13 +894,13 @@ function renderResultsTable() {
 
 function stopSim() {
   if (simTimer) { clearInterval(simTimer); simTimer = null; }
-  document.getElementById("btnPlay").textContent = "Play Simulation";
+  document.getElementById("btnPlay").textContent = "Play Forecast";
 }
 
 function toggleSimPlay() {
   if (liveHours.length <= 1) return;
   if (simTimer) { stopSim(); return; }
-  document.getElementById("btnPlay").textContent = "Pause Simulation";
+  document.getElementById("btnPlay").textContent = "Pause Playback";
   const delay = parseInt(document.getElementById("selSpeed").value, 10) || 700;
   simTimer = setInterval(() => {
     updateLiveFrame((activeHourIdx + 1) % liveHours.length);
@@ -919,10 +935,12 @@ async function runLivePrediction() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ variant, segment_ids: segs, hours }),
     });
-    const data = await resp.json();
+    const rawText = await resp.text();
+    let data = {};
+    try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) { data = { detail: rawText }; }
     if (!resp.ok) {
       const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
-      throw new Error(`HTTP ${resp.status}: ${detail}`);
+      throw new Error(detail ? `HTTP ${resp.status}: ${detail}` : `HTTP ${resp.status}`);
     }
     liveResponse = data;
     liveHours = Array.from(new Set(data.predictions.map(p => p.hour))).sort();

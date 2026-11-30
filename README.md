@@ -602,15 +602,15 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 
 ## Serving predictions
 
-`src/api/` serves the registered model over HTTP (FastAPI) with CORS support (`STOA_CORS_ORIGINS`, default `*`). `POST /predict` takes segments and local hours and returns the predicted pedestrians per hour with an 80% range; `GET /health` and `GET /model` report service readiness, model version, timezone, and map center; and `GET /locations` lists searchable valid `segment_id`s (prioritizing sensor segments). The model's 163 inputs are built from the segment and hour with the training code itself, and `tests/api/test_parity.py` checks on 3,000 real training rows that every column matches what training built. Weather is Open-Meteo's forecast instead of the archive, the one known difference. Details, the example request and how to run it locally: [docs/api/serving.md](docs/api/serving.md). It is deployed on Cloud Run: `stoa_train` publishes each new champion as a release in the bucket, and `.github/workflows/deploy-api.yml` builds an image with it baked in, smoke-tests the new revision before moving traffic to it, and rolls back on failure ([docs/api/deployment.md](docs/api/deployment.md)).
+`src/api/` serves the registered model over HTTP (FastAPI) with CORS restricted via `STOA_CORS_ORIGINS` (defaulting to the live `stoa-dashboard` origin and local dev dashboard). `POST /predict` takes segments and local hours and returns the predicted pedestrians per hour with an 80% range; `GET /health` and `GET /model` report service readiness, model version, timezone, and map center; and `GET /locations` lists searchable valid `segment_id`s (prioritizing sensor segments). The model's 163 inputs are built from the segment and hour with the training code itself, and `tests/api/test_parity.py` checks on 3,000 real training rows that every column matches what training built. Weather is Open-Meteo's forecast instead of the archive, the one known difference. Details, the example request and how to run it locally: [docs/api/serving.md](docs/api/serving.md). It is deployed on Cloud Run: `stoa_train` publishes each new champion as a release in the bucket, and `.github/workflows/deploy-api.yml` builds an image with it baked in, smoke-tests the new revision before moving traffic to it, and rolls back on failure ([docs/api/deployment.md](docs/api/deployment.md)).
 
-### Interactive live dashboard and simulation
+### Interactive live dashboard and hourly forecast playback
 
 The live web dashboard is hosted on Cloud Run at [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app) (`src/dashboard/`). It connects directly to the live `stoa-api` service (auto-discovered via `/api-config.json` from `STOA_API_URL` in `src/dashboard/serve.py`) and ships with no hardcoded default predictions, dates, or landmarks:
 
-- **On-demand user forecasting:** Users choose any **Date**, **Time Window** (single hour, custom hour range, or full 24-hour live simulation), **Location(s)** (click markers on the interactive OpenStreetMap Leaflet map, search/toggle segment chips from `GET /locations`, or enter custom `segment_id`s), and **Model Variant** (`rich` or `portable` from `GET /model`), then run live `POST /predict` requests directly against `stoa-api`.
-- **Interactive simulation & outputs:** Displays live KPI cards, an animated OpenStreetMap map simulation (play/pause, playback speed, hour scrubber, proportional markers, and popups), a click-to-inspect **Forecast + 80% Confidence Interval** chart per location, a searchable/sortable **Live Predictions Table** with CSV export, live **API Provenance** metadata, and **Pipeline Bias & Health** diagnostics.
-- **Dynamic simulation CLI:** `src/simulation/marauders_map/predict.py` automatically selects the latest complete 24-hour date with weather coverage when `--date` is omitted.
+- **On-demand user forecasting:** Users choose a **Date** within Open-Meteo's forecast window (past 92 days to next 16 days), **Time Window** (single hour, custom hour range, or full 24-hour forecast playback), **Location(s)** (click markers on the interactive OpenStreetMap Leaflet map, search/toggle sensor or segment chips from `GET /locations`, or enter custom `segment_id`s), and **Model Variant** (`rich` or `portable` from `GET /model`), then run live `POST /predict` requests directly against `stoa-api`.
+- **Interactive forecast playback & outputs:** Displays live KPI cards, animated OpenStreetMap hourly forecast playback (play/pause, playback speed, hour scrubber, proportional markers, and popups), a click-to-inspect **Forecast + 80% Confidence Interval** chart per location, a searchable/sortable **Live Predictions Table** with CSV export, live **API Provenance** metadata, and **Pipeline Bias & Health** diagnostics.
+- **Dynamic prediction CLI:** `src/simulation/marauders_map/predict.py` automatically selects the latest complete 24-hour date with weather coverage when `--date` is omitted.
 - **Deployment:** `ops/gcp/deploy_dashboard_cloudrun.sh` (and `docker-compose.yaml` locally) auto-discovers the live `stoa-api` Cloud Run URL and wires `STOA_API_URL` into `stoa-dashboard`.
 
 ## Tests and lint
@@ -748,7 +748,7 @@ src/models/flow/         the flow model: data, baselines, candidates, tune, trai
                          mitigate, bundle, registry, report
 src/api/                 FastAPI inference service (POST /predict, GET /health, GET /model, GET /locations)
 src/serving/             champion release bundle export and loading for Cloud Run serving
-src/dashboard/           interactive live forecasting & simulation web dashboard (build.py, serve.py, template.html)
+src/dashboard/           interactive live forecasting & hourly playback web dashboard (build.py, serve.py, template.html)
 src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress)
 tests/                   mirrors src/; tests/dags/ checks the DAG (run in the Airflow image)
 ops/gcp/                 Cloud Run deployment scripts for stoa-api, stoa-dashboard, and stoa-minute-feed
@@ -824,7 +824,7 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 - Model: the flow model with its baseline ladder, tuning, selection on accuracy and bias, holdout precincts, the calibration curve, bias mitigation, gates, the MLflow registry with promotion and rollback, result emails, and training from GitHub Actions (`stoa_train`).
 - Serving & Dashboard: FastAPI inference service (`stoa-api`) deployed on Cloud Run with CI deploy, smoke tests, and rollback ([docs/api/deployment.md](docs/api/deployment.md)); interactive live forecasting & map simulation dashboard (`stoa-dashboard`) live on Cloud Run ([https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app)).
 - Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
-- Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)), and dynamic live simulation in the dashboard.
+- Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 
 **Planned:** the NYC cross-city test; path segmentation for the NEU campus, an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
 

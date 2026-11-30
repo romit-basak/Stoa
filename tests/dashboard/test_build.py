@@ -171,6 +171,9 @@ def test_multi_city_dashboard_discovery_and_build(tmp_path: Path) -> None:
     assert "btnRunLive" in html
     assert "/api-config.json" in html
     assert "fitBounds" in html
+    assert "Hourly Forecast Playback" in html
+    assert "Search sensor name or segment ID" in html
+    assert "Play Simulation" not in html
 
 
 def test_build_dashboard_works_in_pure_live_api_mode_without_scenarios(
@@ -187,6 +190,16 @@ def test_build_dashboard_works_in_pure_live_api_mode_without_scenarios(
     bundle = json.loads(outputs["json"].read_text(encoding="utf-8"))
     assert bundle["scenarios"] == []
     assert outputs["html"].exists()
+
+
+def test_compute_scenario_payload_empty_sensors_has_no_zero_center() -> None:
+    payload = compute_scenario_payload(
+        scenario_id="empty_site",
+        meta={"date": "2026-11-15", "crs": "EPSG:4326", "segments": 0},
+        raw_sensors=[],
+    )
+    assert payload["map_center"] is None
+    assert payload["map_bounds"] is None
 
 
 def test_compute_scenario_payload_dynamic_bounds() -> None:

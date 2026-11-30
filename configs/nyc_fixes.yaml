@@ -22,3 +22,27 @@ candidates:
     protocols: [A, B]
     # Decided 29 November 2026 (decisions.csv): kept by A (Melbourne unchanged within 0.01),
     # dropped by B (selection-half rank correlation 0.37 to 0.21). The chains split here.
+
+  # Fix 2: feature shift (configs/transfer.yaml, fixes.shift). The diagnosis of each chain's
+  # current model (shift_relative.csv, shift_baseline.csv) found tram_stop_dist_m almost
+  # perfectly separates the cities (NYC has none). It is merged into bus_stop_dist_m (the
+  # merged distance has shift 0.17, so it stays) and dropped; then the features with shift
+  # >= 0.5 and under 1% of mean |SHAP| are dropped.
+  shift_a:
+    parent: relative
+    protocols: [A]
+    kind: restrict
+    description: Tram stops merged into on-street stops; 4 shifted, little-used amenity percentiles dropped.
+    relative: [network, amenity]
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  shift_b:
+    parent: baseline
+    protocols: [B]
+    kind: restrict
+    description: Tram stops merged into on-street stops; angular integration, long-radius depth and reach, fountains and toilets dropped.
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m, poi_drinking_water_400, ang_integration_1600, ang_integration_800,
+           ang_integration_400, poi_toilets_400, ang_total_depth_1600, met_reach_1600,
+           poi_drinking_water_200]

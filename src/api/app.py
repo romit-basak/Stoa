@@ -149,8 +149,12 @@ def create_app(
         summary="Hourly pedestrian flow per path segment, from the registered flow model.",
         lifespan=lifespan,
     )
-    cors_raw = os.environ.get("STOA_CORS_ORIGINS", "*").strip()
-    allow_origins = [o.strip() for o in cors_raw.split(",") if o.strip()] or ["*"]
+    default_origins = (
+        "https://stoa-dashboard-v7azbc7y7a-ue.a.run.app,"
+        "http://localhost:8501,http://127.0.0.1:8501"
+    )
+    cors_raw = os.environ.get("STOA_CORS_ORIGINS", default_origins).strip()
+    allow_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,

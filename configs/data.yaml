@@ -196,6 +196,26 @@ events:
   afltables_season_url: https://afltables.com/afl/seas/{year}.html
   polite_delay_s: 2
 
+train_counts:
+  # Transport Victoria "Train Service Passenger Counts" (CC BY 4.0): modelled boardings and
+  # alightings per station, per train service, per business date, from July 2018. Validation
+  # data for event access shares, not a model feature (docs/data_cards/train_service_passenger_counts.md).
+  # One CSV per financial year (~2.8 GB), streamed; only these stations are kept.
+  dataset_page: https://opendata.transport.vic.gov.au/dataset/train-service-passenger-counts
+  # Each year's file link is looked up here (resource ids change), by its "FY - YYYY-YY" name.
+  package_api: https://opendata.transport.vic.gov.au/api/3/action/package_show?id=train-service-passenger-counts
+  years: ["2022-23", "2023-24", "2024-25"]
+  # The City Loop and the stations nearest Marvel Stadium, the MCG and Melbourne Park.
+  stations:
+    - Southern Cross
+    - Flinders Street
+    - Flagstaff
+    - Melbourne Central
+    - Parliament
+    - Richmond
+    - Jolimont
+    - North Melbourne
+
 nyc_open_data:
   # Cross-city transfer test only: never training data (CLAUDE.md "Generalization").
   base_url: https://data.cityofnewyork.us/resource

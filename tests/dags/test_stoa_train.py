@@ -31,13 +31,22 @@ def test_stages_run_in_order(dag):
         "mitigate_bias",
         "check_gates",
         "register_model",
-        "run_simulation",
-        "build_dashboard",
-        "notify_team",
     ]
-    assert set(dag.task_ids) == set(order)
+    side = ["run_simulation", "build_dashboard"]
+    assert set(dag.task_ids) == set(order + side + ["publish_champion", "notify_team"])
     for a, b in itertools.pairwise(order):
         assert dag.get_task(a).downstream_task_ids == {b}
+    # After registration, publishing runs beside the simulation, so a failed publish
+    # doesn't skip the simulation and dashboard; the team email waits for both.
+    assert dag.get_task("register_model").downstream_task_ids == {
+        "publish_champion",
+        "run_simulation",
+    }
+    assert dag.get_task("run_simulation").downstream_task_ids == {"build_dashboard"}
+    assert dag.get_task("notify_team").upstream_task_ids == {
+        "publish_champion",
+        "build_dashboard",
+    }
 
 
 def test_daily_pipeline_does_not_train():

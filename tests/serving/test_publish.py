@@ -176,3 +176,29 @@ def test_no_bucket_credentials_skips_on_a_clone_outside_the_team(monkeypatch):
     monkeypatch.setenv("STOA_REQUIRE_DVC_PUSH", "1")  # a team machine: fail loudly
     with pytest.raises(dvc_push.MissingCredentials):
         pub.main([])
+
+
+def test_dispatch_starts_the_deploy_workflow_with_the_release(monkeypatch):
+    import requests
+
+    calls = []
+
+    class Ok:
+        def raise_for_status(self):
+            pass
+
+    def post(url, headers, json, timeout):
+        calls.append((url, headers, json))
+        return Ok()
+
+    monkeypatch.setenv("STOA_GITHUB_DISPATCH_TOKEN", "tok")
+    monkeypatch.setattr(requests, "post", post)
+    assert pub.dispatch("rich-v4_portable-v3_t0123abcd", "melbourne") is True
+    url, headers, body = calls[0]
+    # workflow_dispatch (Actions: read and write), not repository_dispatch (Contents: write).
+    assert url.endswith("/actions/workflows/deploy-api.yml/dispatches")
+    assert body == {
+        "ref": "main",
+        "inputs": {"release": "rich-v4_portable-v3_t0123abcd"},
+    }
+    assert headers["Authorization"] == "Bearer tok"

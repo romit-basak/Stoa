@@ -31,7 +31,7 @@ x-airflow-common: &airflow-common
     AIRFLOW_CONN_SMTP_DEFAULT: '{"conn_type": "smtp", "host": "smtp.gmail.com", "port": 587, "login": "${STOA_SMTP_USER:-}", "password": "${STOA_SMTP_PASSWORD:-}", "extra": {"disable_ssl": true}}'
     # Training tasks log their runs to the mlflow service below (src/models/tracking.py).
     MLFLOW_TRACKING_URI: http://mlflow:5000
-    # Optional: a GitHub token that may send repository_dispatch to the repo. With it,
+    # Optional: a GitHub token with only Actions: read and write on the repo. With it,
     # stoa_train's publish_champion starts deploy-api.yml at once; without it, the workflow's
     # six-hourly check deploys the new release (docs/api/deployment.md).
     STOA_GITHUB_DISPATCH_TOKEN: ${STOA_GITHUB_DISPATCH_TOKEN:-}

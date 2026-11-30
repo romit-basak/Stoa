@@ -18,7 +18,7 @@ register_model
 publish_champion ──── release ────►  gs://stoa-dvc-data/serving/melbourne/
   (src/serving/publish.py)              releases/<release>/ + CURRENT
         │                                         │
-        └── repository_dispatch ──►  1. read CURRENT; skip if the live API serves it
+        └── workflow_dispatch ────►  1. read CURRENT; skip if the live API serves it
             (or the 6-hourly check)  2. download the release, build ops/gcp/api.Dockerfile
                                      3. push to Artifact Registry  ─────────────────────►  us-east1-docker.pkg.dev/
                                                                                               stoa-511822/stoa/stoa-api
@@ -27,6 +27,7 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
                                      6. move 100% of traffic to it ─────────────────────►  serving
                                      7. smoke test the live URL; on failure, move
                                         traffic back to the previous revision
+                                     8. remove the candidate tag
 ```
 
 1. **Retraining keeps the better model.** `register_model` promotes a new version to `champion` only when it beats the current champion on the same footing (`src/models/flow/registry.py`). Otherwise the new version stays a `challenger`, the champion doesn't change, and nothing is deployed.
@@ -44,8 +45,10 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
    ```
 
    The release name is the two champion versions plus a hash of the tables. Publishing the same thing twice is a no-op, and a new champion (or refreshed tables) makes a new release. `CURRENT` moves only after `COMPLETE` is written, so a half-uploaded release is never served.
-3. **`deploy-api.yml`** runs when publishing sends a `repository_dispatch` (if the VM has `STOA_GITHUB_DISPATCH_TOKEN`), every 6 hours as a fallback check, on a push to `main` that changes the API's code or image, and by hand. It asks the live API's `GET /model` which release and commit it serves, and does nothing if they already match.
-4. **The new revision gets traffic only after it passes `ops/gcp/smoke_api.sh`:** `/health` lists both variants, `/model` reports the expected release, and `/predict` returns a sane prediction from each variant for a sensor segment tomorrow. If the smoke test fails, the job fails and the old revision keeps serving. If the check after the traffic switch fails, the job moves traffic back to the previous revision.
+3. **`deploy-api.yml`** runs when publishing starts it (a `workflow_dispatch` naming the release, if the VM has `STOA_GITHUB_DISPATCH_TOKEN`), every 6 hours as a fallback check, on a push to `main` that changes the API's code or image, and by hand. It asks the live API's `GET /model` which release and commit it serves, and does nothing if they already match. A release name from a trigger reaches the script only through `env:`, and it must match `rich-vN_portable-vM_t<8 hex>`.
+4. **The new revision gets traffic only after it passes `ops/gcp/smoke_api.sh`:** `/health` lists both variants, `/model` reports the expected release, and `/predict` returns a sane prediction from each variant for tomorrow, for the sensor segment `/model` names (`example_segment_id`, read from the served tables, because segment IDs change with the OSM extract). If the smoke test fails, the job fails and the old revision keeps serving. If the check after the traffic switch fails, the job moves traffic back to the previous revision. Either way the failed revision is left with no traffic and no URL; Cloud Run doesn't let the newest revision be deleted. `rollback_api.sh` tests any revision before giving it traffic, so it skips that one. The `candidate` tag is removed after every run. Every deploy passes `--clear-env-vars`, so each revision runs exactly the settings in its image, not variables someone set on the service earlier.
+
+   A release that fails is retried at each 6-hourly check, emailing each time, until it's fixed or `CURRENT` moves (for example, by a rollback, below).
 
 ## Service settings
 
@@ -89,7 +92,7 @@ Deploying by hand needs the same roles. A project **Editor** can deploy Cloud Ru
 
 The repo secret `GCP_CI_KEY` holds this account's JSON key (it already exists for `train.yml`; see [docs/pipeline/cloud_vm.md](../pipeline/cloud_vm.md)).
 
-Optional, for a deploy straight after publishing rather than at the next 6-hourly check: create a fine-grained GitHub token on the repo with **Contents: read and write** (what `repository_dispatch` needs), and add it to the VM's `/srv/stoa/.env` as `STOA_GITHUB_DISPATCH_TOKEN=...`, then `ops/vm/vm.sh deploy`.
+Optional, for a deploy straight after publishing rather than at the next 6-hourly check: create a fine-grained GitHub token on this repo with only **Actions: read and write**. That lets it start `deploy-api.yml` (a `workflow_dispatch`) but not push code. Add it to the VM's `/srv/stoa/.env` as `STOA_GITHUB_DISPATCH_TOKEN=...`, then run `ops/vm/vm.sh deploy`.
 
 ### 2. Publish a release
 
@@ -132,8 +135,13 @@ open "$URL/docs"                                  # interactive docs
 
 ```bash
 ops/gcp/rollback_api.sh --list        # revisions and their releases
-ops/gcp/rollback_api.sh               # to the revision before the serving one, then smoke test
+ops/gcp/rollback_api.sh               # to the newest older revision that passes its test
 ops/gcp/rollback_api.sh <revision>    # to a named one
 ```
 
-This rolls back what is served. To also roll back the registry's `champion` (so the next publish doesn't redeploy the newer model), run `src.models.flow.registry --rollback` on the VM.
+The script:
+1. **Smoke-tests the target first,** through a temporary tag URL, while the serving revision keeps all traffic. A named target that fails changes nothing. With no name, it tries the older revisions newest first (up to 3) and takes the first that passes, skipping revisions left behind by failed deploys.
+2. **Moves traffic** to the target and checks the live URL.
+3. **Pins `CURRENT`** to the target's release, so the 6-hourly check doesn't put the newer release back.
+
+`CURRENT` moves again at the next `stoa_train` publish of a different champion. To keep the older model served after a retrain, also roll back the registry on the VM: `python -m src.models.flow.registry --rollback`. Running the script needs `run.admin` and write access to the bucket.

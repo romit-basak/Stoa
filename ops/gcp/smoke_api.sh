@@ -5,14 +5,15 @@
 #   ops/gcp/smoke_api.sh <base url> [expected release]
 #
 # Passes when /health lists both variants, /model serves the expected release (if given), and
-# /predict returns a sane prediction from each variant for a sensor segment at 08:00 and
-# 13:00 tomorrow, Melbourne time (the forecast's range). Exits non-zero on the first failure.
+# /predict returns a sane prediction from each variant for a sensor segment (the one /model
+# names, since segment IDs change with the OSM extract) at 08:00 and 13:00 tomorrow,
+# Melbourne time (the forecast's range). Exits non-zero on the first failure.
 # For a service that isn't public, set STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token).
 set -euo pipefail
 url=${1:?usage: smoke_api.sh <base url> [expected release]}
 url=${url%/}
 want=${2:-}
-segment=${STOA_SMOKE_SEGMENT:-715181647-2} # Swanston St at Town Hall, a count sensor
+segment=${STOA_SMOKE_SEGMENT:-} # default: the sensor segment GET /model names
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 auth=()
@@ -31,6 +32,10 @@ done
 model=$(get "$url/model") || fail "/model: $model"
 release=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("release") or "")' <<<"$model")
 echo "release: ${release:-none}"
+if [[ -z "$segment" ]]; then
+  segment=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("example_segment_id") or "")' <<<"$model")
+  [[ -n "$segment" ]] || fail "/model names no example segment; set STOA_SMOKE_SEGMENT"
+fi
 if [[ -n "$want" && "$release" != "$want" ]]; then
   fail "serving release '$release', expected '$want'"
 fi

@@ -109,6 +109,19 @@ def load_models() -> dict[str, model_mod.LoadedModel | str]:
     return out
 
 
+def example_segment(tables: SiteTables) -> str | None:
+    """A segment with a count sensor on it, for smoke tests (ops/gcp/smoke_api.sh).
+
+    Read from the served tables rather than fixed, because segment IDs are stable only within
+    one OSM extract: a pinned ID would break deploys after an extract refresh.
+    """
+    st = tables.steepness
+    if st is None or st.empty:
+        return None
+    sensors = st.index[st["place_source"] == "sensor"]
+    return str(min(sensors)) if len(sensors) else str(min(st.index))
+
+
 def create_app(
     tables: SiteTables | None = None,
     models: dict[str, model_mod.LoadedModel | str] | None = None,
@@ -168,6 +181,7 @@ def create_app(
             "site": state["tables"].site,
             "release": os.environ.get("STOA_RELEASE") or None,
             "commit": os.environ.get("STOA_COMMIT") or None,
+            "example_segment_id": example_segment(state["tables"]),
             "models": out,
         }
 

@@ -121,17 +121,19 @@ def stoa_train():
     def notify_team():
         return f"{STOA} src.models.flow.notify"
 
-    (
+    registered = (
         train_candidates()
         >> select_model()
         >> mitigate_bias()
         >> check_gates()
         >> register_model()
-        >> publish_champion()
-        >> run_simulation()
-        >> build_dashboard()
-        >> notify_team()
     )
+    # Publishing and the simulation both follow registration, side by side, so a bucket
+    # error in publish_champion doesn't skip the simulation and dashboard (its failure
+    # email still goes out); the team email waits for both.
+    notify = notify_team()
+    registered >> publish_champion() >> notify
+    registered >> run_simulation() >> build_dashboard() >> notify
 
 
 stoa_train()

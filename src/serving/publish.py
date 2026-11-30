@@ -21,8 +21,8 @@ The release name is the champion versions plus a hash of the tables
 refreshed table makes a new release. Each model is loaded and checked against the columns the
 API builds before anything is uploaded (src/api/model.py), so a model the API can't serve is
 never published. After CURRENT moves, .github/workflows/deploy-api.yml builds the image and
-deploys it: straight away when STOA_GITHUB_DISPATCH_TOKEN is set (a repository_dispatch), else
-at its next scheduled check.
+deploys it: straight away when STOA_GITHUB_DISPATCH_TOKEN is set (a workflow_dispatch of
+deploy-api.yml naming the release), else at its next scheduled check.
 
 Needs MLFLOW_TRACKING_URI and the bucket key (GOOGLE_APPLICATION_CREDENTIALS), as stoa_train's
 other tasks do.
@@ -50,6 +50,8 @@ VARIANTS = ("rich", "portable")
 BUCKET = os.environ.get("STOA_SERVING_BUCKET", "stoa-dvc-data")
 PREFIX = os.environ.get("STOA_SERVING_PREFIX", "serving").strip("/")
 REPO = os.environ.get("STOA_GITHUB_REPO", "romit-basak/Stoa")
+WORKFLOW = "deploy-api.yml"
+BRANCH = "main"
 MARKER = "COMPLETE"
 
 
@@ -183,7 +185,11 @@ class Store:
 
 
 def dispatch(release: str, site: str) -> bool:
-    """Ask GitHub to run deploy-api.yml now. Without a token, its schedule picks it up."""
+    """Ask GitHub to run deploy-api.yml now. Without a token, its schedule picks it up.
+
+    A workflow_dispatch rather than a repository_dispatch, so the token needs only
+    `Actions: read and write` on the repo: it can start workflows but can't push code.
+    """
     token = os.environ.get("STOA_GITHUB_DISPATCH_TOKEN")
     if not token:
         log.info(
@@ -194,15 +200,12 @@ def dispatch(release: str, site: str) -> bool:
 
     try:
         r = requests.post(
-            f"https://api.github.com/repos/{REPO}/dispatches",
+            f"https://api.github.com/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches",
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
             },
-            json={
-                "event_type": "model-published",
-                "client_payload": {"release": release, "site": site},
-            },
+            json={"ref": BRANCH, "inputs": {"release": release}},
             timeout=30,
         )
         r.raise_for_status()

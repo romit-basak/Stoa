@@ -160,12 +160,21 @@ flow:
   # model's log_mae_holdout from training. Same sensors and metric; only the hours are new.
   monitor:
     window_days: 28
-    # A window decides anything only with counts on this many days and holdout sensors.
-    min_days: 14
-    min_sensors: 8
+    # A window decides anything only with this many days of counts with weather, this many of
+    # the 14 holdout sensors with at least min_sensor_share of its hours, and every holdout
+    # precinct among them. Backtest: 14 days instead of 21 moves the ratio by up to 0.07,
+    # dropping 2 sensors by 0.08, losing a precinct by up to 0.17.
+    min_days: 21
+    min_sensors: 12
+    min_sensor_share: 0.5
     # Retrain when the window's log MAE is more than this fraction above log_mae_holdout.
-    # shortcut: placeholder until the month-to-month backtest sets it from the normal spread.
-    max_increase: 0.15
+    # Backtest over the last 3 years (docs/models/monitoring.md): outside the summer break, no
+    # 28-day window was more than 8% (rich) or 13% (portable) above it.
+    max_increase: 0.20
+    # Windows with a day in this period (MM-DD, across the new year) are logged but never
+    # trigger a retrain: every summer the empty campus edge lifts the ratio to 1.2-1.4, and
+    # a retrain doesn't fix that.
+    report_only: ["12-15", "01-31"]
     # No decay-triggered retrain within this many days of the last training run, so a
     # retrain that can't beat the champion isn't repeated every week.
     cooldown_days: 14

@@ -8,8 +8,10 @@ on the rows after each sensor's calibration window, as src.models.flow.select.ho
 computes it), so a rise means the city changed, not the test.
 
 Each check is logged to the MLflow experiment `flow.monitor.experiment`, one run per variant,
-so the error over time is a chart there. A window with too few days or sensors of counts is
-logged as skipped and decides nothing. When a variant has decayed, the team is emailed why.
+so the error over time is a chart there. A window with too few days, sensors or precincts of
+counts is logged as skipped, and one touching the summer break as report-only; neither can
+trigger a retrain. When a variant has decayed, the team is emailed why. The thresholds come
+from a backtest of the normal spread (configs/models.yaml, docs/models/monitoring.md).
 
     python -m src.models.flow.monitor                 # check, log and report
     python -m src.models.flow.monitor --retrain-exit  # also exit 99 unless a retrain is due
@@ -60,6 +62,30 @@ class Check:
     end: str | None = None
 
 
+def named_precincts(holdout: np.ndarray) -> np.ndarray:
+    """The holdout precincts' sensors, not the buffer neighbours of the location folds."""
+    return (holdout != "") & (holdout != "neighbour")
+
+
+def coverage(
+    sensors: np.ndarray, holdout: np.ndarray, ts: pd.Series, min_share: float
+) -> tuple[int, set[str]]:
+    """(sensors with at least min_share of the window's hours, their precincts)."""
+    if not len(ts):
+        return 0, set()
+    span = (ts.max() - ts.min()) / pd.Timedelta(hours=1) + 1
+    hours = pd.Series(sensors).value_counts()
+    ok = hours.index[hours >= min_share * span]
+    return len(ok), set(holdout[np.isin(sensors, ok)])
+
+
+def in_period(start: pd.Timestamp, end: pd.Timestamp, period: list[str]) -> bool:
+    """Whether a day from start to end falls in `period`, MM-DD to MM-DD across the new year."""
+    days = pd.date_range(start.normalize(), end.normalize(), freq="D").strftime("%m-%d")
+    first, last = period
+    return bool(((days >= first) | (days <= last)).any())
+
+
 def window_rows(
     holdout: np.ndarray,
     sensors: np.ndarray,
@@ -67,10 +93,13 @@ def window_rows(
     after: pd.Timestamp,
     window_days: float,
     calibration_days: float,
+    has_weather: np.ndarray,
 ) -> np.ndarray:
     """Rows to score: the holdout precincts' sensors, after each one's calibration window
-    (as log_mae_holdout), after `after`, within `window_days` of the newest such hour."""
-    keep = (holdout != "") & (holdout != "neighbour")  # the named precincts
+    (as log_mae_holdout), after `after`, with weather, within `window_days` of the newest
+    such hour. The newest days wait for their weather (about 5 days): without it the model
+    still predicts, but not as it was scored at training."""
+    keep = named_precincts(holdout) & has_weather
     keep &= ~calibration_window(sensors, ts, calibration_days)
     keep &= (ts > after).to_numpy()
     if keep.any():
@@ -85,13 +114,21 @@ def judge(
     training: float | None,
     days: int,
     sensors: int,
+    missing: list[str],
+    report_only: bool,
     cfg: dict[str, Any],
 ) -> tuple[str, str]:
-    """(status, reason) for one variant's window."""
-    if days < cfg["min_days"] or sensors < cfg["min_sensors"]:
+    """(status, reason) for one variant's window: ok, decayed, report_only or skipped.
+
+    Only `decayed` can trigger a retrain. A window touching the summer break is report_only:
+    the empty campus edge lifts the error every year, and a retrain doesn't fix that.
+    """
+    if days < cfg["min_days"] or sensors < cfg["min_sensors"] or missing:
+        gap = f", none in {', '.join(missing)}" if missing else ""
         return "skipped", (
-            f"{variant}: only {days} days and {sensors} holdout sensors of new counts "
-            f"(needs {cfg['min_days']} and {cfg['min_sensors']})"
+            f"{variant}: {days} days with weather and {sensors} holdout sensors with "
+            f"{cfg['min_sensor_share']:.0%} of the hours{gap} (needs {cfg['min_days']} "
+            f"days, {cfg['min_sensors']} sensors and every precinct)"
         )
     if window is None or training is None:
         return (
@@ -103,6 +140,8 @@ def judge(
         f"{variant}: holdout log MAE {window:.3f} over the last {days} days, "
         f"{change:+.1%} against {training:.3f} at training (limit +{cfg['max_increase']:.0%})"
     )
+    if report_only:
+        return "report_only", f"{what}; the summer break is report-only"
     return ("decayed" if change > cfg["max_increase"] else "ok"), what
 
 
@@ -151,9 +190,13 @@ def check_variant(
         utc(trained, data.ts),
         mcfg["window_days"],
         fcfg["calibration_days"],
+        data.frame.hourly.filter(like="wx_").notna().any(axis=1).to_numpy(),
     )
     ts = data.ts.iloc[idx]
-    days, sensors = ts.dt.date.nunique(), len(np.unique(data.sensors[idx]))
+    sensors, precincts = coverage(
+        data.sensors[idx], data.holdout[idx], ts, mcfg["min_sensor_share"]
+    )
+    missing = sorted(set(data.holdout[named_precincts(data.holdout)]) - precincts)
     window = None
     if len(idx):
         x = pd.DataFrame(data.frame.matrix(idx), columns=data.frame.columns)
@@ -161,7 +204,11 @@ def check_variant(
         rows = pd.DataFrame({"location_id": data.sensors[idx]})
         window = score(rows, data.y[idx], pred)["log_mae"]
     training = champion.metrics.get("log_mae_holdout")
-    status, reason = judge(variant, window, training, days, sensors, mcfg)
+    days = ts.dt.date.nunique()
+    report_only = len(idx) > 0 and in_period(ts.min(), ts.max(), mcfg["report_only"])
+    status, reason = judge(
+        variant, window, training, days, sensors, missing, report_only, mcfg
+    )
     return Check(
         variant,
         status,

@@ -330,7 +330,8 @@ def main() -> None:
     else:
         print(
             json.dumps(
-                final_command(args.a, args.b, args.b_tiers, args.final), indent=2
+                final_command(args.a, args.b, args.b_tiers, args.final, args.extra),
+                indent=2,
             )
         )
     log.info("done")

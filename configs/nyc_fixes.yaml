@@ -164,6 +164,89 @@ candidates:
     # and 0.713 on the selection half: GHSL helps once constrained, which the one-at-a-time
     # rule can't find.
 
+  # Seed checks of the two models that matter (no protocol), decided after the baseline's seed
+  # checks showed seed noise larger than the decision thresholds.
+  diag_monotone_a_seed2:
+    parent: monotone_a
+    protocols: []
+    kind: restrict
+    description: Diagnostic. monotone_a with seed 2.
+    relative:
+    - network
+    - amenity
+    extras:
+    - onstreet_stop
+    - osm_routes
+    - ghsl
+    drop:
+    - tram_stop_dist_m
+    - poi_worship_100
+    - poi_education_100
+    - poi_toilets_100
+    - poi_culture_entertainment_100
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      routes_: 1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 2
+  diag_monotone_a_seed3:
+    parent: monotone_a
+    protocols: []
+    kind: restrict
+    description: Diagnostic. monotone_a with seed 3.
+    relative:
+    - network
+    - amenity
+    extras:
+    - onstreet_stop
+    - osm_routes
+    - ghsl
+    drop:
+    - tram_stop_dist_m
+    - poi_worship_100
+    - poi_education_100
+    - poi_toilets_100
+    - poi_culture_entertainment_100
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      routes_: 1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 3
+  diag_ghsl_monotone_seed2:
+    parent: diag_ghsl_monotone
+    protocols: []
+    description: Diagnostic. diag_ghsl_monotone with seed 2.
+    extras:
+    - ghsl
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      tram_stop_dist_m: -1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 2
+  diag_ghsl_monotone_seed3:
+    parent: diag_ghsl_monotone
+    protocols: []
+    description: Diagnostic. diag_ghsl_monotone with seed 3.
+    extras:
+    - ghsl
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      tram_stop_dist_m: -1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 3
+
 # Final choices, fixed on 29 November 2026 before the report half was scored:
 # - protocol A: monotone_a (relative, shift_a, routes_a, ghsl_a, monotone_a kept; floor_a
 #   dropped); fix 5 is reported as calibration curves on the report half.

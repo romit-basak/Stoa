@@ -4,6 +4,14 @@ This is the first test of the flow model outside Melbourne. The portable model, 
 
 Run on 21 November 2026 with `stoa-flow-portable` v2 (LightGBM, `stoa_train` run `ci__20261116T043438`, MLflow model `m-eaa0f48c…`). Code: `src/models/flow/transfer_nyc.py`, settings in `configs/transfer.yaml`, outputs in [nyc_transfer/](nyc_transfer/).
 
+## Update, 29 November 2026: fixes and a held-out half
+
+A follow-up study ([nyc_fixes.md](nyc_fixes.md)) split NYC's locations into a selection half and a report half, and tried five fixes under two protocols: one choosing on Melbourne only, the other on the selection half.
+- On the report half's 49 street locations, the Melbourne-chosen model ranks streets at 0.43 with log MAE 0.715, against 0.49 and 0.746 for v2.
+- On all 97 street locations it scores 0.32 and 0.844, against v2's 0.36 and 0.865.
+- Calibration fitted on the selection half made the report half worse in every form tried (city-wide, per tier, per borough), because the model's error depends on the neighbourhood: Midtown is about 4 times too low, while Lower Manhattan and Downtown Brooklyn are about right.
+- From now on, any NYC score used to choose between models must come from the selection half: `--split report` and `--split all` need `--final`.
+
 ## Result
 
 On the 97 street locations with counts since 2022 (9 rounds, 2,615 location-window totals):
@@ -77,6 +85,9 @@ Next steps worth trying:
 .venv/bin/python -m src.models.flow.transfer_nyc --model-uri models:/stoa-flow-portable@champion
 .venv/bin/python -m src.models.flow.transfer_nyc --model-uri <uri> --uni-teaching    # sensitivity
 .venv/bin/python -m src.models.flow.transfer_nyc --model-uri <uri> --since 2007      # every round
+.venv/bin/python -m src.models.flow.transfer_nyc --model-uri <uri> --split report --final   # once, at the end
 ```
 
-`--model-uri` also takes a downloaded model directory, and `--weather-dir` a folder of `nyc_openmeteo_<year>.json` files. It needs the NYC graph and features (`stoa_site_build` with `site=nyc`) and takes about a minute. Outputs go to `data/models/transfer/nyc/`: `units.csv`, `totals.csv`, `calibration.csv` and `summary.json`. A model registered before the interval bundle (v1) is scored on its mean predictions only.
+The default `--split selection` scores the selection half only (`configs/transfer.yaml`, `split`), which may be scored as often as needed. The report half and all locations need `--final`. The headline numbers above were computed on all locations before the split existed.
+
+`--model-uri` also takes a downloaded model directory, and `--weather-dir` a folder of `nyc_openmeteo_<year>.json` files. It needs the NYC graph and features (`stoa_site_build` with `site=nyc`) and takes about a minute. Outputs go to `data/models/transfer/nyc/<split>/`: `units.csv`, `totals.csv`, `calibration.csv` and `summary.json`. A model registered before the interval bundle (v1) is scored on its mean predictions only.

@@ -140,6 +140,8 @@ jobs:
         env:
           RELEASE: ${{ steps.plan.outputs.release }}
           COMMIT: ${{ steps.plan.outputs.commit }}
+          # Whole-file downloads: sliced ones of the larger tables can fail their checksum.
+          CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD: "0"
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dl"
@@ -179,7 +181,7 @@ jobs:
             --cpu 1 --memory 2Gi --min-instances 0 --max-instances 2 --concurrency 8 \
             --timeout 120 --cpu-boost --port 8080 --allow-unauthenticated \
             --labels "stoa-release=$RELEASE,stoa-commit=$COMMIT" \
-            "${no_traffic[@]}" --quiet
+            ${no_traffic[@]+"${no_traffic[@]}"} --quiet
           revision=$(describe --format='value(status.latestCreatedRevisionName)')
           url=$(describe --format='value(status.url)')
           candidate_url=$url

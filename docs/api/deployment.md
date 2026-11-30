@@ -85,6 +85,8 @@ gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
   --member "serviceAccount:$SA" --role roles/storage.objectViewer
 ```
 
+Deploying by hand needs the same roles. A project **Editor** can deploy Cloud Run services but can't set who may call them (`run.services.setIamPolicy`, in `roles/run.admin`), so `--allow-unauthenticated` only warns and the service answers 403. The smoke test then fails, and nothing is served by mistake. To smoke-test a private service, set `STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token)`.
+
 The repo secret `GCP_CI_KEY` holds this account's JSON key (it already exists for `train.yml`; see [docs/pipeline/cloud_vm.md](../pipeline/cloud_vm.md)).
 
 Optional, for a deploy straight after publishing rather than at the next 6-hourly check: create a fine-grained GitHub token on the repo with **Contents: read and write** (what `repository_dispatch` needs), and add it to the VM's `/srv/stoa/.env` as `STOA_GITHUB_DISPATCH_TOKEN=...`, then `ops/vm/vm.sh deploy`.

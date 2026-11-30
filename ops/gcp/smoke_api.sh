@@ -7,6 +7,7 @@
 # Passes when /health lists both variants, /model serves the expected release (if given), and
 # /predict returns a sane prediction from each variant for a sensor segment at 08:00 and
 # 13:00 tomorrow, Melbourne time (the forecast's range). Exits non-zero on the first failure.
+# For a service that isn't public, set STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token).
 set -euo pipefail
 url=${1:?usage: smoke_api.sh <base url> [expected release]}
 url=${url%/}
@@ -14,7 +15,12 @@ want=${2:-}
 segment=${STOA_SMOKE_SEGMENT:-715181647-2} # Swanston St at Town Hall, a count sensor
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
-get() { curl -sS --fail-with-body --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 "$@"; }
+auth=()
+[[ -n "${STOA_SMOKE_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $STOA_SMOKE_TOKEN")
+get() {
+  curl -sS --fail-with-body --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 \
+    ${auth[@]+"${auth[@]}"} "$@"
+}
 
 health=$(get "$url/health") || fail "/health: $health"
 echo "health: $health"

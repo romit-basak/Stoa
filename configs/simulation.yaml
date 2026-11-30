@@ -81,3 +81,38 @@ areas:
       check_s: 0.5
       max_minutes: 240
       seed: 7
+
+# Forecast mode: an event a planner describes, with no counts to fit (src/simulation/forecast.py).
+# Every number below is an assumption, not learned from data. They are to be checked against
+# past AFL games at Marvel Stadium (published attendance, 7 sensors within 500 m), and the UI
+# labels them as assumptions.
+forecast:
+  transit_layer: data/interim/osm/{site}/transit.parquet
+  block_minutes: 5
+  speed_mps: 1.3
+  # Blocks start this long before gates open and run this long past the departures, so a
+  # walker still a few minutes out is counted.
+  lead_minutes: 30
+  route_draws: 10
+  route_noise: 0.6
+  length_beta: 3.0
+  seed: 7
+  # Per mode, which access points the share goes to. Transit: the extract's stops within
+  # radius_m of the venue, the nearest max_points places (platforms and bays merged by name),
+  # nearer ones taking more: 1 / (1 + d / distance_decay_m). Walk and bike: graph nodes
+  # ring_m to ring_m + width_m along the network from the nearest gate, equal shares. Car and
+  # rideshare: the parking and drop-off points the user confirms on the map.
+  max_points: 4
+  distance_decay_m: 400
+  access:
+    train: {transit_modes: [rail_station], radius_m: 1500}
+    tram: {transit_modes: [tram_stop], radius_m: 800}
+    bus: {transit_modes: [bus_stop], radius_m: 600}
+    walk: {ring_m: 1000, width_m: 150}
+    bike: {ring_m: 1500, width_m: 200}
+  # Arrivals through the gates: a beta(a, b) curve between gates opening and the start (b < a
+  # puts most of it in the last part), plus late_share arriving evenly in the late_minutes
+  # after the start.
+  arrival: {shape: [3.0, 1.5], late_share: 0.1, late_minutes: 30}
+  # Departures: a beta(a, b) curve over `minutes` after the end (a < b: most leave early).
+  departure: {shape: [1.2, 3.0], minutes: 60}

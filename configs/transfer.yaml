@@ -30,3 +30,53 @@ calibration:
   headline_k: 5
   draws: 500
   seed: 7
+
+# Selection and report halves of NYC's count locations (docs/models/nyc_fixes.md). Fixed on
+# 29 November 2026, before any fix was scored. NYC's counts never train a model: the selection
+# half chooses fixes and fits calibration (protocol B), and the report half is scored once, at
+# the end (`transfer_nyc --split report --final`). Built by transfer_nyc.split_locations:
+# locations within group_radius_m of each other share a group (single linkage, so the East
+# River bridges join Lower Manhattan to Downtown Brooklyn), and groups are assigned largest
+# first to keep every borough evenly split. The lists are the result; a test checks that the
+# function still reproduces them.
+split:
+  seed: 7374
+  group_radius_m: 1000
+  selection: [1, 4, 7, 8, 9, 10, 11, 16, 19, 20, 21, 22, 24, 25, 27, 29, 33, 42, 44, 45, 49,
+              51, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 71, 72, 73, 77, 78, 79,
+              80, 81, 83, 84, 90, 91, 94, 98, 100, 104, 105, 106, 107, 114]
+  report: [2, 3, 5, 6, 12, 13, 14, 15, 17, 18, 23, 26, 28, 30, 31, 32, 34, 35, 36, 37, 38,
+           39, 40, 41, 43, 46, 47, 48, 50, 52, 53, 54, 55, 56, 70, 74, 75, 76, 82, 85, 86, 87,
+           88, 89, 92, 93, 95, 96, 97, 99, 101, 102, 103, 108, 109, 110, 111, 112, 113]
+
+# Rules for keeping or dropping each fix (src/models/flow/nyc_fixes.py), fixed with the split
+# before any fix was scored. Deltas are against the current model of the same protocol; lower
+# log MAE and higher rank correlation are better.
+fixes:
+  # Protocol A, "general case": decided on Melbourne only (buffered location-fold CV,
+  # log_mae_cv, and the held-out precincts, log_mae_holdout). NYC is scored once, at the end.
+  # - A fix that can't change the Melbourne fit much by construction or removes something
+  #   (within-city percentiles, dropping features, monotone constraints) is kept if neither
+  #   score gets worse by more than `tolerance`.
+  # - A fix that adds something (new features, row weights) is kept if the mean of the two
+  #   deltas is at most -`min_gain` and neither gets worse by more than `tolerance`.
+  protocol_a: {tolerance: 0.01, min_gain: 0.005}
+  # Protocol B, "calibration story": decided on the selection half's street locations. The
+  # deciding scores are the rank correlation (spearman_mean) and the log MAE after one
+  # city-wide scale fitted on `calibration_k` random selection locations and scored on the
+  # other selection locations (median over the calibration draws). Kept if the rank
+  # correlation rises by at least `min_rank_gain` and the calibrated error rises by no more
+  # than `tolerance`, or the calibrated error falls by at least `min_error_gain` and the rank
+  # correlation falls by no more than `tolerance`; and log_mae_cv gets worse by no more than
+  # `melbourne_guard`.
+  protocol_b: {min_rank_gain: 0.02, min_error_gain: 0.02, tolerance: 0.01,
+               melbourne_guard: 0.03, calibration_k: 5}
+  # Calibration by density tier (fix 5). Tiers are terciles of each location's predicted
+  # log total (mean over windows) across the scored locations: predictions only, no counts.
+  # A tier's scale is the mean log ratio of its calibration locations, used when it has at
+  # least `min_per_tier` of them; otherwise the city-wide scale stands in. Protocol B keeps it
+  # if, over `draws` random halves of the selection half (fit on one, score the other), it
+  # beats the city-wide scale by at least protocol_b.min_error_gain in median log MAE.
+  tiers: {n: 3, min_per_tier: 2, draws: 500, seed: 11}
+  # The ledger of every candidate (tracked; never holds report-half numbers before --final).
+  ledger: docs/models/nyc_fixes/ledger.csv

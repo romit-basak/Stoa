@@ -1,0 +1,158 @@
+"""The site gazetteer: every place a planner might name, for src.agents.places.
+
+Built from the pinned OSM extract, so it changes only when the extract does:
+- venues: the outlines of the `venues` in configs/events.yaml, found the way the event
+  features find them (src.features.events.venue_geometries), with the aliases in
+  configs/agents.yaml;
+- entrances: named gates and doors, and station entrances (extract layer `entrances`);
+- stations and stops: rail stations, and tram and bus stops (layer `transit`);
+- plazas: named plazas (layer `plazas`);
+- streets: each named street of the walking graph, its segments merged into one row.
+
+Every place also gets the named street it is on (the nearest within `street_match_m`), for
+reasons like "Gate 3, on Bourke Street", and a lon/lat to pin it on the map.
+
+Usage: python -m src.agents.gazetteer [--site melbourne]
+Writes data/processed/features/<site>/gazetteer.parquet (GeoParquet in the site's CRS).
+"""
+
+from __future__ import annotations
+
+import argparse
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+import yaml
+
+from src.agents import load_agents_config
+from src.features.common import load_features_config, log, site_settings
+from src.features.events import venue_geometries
+from src.ingest.common import REPO_ROOT, setup_logging
+
+TRANSIT_KIND = {"rail_station": "station", "tram_stop": "stop", "bus_stop": "stop"}
+# Paths whose names ("... External Concourse (Level 1)") make poor "on ___" reasons.
+NOT_STREETS = {"footway", "path", "steps", "corridor", "cycleway", "service", "track"}
+COLUMNS = ["place_id", "kind", "name", "aliases", "geometry"]
+
+
+def osm_rows(layer: gpd.GeoDataFrame, kind: pd.Series | str) -> gpd.GeoDataFrame:
+    """Named features of an extract layer as gazetteer rows."""
+    named = layer[layer["name"].notna()]
+    kinds = kind if isinstance(kind, str) else kind.loc[named.index]
+    return gpd.GeoDataFrame(
+        {
+            "place_id": named["osm_type"] + "/" + named["osm_id"].astype(str),
+            "kind": kinds,
+            "name": named["name"],
+            "aliases": [[] for _ in range(len(named))],
+        },
+        geometry=named.geometry.to_numpy(),
+        crs=layer.crs,
+    )
+
+
+def street_rows(edges: pd.DataFrame, crs: int) -> gpd.GeoDataFrame:
+    """One row per named street: all its graph segments as one multi-line."""
+    named = edges[edges["name"].notna()].sort_values("name")
+    codes, names = pd.factorize(named["name"], sort=True)
+    lines = shapely.from_wkb(named["geometry"].to_numpy())
+    merged = shapely.multilinestrings(lines, indices=codes)
+    return gpd.GeoDataFrame(
+        {
+            "place_id": "street/" + pd.Series(names),
+            "kind": "street",
+            "name": names,
+            "aliases": [[] for _ in range(len(names))],
+        },
+        geometry=merged,
+        crs=crs,
+    )
+
+
+def venue_rows(
+    venues: dict, aliases: dict[str, list[str]], pbf, crs: int
+) -> gpd.GeoDataFrame:
+    geoms = venue_geometries(pbf, venues, crs)
+    keys = geoms["venue"].tolist()
+    return gpd.GeoDataFrame(
+        {
+            "place_id": ["venue/" + k for k in keys],
+            "kind": "venue",
+            "name": [venues[k]["name"] for k in keys],
+            "aliases": [[k.replace("_", " "), *aliases.get(k, [])] for k in keys],
+        },
+        geometry=geoms.geometry.to_numpy(),
+        crs=crs,
+    )
+
+
+def add_streets(
+    places: gpd.GeoDataFrame, streets: gpd.GeoDataFrame, max_m: float
+) -> gpd.GeoDataFrame:
+    """The nearest of `streets` to each place within max_m (a street is on itself)."""
+    near = gpd.sjoin_nearest(
+        places[["geometry"]],
+        streets[["name", "geometry"]],
+        how="left",
+        max_distance=max_m,
+    )
+    on = near[~near.index.duplicated()]["name"].reindex(places.index)
+    places = places.copy()
+    places["street"] = np.where(places["kind"].eq("street"), places["name"], on)
+    return places
+
+
+def build(site: str) -> gpd.GeoDataFrame:
+    s = site_settings(site)
+    cfg = load_agents_config()
+    events = yaml.safe_load((REPO_ROOT / "configs" / "events.yaml").read_text())
+    entrances = gpd.read_parquet(s.interim / "entrances.parquet")
+    transit = gpd.read_parquet(s.interim / "transit.parquet")
+    transit = transit[transit["mode"].isin(TRANSIT_KIND)]
+    plazas = gpd.read_parquet(s.interim / "plazas.parquet")
+    edges = pd.read_parquet(
+        s.graph_dir / "edges.parquet", columns=["name", "highway", "geometry"]
+    )
+
+    streets = street_rows(edges, s.crs)
+    roads = street_rows(edges[~edges["highway"].isin(NOT_STREETS)], s.crs)
+    parts = [
+        venue_rows(
+            events.get("venues", {}),
+            cfg["sites"].get(site, {}).get("aliases", {}),
+            s.pbf,
+            s.crs,
+        ),
+        osm_rows(entrances, "entrance"),
+        osm_rows(transit, transit["mode"].map(TRANSIT_KIND)),
+        osm_rows(plazas, "plaza"),
+        streets,
+    ]
+    places = pd.concat([p[COLUMNS] for p in parts], ignore_index=True)
+    places = gpd.GeoDataFrame(places, geometry="geometry", crs=s.crs)
+    places = add_streets(places, roads, cfg["places"]["street_match_m"])
+    pin = places.geometry.representative_point().to_crs(4326)
+    places["lon"], places["lat"] = pin.x.round(6), pin.y.round(6)
+    return places
+
+
+def main() -> None:
+    setup_logging()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--site", default=load_features_config()["counts_hourly"]["site"])
+    args = ap.parse_args()
+    places = build(args.site)
+    out = site_settings(args.site).processed / "gazetteer.parquet"
+    places.to_parquet(out, index=False)
+    log.info(
+        "gazetteer: %s places %s -> %s",
+        len(places),
+        places["kind"].value_counts().to_dict(),
+        out,
+    )
+
+
+if __name__ == "__main__":
+    main()

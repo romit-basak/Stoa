@@ -1,0 +1,28 @@
+# The LLM intake agent (src/agents/; design in docs/agents/llm_agents.md, plan in
+# docs/agents/build_plan.md).
+
+sites:
+  melbourne:
+    # Bearing of "north" on the street grid. The Hoddle Grid's long streets (Collins, Bourke,
+    # Flinders) run at about 70 degrees in the pinned OSM graph, so grid north is 340.
+    # Planners may mean either, so a direction matches on the compass or on the grid.
+    grid_north_deg: 340
+    # Names people use that OSM doesn't carry, by venue key in configs/events.yaml.
+    aliases:
+      marvel: [Docklands Stadium, Etihad Stadium]
+      mcg: [MCG, the G]
+      rod_laver_arena: [Rod Laver]
+
+places:
+  max_candidates: 5
+  # A direction matches within this many degrees of the one asked for.
+  direction_tolerance_deg: 60
+  # How far from the anchor (usually the confirmed venue) a place may be, in metres.
+  radius_m: {entrance: 300, default: 1500}
+  # Nearer places score higher: score x 1 / (1 + distance / distance_decay_m).
+  distance_decay_m: 150
+  # The top candidate is pre-selected for one-click confirmation when its score is at least
+  # this many times the next one's. Otherwise the agent asks.
+  clear_margin: 1.5
+  # Named streets a place is "on": nearest within this distance.
+  street_match_m: 60

@@ -46,3 +46,33 @@ candidates:
     drop: [tram_stop_dist_m, poi_drinking_water_400, ang_integration_1600, ang_integration_800,
            ang_integration_400, poi_toilets_400, ang_total_depth_1600, met_reach_1600,
            poi_drinking_water_200]
+    # Decided (decisions.csv): shift_a kept by A (precincts 1.099 to 1.079), shift_b dropped by
+    # B (selection rank correlation 0.37 to -0.06).
+
+  # Diagnostic only (no protocol): the tram rework alone on the baseline, to see whether the
+  # rework or the drops make the NYC ranking collapse in shift_a and shift_b.
+  diag_rework_only:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. Baseline with only the tram rework (no drops).
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m]
+
+  # Fix 3: features that carry scale across cities, one source at a time, cumulative per chain.
+  # GTFS frequency was skipped (MTA's terms are unclear, docs/data_licenses.md); OSM route
+  # relations stand in for it.
+  routes_a:
+    parent: shift_a
+    protocols: [A]
+    kind: add
+    description: Plus distinct transit routes stopping nearby (OSM route relations).
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  routes_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus distinct transit routes stopping nearby (OSM route relations).
+    extras: [osm_routes]

@@ -1,6 +1,6 @@
 # LLM agents
 
-Stoa uses a language model in two places: an intake interface that turns a planner's description into structured inputs and narrates finished results (Tier 1), and a planning assistant that runs scenarios by calling deterministic tools (Tier 2). Neither exists in code yet. This document is the design to build against; schemas marked "proposed" need the team's sign-off before they're frozen in `src/agents/`.
+Stoa uses a language model in two places: an intake interface that turns a planner's description into structured inputs and narrates finished results (Tier 1), and a planning assistant that runs scenarios by calling deterministic tools (Tier 2). The event and adjustment specs exist as drafts in `src/agents/` (see "Draft schemas in code" below); the rest isn't built yet. This document is the design to build against; schemas marked "proposed" need the team's sign-off before they're frozen.
 
 For how the agents fit with the models, see [modelling_plan.md](../models/modelling_plan.md). The build plan, with the recommended model and its costs, is in [build_plan.md](build_plan.md), and how the evaluation set is built is in [eval_set_plan.md](eval_set_plan.md). Background is in `docs/PROJECT_CONTEXT.md` sections 6.3 and 9.
 
@@ -58,7 +58,7 @@ The event spec matches the shape of `configs/events.yaml`, so an event typed in 
 | `closures`, `barriers` | segments | no | Confirmed on the map. Become graph edits |
 | `fan_zones`, `vendors` | map points | no | Food trucks, merchandise |
 
-Every field is stored as `{value, source, evidence}`. `source` is `user_text`, `default` or `public_data`. `evidence` is the exact span of the user's text the value came from, or the name of the default or dataset. A value with `source: user_text` and no matching span in the text fails validation, which catches the model inventing a value.
+Every field is stored as `{value, source, evidence}`. `source` is `user_text`, `map` (picked or confirmed by the user on the map), `default` or `public_data`. `evidence` is the exact span of the user's text the value came from, or the name of the default or dataset. A value with `source: user_text` and no matching span in the text fails validation, which catches the model inventing a value.
 
 ### Adjustment spec (proposed)
 
@@ -74,6 +74,18 @@ A local-knowledge statement such as "fans avoid the underpass after dark" become
 | `effect` | Looked up by code from the level and a table of typical effect sizes measured in Melbourne (closures, new station entrances, event days). Not set by the LLM or the user |
 
 The adjustment multiplies the base prediction on the matching segments and hours. It's shown as a labelled assumption with a with/without comparison, and later counts at the site update it through calibration. The effect-size table still has to be derived from the data.
+
+### Draft schemas in code
+
+`src/agents/event_spec.py`, `src/agents/adjustment_spec.py`, `src/agents/places.py` and `src/agents/fields.py`, with tests in `tests/agents/test_specs.py`. Each spec has two shapes:
+- **What the model returns** (`EventExtraction`, `AdjustmentExtraction`). Every field is optional, places are queries (the user's words, a kind, and optionally a relation to an anchor), and unknown keys are rejected. So the model can't set the site, coordinates, segment IDs, a map confirmation or an adjustment's strength. The JSON schema handed to the model doesn't contain those fields.
+- **The stored spec** (`EventSpec`, `AdjustmentSpec`). The site comes from the map, places are confirmed there, and the user's text is kept so every `user_text` value can be checked against it again.
+
+Code does the arithmetic. Relative times ("gates open 90 minutes before") and relative dates ("tomorrow", "Saturday") are stored as written and resolved by `resolve_times`. A missing end time is filled with the kind's default length from `configs/features.yaml`, labelled as a default. "Next Saturday" is ambiguous, so the agent asks. `missing()` lists the required fields still absent and the places not yet confirmed; the required list is in `configs/agents.yaml`.
+
+The flow model reads only the event's kind, venue and times (`src/features/events.py`). The crowd size, gates and arrival modes feed the walkers and the microsimulation, so the team may want fewer required fields for the Tier 1 path.
+
+The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is empty until it's derived from Melbourne data. Until then, applying an adjustment raises `EffectTableMissing`.
 
 ### Conversation flow
 

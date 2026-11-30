@@ -36,7 +36,12 @@ sources:
     url: https://www.marvelstadium.com.au/local-community-information-special-events
     archived: https://web.archive.org/web/20261025055003/https://www.marvelstadium.com.au/local-community-information-special-events
     retrieved: 2026-10-25
-    note: Gate times are "TBC" for every event, so no start times are recorded.
+    note: Gate times are "TBC" for every event, so no start times are recorded. The page says every event finishes before 11pm for the local noise curfew.
+  bluntmag_foo_fighters:
+    url: https://bluntmag.com.au/music/foo-fighters-melbourne-2026-set-times-tickets-transport/
+    archived: https://web.archive.org/web/20261116080837/https://bluntmag.com.au/music/foo-fighters-melbourne-2026-set-times-tickets-transport/
+    retrieved: 2026-11-29
+    note: Blunt Magazine, published 14 November 2026. Scheduled set times FRENZEE 6pm, The Belair Lip Bombs 6.50pm, Foo Fighters 8pm; no gate time.
   aami_park_events:
     url: https://aamipark.com.au/events/
     archived: https://web.archive.org/web/20261025055034/https://aamipark.com.au/events/
@@ -83,9 +88,9 @@ events:
   - {name: "Boxing Day Test: Australia v New Zealand, day 4", kind: cricket, venue: mcg, start: "2026-12-29T10:30", end: null, expected_crowd: null, source: mcg_events}
   - {name: "Boxing Day Test: Australia v New Zealand, day 5", kind: cricket, venue: mcg, start: "2026-12-30T10:30", end: null, expected_crowd: null, source: mcg_events}
 
-  # --- Marvel Stadium (dates only: gates TBC) ---
+  # --- Marvel Stadium (dates only, gates TBC, unless another source gives a time) ---
   - {name: Robbie Williams, kind: concert, venue: marvel, start: "2026-11-11T00:00", end: null, expected_crowd: null, time_note: date only, source: marvel_events}
-  - {name: Foo Fighters, kind: concert, venue: marvel, start: "2026-11-14T00:00", end: null, expected_crowd: null, time_note: date only, source: marvel_events}
+  - {name: Foo Fighters, kind: concert, venue: marvel, start: "2026-11-14T18:00", end: null, expected_crowd: null, time_note: "first support act; Foo Fighters at 20:00", source: bluntmag_foo_fighters}
   - {name: Harry Styles, kind: concert, venue: marvel, start: "2026-11-27T00:00", end: null, expected_crowd: null, time_note: date only, source: marvel_events}
   - {name: Harry Styles, kind: concert, venue: marvel, start: "2026-11-28T00:00", end: null, expected_crowd: null, time_note: date only, source: marvel_events}
   - {name: Harry Styles, kind: concert, venue: marvel, start: "2026-12-02T00:00", end: null, expected_crowd: null, time_note: date only, source: marvel_events}

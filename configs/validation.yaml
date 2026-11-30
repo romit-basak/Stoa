@@ -118,25 +118,29 @@ minute_feed:
   max_mismatch_share: 0.05
 
 
-# Retraining on data drift (src/pipeline/drift_trigger.py, task drift_decision in
-# stoa_pipeline). The latest window_days are compared with the same days lag_weeks earlier
-# (training data; 52 weeks keeps the weekdays and the season aligned), by population
-# stability index on bins from the earlier window.
-retrain_trigger:
+# Data-drift monitor (src/pipeline/drift_trigger.py, task drift_decision in stoa_pipeline;
+# docs/pipeline/drift_retrain.md). The latest window_days are compared with the same weeks
+# years_back years earlier (52 weeks each, so weekdays and season line up), pooled, by
+# population stability index on bins from the earlier weeks.
+drift_monitor:
   window_days: 28
-  lag_weeks: 52
+  years_back: [1, 2, 3]
   bins: 10
   # Fewer rows than this on either side gives no score for that feature.
   min_rows: 2000
   # PSI above this counts as drifted (0.25 is the usual threshold for a significant shift).
   psi_threshold: 0.25
-  # Retrain when the hourly count drifts, or when at least min_features inputs do.
+  # Drift in the counts asks the shared retrain trigger for a retrain
+  # (src/models/flow/retrain_trigger.py, one cooldown for every monitor).
   target: pedestriancount
-  min_features: 4
-  features: [wx_temperature_2m, wx_apparent_temperature, wx_precipitation, wx_rain,
-             wx_cloud_cover, wx_wind_speed_10m, wx_shortwave_radiation,
-             wx_relative_humidity_2m, slope_pct, elevation_m, post_metro_tunnel]
-  # At most one drift retrain in this many days.
-  cooldown_days: 14
-  # Every decision, in reports_dir.
-  history: retrain_triggers.jsonl
+  # Input drift alone only sends an alert, when at least alert_min_inputs drift, at most
+  # once every alert_every_days. One column per quantity (wx_rain equals
+  # wx_precipitation; wx_apparent_temperature follows temperature, humidity and wind) and
+  # no calendar flags, which drift by definition after their date. Slope and elevation
+  # move when a different set of sensors reports.
+  features: [wx_temperature_2m, wx_precipitation, wx_cloud_cover, wx_wind_speed_10m,
+             wx_shortwave_radiation, wx_relative_humidity_2m, slope_pct, elevation_m]
+  alert_min_inputs: 3
+  alert_every_days: 7
+  # Each run's scores and decision, in reports_dir (overwritten).
+  report: drift_report.json

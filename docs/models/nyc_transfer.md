@@ -9,7 +9,8 @@ Run on 21 November 2026 with `stoa-flow-portable` v2 (LightGBM, `stoa_train` run
 A follow-up study ([nyc_fixes.md](nyc_fixes.md)) split NYC's locations into a selection half and a report half, and tried five fixes under two protocols: one choosing on Melbourne only, the other on the selection half.
 - On the report half's 49 street locations, the Melbourne-chosen model ranks streets at 0.43 with log MAE 0.715, against 0.49 and 0.746 for v2.
 - On all 97 street locations it scores 0.32 and 0.844, against v2's 0.36 and 0.865.
-- Calibration fitted on the selection half made the report half worse in every form tried (city-wide, per tier, per borough), because the model's error depends on the neighbourhood: Midtown is about 4 times too low, while Lower Manhattan and Downtown Brooklyn are about right.
+- Calibration fitted on the selection half made the report half worse in every form tried (city-wide, per tier, per borough), because the model's error depends on the neighbourhood: Midtown is about 4 times too low, while Lower Manhattan and Downtown Brooklyn are within about 1.4 times.
+- A different seed alone moves the selection half's rank correlation by up to 0.38. The one change that improved it on every seed was GHSL built-up volume with monotone constraints (0.44 to 0.51, found post hoc; 0.53 on the report half).
 - From now on, any NYC score used to choose between models must come from the selection half: `--split report` and `--split all` need `--final`.
 
 ## Result

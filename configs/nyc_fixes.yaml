@@ -95,3 +95,21 @@ candidates:
     kind: add
     description: Plus GHSL residents and built-up volume (total and non-residential) within 250, 500 and 1000 m.
     extras: [ghsl]
+    # Decided: ghsl_a kept by A (precincts 1.014 to 0.977), ghsl_b dropped by B (selection rank
+    # correlation 0.37 to 0.06).
+
+  floor_a:
+    parent: ghsl_a
+    protocols: [A]
+    kind: add
+    description: Plus OSM floor area (footprints times floors) within 200 and 400 m.
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl, floor_area]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  floor_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus OSM floor area (footprints times floors) within 200 and 400 m.
+    extras: [floor_area]

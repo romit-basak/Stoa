@@ -154,3 +154,19 @@ flow:
   calibration_curve:
     k: [1, 3, 5, 10, 20]
     reps: 20
+
+  # Model decay check (src/models/flow/monitor.py, run weekly by the stoa_monitor DAG): each
+  # champion's log MAE on the holdout precincts over the latest window, against the same
+  # model's log_mae_holdout from training. Same sensors and metric; only the hours are new.
+  monitor:
+    window_days: 28
+    # A window decides anything only with counts on this many days and holdout sensors.
+    min_days: 14
+    min_sensors: 8
+    # Retrain when the window's log MAE is more than this fraction above log_mae_holdout.
+    # shortcut: placeholder until the month-to-month backtest sets it from the normal spread.
+    max_increase: 0.15
+    # No decay-triggered retrain within this many days of the last training run, so a
+    # retrain that can't beat the champion isn't repeated every week.
+    cooldown_days: 14
+    experiment: stoa-flow-monitor

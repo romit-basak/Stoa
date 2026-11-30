@@ -21,7 +21,13 @@ def dag():
 
 def test_runs_monthly_without_catching_up(dag):
     assert not dag.catchup and dag.max_active_runs == 1
-    assert "tune" in dag.params
+    assert "tune" in dag.params and dag.params["reason"] == "routine"
+
+
+def test_register_passes_the_reason_and_only_a_known_one(dag):
+    make = dag.get_task("register_model").python_callable
+    assert make(params={"reason": "decay"}).endswith("--promote --reason decay")
+    assert make(params={"reason": "x; rm -rf /"}).endswith("--reason routine")
 
 
 def test_stages_run_in_order(dag):

@@ -14,6 +14,7 @@ import os
 from datetime import UTC, datetime, timedelta
 
 from airflow.providers.smtp.notifications.smtp import SmtpNotifier
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import Param, dag, task
 
 STOA = "cd /opt/stoa && python -m"
@@ -259,6 +260,30 @@ def stoa_pipeline():
     def build_dashboard():
         return f"{STOA} src.dashboard.build --sim-root data/simulation"
 
+    # The weekly model decay check (src/models/flow/monitor.py, docs/models/monitoring.md),
+    # on Mondays only: exit 99 skips it on other days. It runs after validate, so only on data
+    # that passed the checks, and last, so it never holds the hourly table beside another task.
+    @task.bash(skip_on_exit_code=99)
+    def check_decay():
+        return f'[ "$(date -u +%u)" = 1 ] || exit 99; {STOA} src.models.flow.monitor'
+
+    # One trigger and one cooldown for every monitor (src/models/flow/retrain_trigger.py), so
+    # two never both start stoa_train. Exit 99 unless a monitor asked for a retrain tonight
+    # and no training started within the cooldown. none_failed: it still runs on days the
+    # decay check is skipped, for a monitor that runs daily (data drift).
+    @task.bash(skip_on_exit_code=99, trigger_rule="none_failed")
+    def request_retrain():
+        return f"{STOA} src.models.flow.retrain_trigger"
+
+    # No retries: a retry after a trigger that went through would start a second stoa_train.
+    # The reason is request_retrain's last line (its XCom): "decay" or "drift".
+    retrain = TriggerDagRunOperator(
+        task_id="retrain",
+        trigger_dag_id="stoa_train",
+        conf={"reason": "{{ ti.xcom_pull(task_ids='request_retrain') }}"},
+        retries=0,
+    )
+
     # --- Wiring ---
 
     counts = pull_counts()
@@ -308,7 +333,11 @@ def stoa_pipeline():
     [profiles, slices] >> covered
     pushed = dvc_push()
     [checked, errors, covered, seg_steepness] >> pushed
-    pushed >> run_simulation() >> build_dashboard()
+    dashboard = build_dashboard()
+    pushed >> run_simulation() >> dashboard
+    decay = check_decay()
+    [checked, dashboard] >> decay
+    decay >> request_retrain() >> retrain
 
 
 stoa_pipeline()

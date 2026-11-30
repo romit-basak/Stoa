@@ -174,6 +174,10 @@ Quick runs: `train --folds 2 --max-trees 40 --train-rows 200000` and `select --f
 
 In Airflow, the `stoa_train` DAG runs these steps and then emails the team the result (train_candidates, select_model, mitigate_bias, check_gates, register_model, notify_team). The GitHub workflow `.github/workflows/train.yml` starts it on the VM when model code is pushed, on the 2nd of each month, or by hand (`tune` option); see [cloud_vm.md](../pipeline/cloud_vm.md#training-from-ci). The daily pipeline never trains.
 
+## Decay monitoring
+
+Once serving, the champion is checked every Monday, as the last task of `stoa_pipeline`, on the holdout precincts' newest counts. A rise of more than 20% over its training-time holdout error, two weeks in a row, triggers `stoa_train` with reason `decay`. Such a run can also replace the champion when it is clearly better on the same recent holdout rows. Details: [monitoring.md](monitoring.md).
+
 ## Not included yet
 
 Ladder rung 3 in `docs/PROJECT_CONTEXT.md`, hand-weighted costs, is left out for now, so the ladder runs from betweenness to Space Syntax to the learned candidates. The NYC cross-city test is a separate step: it needs the portable model's predictions joined to NYC's count periods.

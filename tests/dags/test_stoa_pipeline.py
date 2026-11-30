@@ -60,6 +60,9 @@ def test_has_every_stage(dag):
         "dvc_push",
         "run_simulation",
         "build_dashboard",
+        "check_decay",
+        "request_retrain",
+        "retrain",
     }
 
 
@@ -114,12 +117,27 @@ def test_wiring(dag):
     }
     assert upstream("run_simulation") == {"dvc_push"}
     assert upstream("build_dashboard") == {"run_simulation"}
+    # The decay check is last and only runs on data that passed validate.
+    assert upstream("check_decay") == {"validate", "build_dashboard"}
+    assert upstream("request_retrain") == {"check_decay"}
+    assert upstream("retrain") == {"request_retrain"}
 
 
 def test_every_task_retries(dag):
     for task in dag.tasks:
-        if task.task_id != "validate":
+        if task.task_id not in ("validate", "retrain"):
             assert task.retries == 2, task.task_id
+
+
+def test_decay_check_runs_on_mondays_and_retrains_through_the_shared_trigger(dag):
+    check = dag.get_task("check_decay")
+    assert check.python_callable().startswith('[ "$(date -u +%u)" = 1 ] || exit 99;')
+    assert 99 in check.skip_on_exit_code
+    assert 99 in dag.get_task("request_retrain").skip_on_exit_code
+    retrain = dag.get_task("retrain")
+    assert retrain.trigger_dag_id == "stoa_train" and "reason" in retrain.conf
+    # A retry after a trigger that went through would start a second stoa_train.
+    assert retrain.retries == 0
 
 
 def test_validate_fails_without_retrying(dag):

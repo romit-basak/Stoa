@@ -10,22 +10,27 @@ computes it), so a rise means the city changed, not the test.
 Each check is logged to the MLflow experiment `flow.monitor.experiment`, one run per variant,
 so the error over time is a chart there. A window with too few days, sensors or precincts of
 counts is logged as skipped, and one touching the summer break as report-only; neither can
-trigger a retrain. When a variant has decayed, the team is emailed why. The thresholds come
-from a backtest of the normal spread (configs/models.yaml, docs/models/monitoring.md).
+lead to a retrain, but a summer window above the worst summer in the backtest is emailed.
+The thresholds come from a backtest of the normal spread (configs/models.yaml,
+docs/models/monitoring.md).
 
-    python -m src.models.flow.monitor                 # check, log and report
-    python -m src.models.flow.monitor --retrain-exit  # also exit 99 unless a retrain is due
+A variant that has decayed in this check and in the previous week's asks for a retrain
+through src.models.flow.retrain_trigger, the one trigger and cooldown every monitor shares, so
+one bad week (a broken sensor) can't start a retrain. The team is emailed whenever a variant
+has decayed.
 
-The weekly stoa_monitor DAG runs the second form: exit 99 marks its task skipped, which skips
-the stoa_train trigger after it. stoa_train promotes a new model only if it beats the champion,
-so a decay-triggered retrain can't put a worse model in service.
+    python -m src.models.flow.monitor [--variant rich|portable|both]
+
+stoa_pipeline runs it on Mondays as one of its last tasks, so only after that night's data
+passed validation. stoa_train promotes a new model only if it beats the champion, so a
+decay-triggered retrain can't put a worse model in service.
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import logging
-import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,18 +45,18 @@ from src.models.flow import data as flow_data
 from src.models.flow.data import calibration_window
 from src.models.flow.evaluate import score
 from src.models.flow.registry import model_name
+from src.models.flow.retrain_trigger import request
 from src.pipeline import alerts
 
 log = logging.getLogger("stoa.models")
-
-SKIP_EXIT = 99  # Airflow's BashOperator marks the task skipped on this exit code
 
 
 @dataclass
 class Check:
     variant: str
-    status: str  # ok, decayed or skipped
+    status: str  # ok, decayed, report_only or skipped
     reason: str
+    alert: bool = False  # a summer window above the worst summer in the backtest
     version: str | None = None
     log_mae_window: float | None = None
     log_mae_training: float | None = None
@@ -145,23 +150,49 @@ def judge(
     return ("decayed" if change > cfg["max_increase"] else "ok"), what
 
 
-def retrain_due(
-    checks: list[Check],
-    last_training: pd.Timestamp | None,
-    now: pd.Timestamp,
-    cfg: dict,
-) -> tuple[bool, str]:
-    """Whether to trigger stoa_train: a variant decayed and none trained recently."""
-    if not any(c.status == "decayed" for c in checks):
-        return False, "no variant has decayed"
-    if last_training is not None:
-        age = (now - last_training) / pd.Timedelta(days=1)
-        if age < cfg["cooldown_days"]:
-            return False, (
-                f"decayed, but the last training run started {age:.0f} days ago "
-                f"(cooldown {cfg['cooldown_days']} days)"
-            )
-    return True, "decayed: retraining"
+def summer_alert(
+    status: str, window: float | None, training: float | None, cfg: dict[str, Any]
+) -> bool:
+    """A report-only (summer) window still worth an email: above the worst summer seen."""
+    return (
+        status == "report_only"
+        and bool(window and training)
+        and window / training > cfg["summer_alert_ratio"]
+    )
+
+
+def in_a_row(checks: list[Check], previous: dict[str, str | None]) -> list[Check]:
+    """The checks that decayed this week and in the previous weekly check."""
+    return [
+        c
+        for c in checks
+        if c.status == "decayed" and previous.get(c.variant) == "decayed"
+    ]
+
+
+def previous_status(
+    client: mlflow.MlflowClient, experiment: str, variant: str, now: pd.Timestamp
+) -> str | None:
+    """The status of the variant's check from the previous week: 5 to 10 days ago, so a check
+    run again by hand the same week doesn't count as a second week."""
+    exp = client.get_experiment_by_name(experiment)
+    if exp is None:
+        return None
+    ms = [int((now - pd.Timedelta(days=d)).timestamp() * 1000) for d in (10, 5)]
+    runs = client.search_runs(
+        [exp.experiment_id],
+        filter_string=(
+            f"tags.`stoa.monitor.variant` = '{variant}' "
+            f"and attributes.start_time >= {ms[0]} and attributes.start_time <= {ms[1]}"
+        ),
+        order_by=["attributes.start_time DESC"],
+        max_results=1,
+    )
+    return runs[0].data.tags.get("stoa.monitor.status") if runs else None
+
+
+def has_weather(data: flow_data.Data) -> np.ndarray:
+    return data.frame.hourly.filter(like="wx_").notna().any(axis=1).to_numpy()
 
 
 def utc(ms: int, like: pd.Series) -> pd.Timestamp:
@@ -190,7 +221,7 @@ def check_variant(
         utc(trained, data.ts),
         mcfg["window_days"],
         fcfg["calibration_days"],
-        data.frame.hourly.filter(like="wx_").notna().any(axis=1).to_numpy(),
+        has_weather(data),
     )
     ts = data.ts.iloc[idx]
     sensors, precincts = coverage(
@@ -209,31 +240,63 @@ def check_variant(
     status, reason = judge(
         variant, window, training, days, sensors, missing, report_only, mcfg
     )
+    alert = summer_alert(status, window, training, mcfg)
+    if alert:
+        reason += (
+            f"; above {mcfg['summer_alert_ratio']}, the worst summer in the backtest was "
+            "1.36-1.37"
+        )
     return Check(
         variant,
         status,
         reason,
-        champion.version,
-        window,
-        training,
-        days,
-        sensors,
-        len(idx),
-        str(ts.min()) if len(idx) else None,
-        str(ts.max()) if len(idx) else None,
+        alert,
+        version=champion.version,
+        log_mae_window=window,
+        log_mae_training=training,
+        days=days,
+        sensors=sensors,
+        hours=len(idx),
+        start=str(ts.min()) if len(idx) else None,
+        end=str(ts.max()) if len(idx) else None,
     )
 
 
-def last_training_start(
-    client: mlflow.MlflowClient, experiment: str
-) -> pd.Timestamp | None:
-    exp = client.get_experiment_by_name(experiment)
-    if exp is None:
-        return None
-    runs = client.search_runs(
-        [exp.experiment_id], order_by=["attributes.start_time DESC"], max_results=1
+def holdout_comparison(
+    variant: str, new_uri: str, champion_uri: str, after_ms: int, fcfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Both models' log MAE on the same holdout rows, for src.models.flow.registry's decay path:
+    the recent window this check scores (hours after `after_ms`, the champion's training
+    start) and every holdout hour with weather."""
+    from src.api import model as api_model
+
+    data = flow_data.load(variant)
+    weather = has_weather(data)
+    every = named_precincts(data.holdout) & weather
+    every &= ~calibration_window(data.sensors, data.ts, fcfg["calibration_days"])
+    idx = np.flatnonzero(every)
+    window = window_rows(
+        data.holdout,
+        data.sensors,
+        data.ts,
+        utc(after_ms, data.ts),
+        fcfg["monitor"]["window_days"],
+        fcfg["calibration_days"],
+        weather,
     )
-    return pd.Timestamp(runs[0].info.start_time, unit="ms", tz="UTC") if runs else None
+    recent = np.isin(idx, window)
+    x = pd.DataFrame(data.frame.matrix(idx), columns=data.frame.columns)
+    rows, y = pd.DataFrame({"location_id": data.sensors[idx]}), data.y[idx]
+    out: dict[str, Any] = {"recent_hours": int(recent.sum())}
+    for who, uri in (("new", new_uri), ("champion", champion_uri)):
+        pred = api_model.load(variant, uri).predict(x)["predicted"].to_numpy()
+        out[f"{who}_all"] = score(rows, y, pred)["log_mae"]
+        out[f"{who}_recent"] = (
+            score(rows[recent], y[recent], pred[recent])["log_mae"]
+            if recent.any()
+            else None
+        )
+    return out
 
 
 def log_check(c: Check, mcfg: dict[str, Any]) -> None:
@@ -254,6 +317,7 @@ def log_check(c: Check, mcfg: dict[str, Any]) -> None:
         if v is not None
     }
     tags = {
+        "stoa.monitor.variant": c.variant,
         "stoa.monitor.status": c.status,
         "stoa.monitor.champion": f"{model_name(c.variant)} v{c.version or '-'}",
         "stoa.monitor.window": f"{c.start} to {c.end}",
@@ -265,17 +329,24 @@ def log_check(c: Check, mcfg: dict[str, Any]) -> None:
         mlflow.log_metrics(metrics)
 
 
-def email(checks: list[Check], due: bool, why: str) -> None:
-    subject = (
-        "[Stoa] Model decay: retraining triggered"
-        if due
-        else "[Stoa] Model decay detected, not retraining"
-    )
-    lines = "".join(f"<li>{c.reason}</li>" for c in checks)
+def email(checks: list[Check], asked: list[Check]) -> None:
+    if asked:
+        subject = "[Stoa] Model decay two weeks in a row: retrain requested"
+        what = (
+            "The decay persisted for a second week, so a retrain was requested. "
+            "stoa_pipeline's request_retrain task starts stoa_train unless one ran in the "
+            "cooldown, and emails when it does."
+        )
+    elif any(c.status == "decayed" for c in checks):
+        subject = "[Stoa] Model decay seen: retrain if it persists next week"
+        what = "A retrain is requested only after two weekly checks in a row."
+    else:
+        subject = "[Stoa] Summer window above the worst summer in the backtest"
+        what = "The summer break is report-only, so nothing is retrained."
+    lines = "".join(f"<li>{html.escape(c.reason)}</li>" for c in checks)
     body = (
-        f"<p>{why}.</p><ul>{lines}</ul>"
-        "<p>stoa_train promotes a new model only if it beats the champion. "
-        'Checks are in MLflow, experiment "stoa-flow-monitor".</p>'
+        f"<p>{what}</p><ul>{lines}</ul>"
+        '<p>Checks: MLflow, experiment "stoa-flow-monitor"; docs/models/monitoring.md.</p>'
     )
     alerts.send_email(subject, body, what="the decay alert")
 
@@ -283,34 +354,29 @@ def email(checks: list[Check], due: bool, why: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--variant", choices=["rich", "portable", "both"], default="both")
-    ap.add_argument(
-        "--retrain-exit",
-        action="store_true",
-        help=f"exit {SKIP_EXIT} unless a retrain is due (for stoa_monitor)",
-    )
     args = ap.parse_args()
     setup_logging()
     cfg = tracking.load_models_config()
-    fcfg = cfg["flow"]
+    fcfg = flow_data.flow_config(cfg)
+    mcfg = fcfg["monitor"]
     mlflow.set_tracking_uri(tracking.tracking_uri(cfg))
     client = mlflow.MlflowClient()
     variants = fcfg["variants"] if args.variant == "both" else [args.variant]
+    now = pd.Timestamp.now(tz="UTC")
 
+    previous = {
+        v: previous_status(client, mcfg["experiment"], v, now) for v in variants
+    }
     checks = [check_variant(v, client, fcfg) for v in variants]
     for c in checks:
         log.info("%s: %s", c.status, c.reason)
-        log_check(c, fcfg["monitor"])
-    due, why = retrain_due(
-        checks,
-        last_training_start(client, tracking.experiment_name(cfg)),
-        pd.Timestamp.now(tz="UTC"),
-        fcfg["monitor"],
-    )
-    log.info("%s", why)
-    if any(c.status == "decayed" for c in checks):
-        email(checks, due, why)
-    if args.retrain_exit and not due:
-        sys.exit(SKIP_EXIT)
+        log_check(c, mcfg)
+    asked = in_a_row(checks, previous)
+    if asked:
+        why = "; ".join(f"{c.reason}, also decayed last week" for c in asked)
+        request("decay", why, flow_data.output_dir(fcfg), now)
+    if any(c.status == "decayed" or c.alert for c in checks):
+        email(checks, asked)
 
 
 if __name__ == "__main__":

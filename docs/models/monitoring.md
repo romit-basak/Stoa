@@ -1,6 +1,6 @@
 # Model decay monitoring
 
-Once a flow model is serving, the city keeps changing. This check asks every week whether the serving model, the registry's `champion`, has got worse on the newest counts, and starts a retrain when it has. Code: `src/models/flow/monitor.py`. Settings: `flow.monitor` in `configs/models.yaml`. Schedule: the `stoa_monitor` DAG.
+Once a flow model is serving, the city keeps changing. This check asks every week whether the serving model, the registry's `champion`, has got worse on the newest counts, and starts a retrain when it has. Code: `src/models/flow/monitor.py` and `src/models/flow/retrain_trigger.py`. Settings: `flow.monitor`, `flow.retrain_trigger` and `flow.gates.decay_margin` in `configs/models.yaml`. Schedule: the last tasks of `stoa_pipeline`, on Mondays.
 
 ## What it compares
 
@@ -38,19 +38,26 @@ The settings that follow from this:
 |---|---|---|
 | `max_increase` | 0.20 | No normal window in 3 years went above +8% (rich) or +13% (portable), so 20% gives 7–12 points of headroom. Over those 3 years it gives 0 false alarms in 124 windows (about 31 independent 28-day blocks) |
 | `report_only` | Dec 15 to Jan 31 | Above |
+| `summer_alert_ratio` | 1.45 | A summer window above this is still emailed: the worst summer in the backtest was 1.36 (rich) and 1.37 (portable) |
 | `min_days` | 21 days with weather | With 14 days, the ratio moves by up to 0.07 from chance alone; with 21, by 0.04 |
 | `min_sensors`, `min_sensor_share` | 12 of 14, each with half the window's hours | Dropping 2 sensors moves the ratio by up to 0.08. With only 10 sensors it moves by 0.13, most of the margin |
 | every precinct present | all 3 | Losing a whole precinct moves the ratio by up to 0.17 |
-| `cooldown_days` | 14 | A retrain that can't beat the champion isn't repeated every week |
+| two checks in a row | 2 weeks | One bad week, such as a broken sensor, can't start a retrain on its own |
+| `retrain_trigger.cooldown_days` | 14 | A retrain that can't beat the champion isn't repeated every week. Shared with any other monitor |
+| `gates.decay_margin` | 0.05 | How much better on the recent window a decay retrain must be to replace the champion (below) |
 
 **The window ends at the last day with weather.** Weather data comes about 5 days late. The newest rows already exist without it, and the model still predicts them, but not the way it was scored at training.
 
 ## What happens each week
 
-`stoa_monitor` runs every Monday:
-1. **`check_decay`** runs `python -m src.models.flow.monitor --retrain-exit`. It scores both variants and logs one run each to the MLflow experiment `stoa-flow-monitor`: the window's log MAE, the training value, the change, and the days, sensors and hours. Each run is tagged with its status: `ok`, `decayed`, `report_only` or `skipped`. A chart of `increase` in that experiment shows the error over time.
-2. **If a variant has `decayed`,** the team gets an email with the numbers. If no training run started in the last 14 days, the task succeeds and **`retrain`** triggers `stoa_train`. Otherwise it exits with code 99, which Airflow shows as skipped, and nothing is retrained.
-3. **`stoa_train`** retrains on the latest data and re-runs every gate. It promotes the new model only if it beats the champion, so a decay-triggered retrain can't put a worse model in service. `stoa_train`'s own emails report the result.
+The check is part of the nightly `stoa_pipeline`, after everything else, and runs on Mondays only:
+1. **`check_decay`** runs `python -m src.models.flow.monitor`. It comes after `validate`, so it only runs on data that passed that night's checks. It scores both variants and logs one run each to the MLflow experiment `stoa-flow-monitor`: the window's log MAE, the training value, the change, and the days, sensors and hours. Each run is tagged with its status: `ok`, `decayed`, `report_only` or `skipped`. A chart of `increase` in that experiment shows the error over time.
+2. **A variant that decayed this week and also in the previous week's check** asks for a retrain. It writes a request through `src/models/flow/retrain_trigger.py`. The team gets an email whenever a variant has decayed, and also for a summer window above `summer_alert_ratio`.
+3. **`request_retrain`** is the one trigger every monitor shares, so a data-drift monitor can ask the same way. Two monitors asking on the same night start one retrain. It starts `stoa_train` only if a request was made that night and no training run or earlier trigger started in the last 14 days. Otherwise it exits with code 99, which Airflow shows as skipped. When it triggers, it emails the team, and **`retrain`** starts `stoa_train` with `reason` set to `decay` (or `drift`).
+4. **`stoa_train`** retrains on the latest data and re-runs every gate. A new model replaces the champion if its all-years `log_mae_cv` is no worse (`champion_tolerance`).
+   - All-years error barely moves when only the last few weeks changed. So **a run with reason `decay` gets a second comparison**: both models are scored on the same holdout rows, and the new one replaces the champion if it is at least `decay_margin` (5%) lower on the recent window and no worse on every holdout hour (`champion_tolerance`).
+   - Runs for other reasons never use that path. The 10% gate against Space Syntax applies either way.
+   - `registry.json` and `stoa_train`'s email record the reason and both comparisons. A failed comparison keeps the champion.
 
 `stoa_train` also still runs monthly on its own schedule. The decay check is what can start a retrain sooner.
 
@@ -62,11 +69,16 @@ ops/vm/vm.sh tunnel                                  # the champions are in the 
 .venv/bin/python -m src.models.flow.monitor --variant rich
 ```
 
-Stop the local Docker stack first: the tunnel needs port 5001. To show a trigger in a demo, lower `max_increase` and `min_days` for one run, then put them back.
+Stop the local Docker stack first: the tunnel needs port 5001. A run by hand isn't counted as the previous week's check: that has to be 5 to 10 days older.
+
+To show a trigger in a demo, lower `max_increase` and `min_days` and run the check twice, a week apart. Or write a request with `retrain_trigger.request("decay", ...)` and run `python -m src.models.flow.retrain_trigger`. Put the settings back afterwards.
 
 ## Limits
 
 - **The first live result is months away.** The v3 champions were trained on counts up to 20 November 2026, so the first window with 21 days of new counts and weather ends in mid-December. That falls in the summer break, and every 28-day window touches it until one starts on 1 February, so the first window that can trigger a retrain ends around 1 March 2027.
 - **The backtest overlaps training time.** The champion trained on the other sensors over the same years. Truly new months may drift more, so treat +20% as a lower bound and recheck it after a few live months.
 - **The sensor set has changed over time.** The full set of 14 holdout sensors has existed only since April 2025 (sensor 180), and the training-time value pools 2013–2026. If sensors are added or lost, the ratio's centre moves.
-- **Not tested:** alarming only after two windows in a row, alarms per precinct, and data drift (PSI, `src/pipeline/validate.py`) as a second trigger.
+- **Two weeks in a row was a review decision, not backtested.** Because of it, a real shift is acted on a week later.
+- **`decay_margin` (5%) is an initial value.** It hasn't been measured against the noise between two retrains on the same rows.
+- **Not tested:** alarms per precinct. Data drift can use the shared trigger, but no drift monitor asks it yet.
+- **The summer error deserves its own fix.** The academic-term features should be handling the UniMelb edge in the break, and they don't (ratio 1.74 there).

@@ -176,7 +176,7 @@ In Airflow, the `stoa_train` DAG runs these steps and then emails the team the r
 
 ## Decay monitoring
 
-Once serving, the champion is checked every week on the holdout precincts' newest counts, and a rise of more than 20% over its training-time holdout error triggers `stoa_train`: [monitoring.md](monitoring.md).
+Once serving, the champion is checked every Monday, as the last task of `stoa_pipeline`, on the holdout precincts' newest counts. A rise of more than 20% over its training-time holdout error, two weeks in a row, triggers `stoa_train` with reason `decay`. Such a run can also replace the champion when it is clearly better on the same recent holdout rows. Details: [monitoring.md](monitoring.md).
 
 ## Not included yet
 

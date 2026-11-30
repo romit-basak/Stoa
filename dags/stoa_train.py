@@ -13,7 +13,9 @@ after a good stoa_pipeline run. Runs and models go to the MLflow service in dock
   intervals miss 75-85% coverage, so nothing below the bar is registered;
 - register_model: registers both variants and moves `champion` to them (the version it
   replaces becomes `previous`, for `src.models.flow.registry --rollback`). A new version
-  worse than the current champion is registered as `challenger` and not served;
+  worse than the current champion is registered as `challenger` and not served. A run whose
+  `reason` is "decay" (set by stoa_pipeline's retrain trigger) may also replace the champion
+  when it is clearly better on the recent holdout window (src/models/flow/registry.py);
 - publish_champion: exports the champions and the API's tables to the bucket as a serving
   release (src/serving/publish.py); when it is new, deploy-api.yml redeploys the prediction
   API on Cloud Run with it (docs/api/deployment.md);
@@ -28,6 +30,7 @@ from airflow.providers.smtp.notifications.smtp import SmtpNotifier
 from airflow.sdk import Param, dag, task
 
 STOA = "cd /opt/stoa && python -m"
+REASONS = ("routine", "decay", "drift")
 
 # The same alert as stoa_pipeline: email the team when a task fails.
 ALERT_EMAILS = [
@@ -68,7 +71,15 @@ on_failure_alert = (
             False,
             type="boolean",
             description="Run an Optuna search per candidate family before training.",
-        )
+        ),
+        # Set by stoa_pipeline's retrain trigger (src/models/flow/retrain_trigger.py). A
+        # "decay" run may also replace the champion on the recent holdout window
+        # (src/models/flow/registry.py); the others use the usual comparison only.
+        "reason": Param(
+            "routine",
+            enum=list(REASONS),
+            description="Why this run started: routine, decay or drift.",
+        ),
     },
 )
 def stoa_train():
@@ -96,8 +107,11 @@ def stoa_train():
         return f"{STOA} src.models.flow.registry --check"
 
     @task.bash
-    def register_model():
-        return f"{STOA} src.models.flow.registry --promote"
+    def register_model(params=None):
+        reason = (params or {}).get("reason", "routine")
+        if reason not in REASONS:  # never put unchecked conf text in a shell command
+            reason = "routine"
+        return f"{STOA} src.models.flow.registry --promote --reason {reason}"
 
     @task.bash
     def publish_champion():

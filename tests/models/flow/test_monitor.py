@@ -4,9 +4,10 @@ import pandas as pd
 from src.models.flow.monitor import (
     Check,
     coverage,
+    in_a_row,
     in_period,
     judge,
-    retrain_due,
+    summer_alert,
     window_rows,
 )
 
@@ -17,9 +18,8 @@ CFG = {
     "min_sensor_share": 0.5,
     "max_increase": 0.20,
     "report_only": ["12-15", "01-31"],
-    "cooldown_days": 14,
+    "summer_alert_ratio": 1.45,
 }
-NOW = pd.Timestamp("2026-11-30", tz="UTC")
 
 
 def hourly(sensor_holdout: dict[int, str], start: str, days: int):
@@ -95,14 +95,21 @@ def test_judge():
     assert judge("rich", 2.0, None, **ok)[0] == "skipped"
 
 
-def check(status: str) -> Check:
-    return Check("rich", status, "")
+def test_summer_windows_are_emailed_only_above_the_worst_summer():
+    assert not summer_alert("report_only", 1.30, 1.0, CFG)  # a usual summer
+    assert summer_alert("report_only", 1.50, 1.0, CFG)
+    assert not summer_alert("ok", 1.50, 1.0, CFG)
+    assert not summer_alert("report_only", None, 1.0, CFG)
 
 
-def test_retrain_only_when_decayed_and_not_trained_recently():
-    quiet = [check("ok"), check("skipped"), check("report_only")]
-    assert not retrain_due(quiet, None, NOW, CFG)[0]
-    assert retrain_due([check("ok"), check("decayed")], None, NOW, CFG)[0]
-    assert retrain_due([check("decayed")], NOW - pd.Timedelta(days=30), NOW, CFG)[0]
-    due, why = retrain_due([check("decayed")], NOW - pd.Timedelta(days=3), NOW, CFG)
-    assert not due and "cooldown" in why
+def test_a_retrain_is_asked_for_only_after_two_weeks_of_decay():
+    def checks(rich, portable):
+        return [Check("rich", rich, ""), Check("portable", portable, "")]
+
+    # One bad week (a broken sensor, say) asks for nothing.
+    assert in_a_row(checks("decayed", "ok"), {"rich": "ok", "portable": "ok"}) == []
+    assert in_a_row(checks("decayed", "ok"), {"rich": None}) == []
+    asked = in_a_row(
+        checks("decayed", "decayed"), {"rich": "decayed", "portable": "report_only"}
+    )
+    assert [c.variant for c in asked] == ["rich"]

@@ -81,6 +81,13 @@ def success_email(
             outcome = f"v{r['version']} is now <b>{r['alias']}</b>"
             if r.get("champion_before"):
                 outcome += f" (replaces v{r['champion_before']}, now `previous`)"
+        if r.get("decay_check"):
+            # Both comparisons: all years (log_mae_cv) and the same holdout rows.
+            outcome += (
+                f". All years: log_mae_cv {_fmt(r.get('log_mae_cv'))} vs champion "
+                f"{_fmt(r.get('champion_log_mae_cv'))}; holdout rows: "
+                f"{html.escape(r['decay_check'])}"
+            )
         rows.append(
             f"<li><b>{r['name']}</b> ({sel.get('family', '?')}): {outcome}. "
             f"log_mae_cv {_fmt(m.get('log_mae_cv'))}, coverage80_cv "
@@ -92,8 +99,10 @@ def success_email(
     subject = "[Stoa] stoa_train finished: " + (
         "new model held back, champion kept" if held_back else "model registered"
     )
+    reason = html.escape(str(manifest.get("reason", "routine")))
     body = (
-        "<p>stoa_train finished: trained, selected, bias-checked, gated and registered.</p>"
+        "<p>stoa_train finished: trained, selected, bias-checked, gated and registered. "
+        f"Started because: <b>{reason}</b>.</p>"
         f"<ul>{''.join(rows)}</ul>"
         + _run_line()
         + "<p>Roll back a promotion with <code>python -m src.models.flow.registry "

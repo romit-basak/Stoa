@@ -406,6 +406,24 @@ stages:
     deps: [src/models/flow/notify.py, src/pipeline/alerts.py]
     always_changed: true
 
+  # --- Model decay monitoring (stoa_pipeline, Mondays; docs/models/monitoring.md) ---
+  # Both read the registry and runs in MLflow, so they always count as changed.
+
+  check_decay:
+    cmd: python -m src.models.flow.monitor
+    deps:
+      - data/processed/features/melbourne/counts_hourly.parquet
+      - data/processed/training/melbourne/splits.parquet
+      - src/models/flow/monitor.py
+      - src/models/flow/retrain_trigger.py
+      - configs/models.yaml
+    always_changed: true
+
+  request_retrain:
+    cmd: python -m src.models.flow.retrain_trigger
+    deps: [src/models/flow/retrain_trigger.py, src/pipeline/alerts.py, configs/models.yaml]
+    always_changed: true
+
   # --- Simulation & STOA Dashboard (stoa_pipeline, stoa_train, stoa_site_build) ---
 
   run_simulation:

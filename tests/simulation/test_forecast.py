@@ -147,3 +147,36 @@ def test_without_events_turns_every_event_flag_off():
     out = fc.without_events(f, 3000.0)
     assert out.loc[0, "event_pre"] == 0 and out.loc[0, "event_during"] == 0
     assert out.loc[0, "event_dist_m"] == 3000.0 and out.loc[0, "x"] == 5.0
+
+
+def test_validation_reads_games_in_local_time_and_fits_a_scale(tmp_path):
+    from src.simulation import forecast_validate as fv
+
+    csv = tmp_path / "afl.csv"
+    csv.write_text(
+        "date,local_time,melbourne_time,attendance,venue,season\n"
+        "2024-05-03,7:40 PM,7:40 PM,41000,Docklands,2024\n"
+        "2024-05-04,1:45 PM,1:45 PM,,Docklands,2024\n"
+        "2024-05-05,3:20 PM,3:20 PM,30000,M.C.G.,2024\n"
+    )
+    g = fv.games(csv, "Docklands", [2024], "Australia/Melbourne")
+    assert len(g) == 1 and g.loc[0, "crowd"] == 41000
+    assert g.loc[0, "start"] == pd.Timestamp("2024-05-03 19:40", tz="Australia/Melbourne")
+
+    bg = np.full(50, 100.0)
+    walk = np.linspace(0, 400, 50)
+    assert fv.fit_scale(bg + 0.5 * walk, bg, walk) == pytest.approx(0.5, abs=0.03)
+
+
+def test_unit_routes_keep_only_scored_segments_and_scale_with_the_crowd():
+    from src.simulation import forecast_validate as fv
+
+    g, ends = grid()
+    keep = {"h7_5", "v5_7"}
+    routes, unit = fv.unit_routes(plan(), g, transit(), (500.0, 500.0), cfg(), ends, keep)
+    assert unit.sum() == pytest.approx(1.0)
+    assert all(set(r.segments) <= keep for r in routes)
+    hours = pd.date_range(T0.floor("h") - pd.Timedelta(hours=1), periods=8, freq="h")
+    one = fv.event_walkers(routes, unit, plan(crowd=1000), cfg(), hours)
+    two = fv.event_walkers(routes, unit, plan(crowd=2000), cfg(), hours)
+    assert two["walkers"].sum() == pytest.approx(2 * one["walkers"].sum())

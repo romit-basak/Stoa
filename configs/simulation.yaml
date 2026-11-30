@@ -116,3 +116,30 @@ forecast:
   arrival: {shape: [3.0, 1.5], late_share: 0.1, late_minutes: 30}
   # Departures: a beta(a, b) curve over `minutes` after the end (a < b: most leave early).
   departure: {shape: [1.2, 3.0], minutes: 60}
+
+# Checking the forecast mode against past AFL games (src/simulation/forecast_validate.py).
+# Each game is forecast from its published attendance (AFL Tables) and start time, and the
+# sensors near the venue are scored in the hours around it. Nothing is fitted to the games
+# except one optional scale on the event walkers, fitted on games before split_date and
+# scored on the games after.
+forecast_validation:
+  venue: marvel               # a venue key in configs/events.yaml
+  afl_venue: Docklands        # its name in data/raw/events/afl_attendance.csv
+  # The venue's gates in the pinned OSM extract (all nine named gates).
+  gates: [node/1879018380, node/1879018375, node/1879018378, node/1879018382, node/711713647,
+          node/1879018381, node/1879018374, node/1879018377, node/1879018376]
+  sensor_radius_m: 500        # walking distance from the venue (osm_segment_venue_dist)
+  seasons: [2023, 2024, 2025, 2026]
+  # Assumptions, the same for every game: gates open 90 minutes before the start, and a game
+  # lasts 3 hours (events.default_hours.afl in configs/features.yaml).
+  gates_open_minutes: 90
+  game_hours: 3
+  # Hours scored: from this many before the start to this many after the end.
+  hours_before: 2
+  hours_after: 1
+  split_date: "2025-01-01"
+  # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
+  share_scenarios:
+    rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}
+    balanced: {train: 0.45, tram: 0.3, walk: 0.25}
+    walk_heavy: {train: 0.3, tram: 0.3, walk: 0.4}

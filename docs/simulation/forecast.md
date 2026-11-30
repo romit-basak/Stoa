@@ -38,9 +38,29 @@ The access-point weights, catchment radii, walking ring, speed, and the arrival 
 
 A 30,000-person game at Marvel Stadium with three gates, half by train, 30% by tram and 20% on foot, takes about 35 s on a laptop, most of it loading the graph. Its walkers reach 2,628 segments.
 
-## Validation (next)
+## Validation: Marvel Stadium AFL games (failed, 29 November 2026)
 
-Past AFL games at Marvel Stadium have published attendance (AFL Tables) and 7 sensors within 500 m. For each game, forecast from the real attendance and kick-off time, with the flow model's background, and compare with the counts at those sensors. Compare that with the flow model alone, whose event features carry its learned event-day uplift. The forecast mode earns its place only if it does better on games not used to set the curves. The games are split by date, and the results are reported separately from the flow model's, like the other event-day results. Arrival shares by mode for Marvel aren't published, so the validation runs with a stated assumption and a sensitivity range.
+`src/simulation/forecast_validate.py` (settings `forecast_validation` in `configs/simulation.yaml`) forecasts every AFL game at Marvel Stadium in 2023 to 2026 (175 games) from its published attendance and start time, with all nine gates open, gates opening 90 minutes before the start and a 3-hour game. It scores the 12 sensors within 500 m walking distance from 2 hours before the start to 1 hour after the end: 10,777 sensor-hours. Model: the published release `rich-v3_portable-v3_teaae2634` (`stoa-flow-rich` v3).
+
+| Arrival shares (train, tram, walk) | Flow model as is | Model, event features off | Forecast mode | Forecast, walkers scaled (after 2025) |
+|---|---|---|---|---|
+| 0.6, 0.2, 0.2 | 0.353 | 0.437 | 0.615 | 0.408 |
+| 0.45, 0.3, 0.25 | 0.353 | 0.437 | 0.590 | 0.407 |
+| 0.3, 0.3, 0.4 | 0.353 | 0.437 | 0.556 | 0.409 |
+
+Log MAE on the hourly counts. The scale on the walkers, fitted on games before 2025, came out at 0.025: the best fit almost switches them off. The forecast mode's walkers don't correlate with the observed extra traffic over the background (correlation -0.02 to 0.02), while the flow model's own event bump does (0.66). The flow model is scored in-sample here (it was trained on these sensors and days), so it is an optimistic bar, but the forecast mode misses it by a wide margin under every arrival scenario.
+
+What went wrong, from the sensor-by-sensor breakdown (balanced scenario):
+- **Where.** The walkers pile onto two sensors (9 and 164; on average about 1,400 and 900 an hour, against observed extra traffic of about 26 and 54), and almost none reach the sensors that see the crowd: sensor 58 (+409 an hour on average), 135 (+258), 77 (+204) and 12 (+195). Shortest paths from the gates to the access points don't follow the streets the crowd uses, or they run on parallel segments next to the sensors' own.
+- **When.** Roughly right: averaged over sensors, the observed counts and the walkers both peak in the hour before the start and about 3 hours after it. The observed rise starts earlier, 2 hours before the start, than gates opening 90 minutes before allows.
+- **How many.** On average the walkers add about twice the observed extra traffic at the sensors they reach.
+
+So the forecast mode isn't fit to show planners yet. Next steps, in order:
+1. Check the routes against the sensors' positions: count walkers on segments within a few metres of each sensor, not only its matched segment, and see where the Southern Cross and Bourke Street bridge flows go.
+2. Route choice from the flow model: weight each segment's cost by how busy the model predicts it is, so walkers prefer the streets crowds actually use, and test that against the same games.
+3. Earlier arrivals, and access-point weights from the data (the observed extra traffic per sensor) rather than distance alone, with the shares fitted before 2025 and scored after.
+
+The flow model's own event features remain the better forecast for these sensors in the meantime.
 
 ## Limits
 

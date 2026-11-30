@@ -129,6 +129,18 @@ def test_health_and_model(client):
     assert info["version"] == "3" and info["features"] == 163
     # The smoke test's segment: one with a count sensor, from the served tables.
     assert body["example_segment_id"] == "100-0"
+    assert body["timezone"] == "Australia/Melbourne"
+    assert len(body["center"]) == 2
+
+
+def test_locations_endpoint_lists_sensor_segments_first(client):
+    res = client.get("/locations")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total_segments"] == 3
+    assert body["locations"][0] == {"segment_id": "100-0", "place_source": "sensor"}
+    filtered = client.get("/locations", params={"q": "200"}).json()
+    assert [loc["segment_id"] for loc in filtered["locations"]] == ["200-0"]
 
 
 def test_health_is_503_without_a_model(tables):

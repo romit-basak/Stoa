@@ -1,4 +1,4 @@
-"""Build the universal STOA Liquid Glass monitoring, real-map, and simulation dashboard.
+"""Build the STOA Liquid Glass monitoring, real-map, and hourly forecast playback dashboard.
 
 Usage:
     python -m src.dashboard.build [--sim-root data/simulation] [--out data/dashboard]
@@ -57,41 +57,6 @@ def _default_bias_csv() -> Path:
 DEFAULT_COUNTS_META = _default_counts_meta()
 DEFAULT_BIAS_CSV = _default_bias_csv()
 DEFAULT_OUT = REPO_ROOT / "data" / "dashboard"
-
-# Fallback Melbourne CBD landmarks when a Melbourne scenario lacks landmarks.json
-MELBOURNE_LANDMARKS_UTM: list[dict[str, Any]] = [
-    {
-        "name": "Flinders Street Station",
-        "category": "transit",
-        "x": 321020.0,
-        "y": 5812445.0,
-    },
-    {
-        "name": "Southern Cross Station",
-        "category": "transit",
-        "x": 319820.0,
-        "y": 5812455.0,
-    },
-    {"name": "Melbourne Central", "category": "transit", "x": 320815.0, "y": 5813215.0},
-    {
-        "name": "Parliament Station",
-        "category": "transit",
-        "x": 321700.0,
-        "y": 5813160.0,
-    },
-    {"name": "Bourke Street Mall", "category": "civic", "x": 320885.0, "y": 5812908.0},
-    {
-        "name": "Queen Victoria Market",
-        "category": "civic",
-        "x": 320320.0,
-        "y": 5813665.0,
-    },
-    {"name": "Town Hall", "category": "civic", "x": 320985.0, "y": 5812780.0},
-    {"name": "Flagstaff Gardens", "category": "park", "x": 320045.0, "y": 5813325.0},
-    {"name": "Treasury Gardens", "category": "park", "x": 321895.0, "y": 5812655.0},
-    {"name": "Birrarung Marr", "category": "park", "x": 321520.0, "y": 5812370.0},
-    {"name": "Southbank", "category": "park", "x": 320890.0, "y": 5812145.0},
-]
 
 
 def utm_to_latlon(
@@ -280,19 +245,20 @@ def classify_sensor_status(
 
 
 def _infer_site_label(
-    scenario_id: str, meta: dict[str, Any], center: tuple[float, float]
+    scenario_id: str, meta: dict[str, Any], center: tuple[float, float] | None
 ) -> str:
     if meta.get("site_label"):
         return str(meta["site_label"])
     if meta.get("scenario_name"):
         return str(meta["scenario_name"])
-    lat, lon = center
-    if -38.1 <= lat <= -37.5 and 144.7 <= lon <= 145.3:
-        return "Melbourne CBD"
-    if 42.1 <= lat <= 42.5 and -71.3 <= lon <= -70.9:
-        return "NEU Boston"
-    if 40.5 <= lat <= 40.95 and -74.25 <= lon <= -73.7:
-        return "New York City"
+    if center is not None:
+        lat, lon = center
+        if -38.1 <= lat <= -37.5 and 144.7 <= lon <= 145.3:
+            return "Melbourne CBD"
+        if 42.1 <= lat <= 42.5 and -71.3 <= lon <= -70.9:
+            return "NEU Boston"
+        if 40.5 <= lat <= 40.95 and -74.25 <= lon <= -73.7:
+            return "New York City"
     return scenario_id.replace("_", " ").replace("-", " ").title()
 
 
@@ -399,6 +365,7 @@ def compute_scenario_payload(
         sensor_records.append(
             {
                 "id": int(s.get("location_id", len(sensor_records) + 1)),
+                "segment_id": str(s["segment_id"]) if s.get("segment_id") else None,
                 "name": short_sensor_name(
                     str(s.get("name", f"Point {len(sensor_records) + 1}"))
                 ),
@@ -425,19 +392,30 @@ def compute_scenario_payload(
     if lats and lons:
         min_lat, max_lat = min(lats), max(lats)
         min_lon, max_lon = min(lons), max(lons)
+        center = (
+            round((min_lat + max_lat) / 2.0, 6),
+            round((min_lon + max_lon) / 2.0, 6),
+        )
+        bounds = [
+            [round(min_lat, 6), round(min_lon, 6)],
+            [round(max_lat, 6), round(max_lon, 6)],
+        ]
     elif bbox and len(bbox) == 4:
         min_lon, min_lat, max_lon, max_lat = [float(v) for v in bbox]
+        center = (
+            round((min_lat + max_lat) / 2.0, 6),
+            round((min_lon + max_lon) / 2.0, 6),
+        )
+        bounds = [
+            [round(min_lat, 6), round(min_lon, 6)],
+            [round(max_lat, 6), round(max_lon, 6)],
+        ]
     else:
-        min_lat, max_lat, min_lon, max_lon = -37.825, -37.805, 144.950, 144.978
-
-    center = (round((min_lat + max_lat) / 2.0, 6), round((min_lon + max_lon) / 2.0, 6))
-    bounds = [
-        [round(min_lat, 6), round(min_lon, 6)],
-        [round(max_lat, 6), round(max_lon, 6)],
-    ]
+        center = None
+        bounds = None
     site_label = _infer_site_label(scenario_id, meta, center)
 
-    # Dynamic landmarks (from scenario landmarks.json, or Melbourne fallback only for Melbourne)
+    # Dynamic landmarks strictly from scenario landmarks.json (zero hardcoded landmarks)
     landmarks: list[dict[str, Any]] = []
     if raw_landmarks is not None:
         for lm in raw_landmarks:
@@ -449,17 +427,6 @@ def compute_scenario_payload(
                 {
                     "name": str(lm["name"]),
                     "category": str(lm.get("category", "civic")),
-                    "lat": llat,
-                    "lon": llon,
-                }
-            )
-    elif site_label == "Melbourne CBD":
-        for lm in MELBOURNE_LANDMARKS_UTM:
-            llat, llon = utm_to_latlon(lm["x"], lm["y"], zone=55, northern=False)
-            landmarks.append(
-                {
-                    "name": lm["name"],
-                    "category": lm["category"],
                     "lat": llat,
                     "lon": llon,
                 }
@@ -504,7 +471,7 @@ def compute_scenario_payload(
         "has_observed": has_any_obs,
         "has_video": video_relpath is not None,
         "video_file": video_relpath,
-        "map_center": list(center),
+        "map_center": list(center) if center is not None else None,
         "map_bounds": bounds,
         "meta": {
             "date": meta.get("date", "unknown"),
@@ -644,10 +611,6 @@ def build_dashboard(
         scenario_dirs = [sim_dir]
     else:
         scenario_dirs = discover_scenario_dirs(sim_root)
-        if not scenario_dirs:
-            raise SystemExit(
-                f"No scenario directories with meta.json + sensors.json found in {sim_root}"
-            )
 
     default_counts = (
         json.loads(counts_meta_path.read_text(encoding="utf-8"))

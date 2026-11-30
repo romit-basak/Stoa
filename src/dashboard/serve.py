@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -74,12 +75,22 @@ def sync_from_gcs(gcs_uri: str, dest_dir: Path) -> int:
 
 
 class StoaDashboardHandler(SimpleHTTPRequestHandler):
-    """HTTP handler with `/_refresh` endpoint to re-sync assets from GCS without restart."""
+    """HTTP handler exposing `/api-config.json` and `/_refresh` GCS sync."""
 
     gcs_source: str | None = None
+    api_url: str = ""
     serve_root: Path = DEFAULT_DIR
 
     def do_GET(self) -> None:
+        if self.path == "/api-config.json":
+            body = json.dumps({"api_url": self.api_url}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/_refresh" and self.gcs_source:
             n = sync_from_gcs(self.gcs_source, self.serve_root)
             body = f"synced {n} asset(s) from {self.gcs_source}\n".encode()
@@ -94,7 +105,7 @@ class StoaDashboardHandler(SimpleHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Serve the STOA monitoring & simulation dashboard."
+        description="Serve the STOA monitoring & live prediction dashboard."
     )
     parser.add_argument(
         "--dir", type=Path, default=DEFAULT_DIR, help="Built dashboard directory"
@@ -106,10 +117,16 @@ def main() -> None:
         default=os.environ.get("STOA_DASHBOARD_GCS", ""),
         help="Optional gs://bucket/prefix URI to sync dashboard assets from on startup",
     )
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get("STOA_API_URL", ""),
+        help="Live stoa-api base URL exposed to the dashboard via /api-config.json",
+    )
     args = parser.parse_args()
 
     serve_dir = args.dir.resolve()
     gcs_source = args.gcs_source or None
+    api_url = args.api_url.strip().rstrip("/")
     if gcs_source:
         try:
             sync_from_gcs(gcs_source, serve_dir)
@@ -127,11 +144,13 @@ def main() -> None:
         (serve_dir / "index.html").write_text(WAITING_HTML, encoding="utf-8")
 
     StoaDashboardHandler.gcs_source = gcs_source
+    StoaDashboardHandler.api_url = api_url
     StoaDashboardHandler.serve_root = serve_dir
     handler = partial(StoaDashboardHandler, directory=str(serve_dir))
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(
-        f"STOA dashboard serving {serve_dir} at http://{args.host}:{args.port}",
+        f"STOA dashboard serving {serve_dir} at http://{args.host}:{args.port} "
+        f"(api_url={api_url or 'unset'})",
         flush=True,
     )
     try:

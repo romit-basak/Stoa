@@ -152,6 +152,8 @@ services:
     image: stoa-airflow:latest
     working_dir: /opt/stoa
     entrypoint: ["python", "-m", "src.dashboard.serve", "--host", "0.0.0.0", "--port", "8501"]
+    environment:
+      STOA_API_URL: ${STOA_API_URL:-}
     volumes:
       - .:/opt/stoa
     ports:

@@ -54,7 +54,8 @@ on the same data.
    venue's curfew instead of the advertised start (`window_anchor: curfew`, `curfew:
    "23:00"`). Marvel uses 22:00 to midnight, an hour either side of the curfew, so all three
    nights count, whether or not they have a start time. With the start as the anchor, events
-   listed by date only are now left out instead of getting a window from midnight.
+   listed by date only are now left out instead of getting a window from midnight. The
+   team accepted the curfew as the anchor for date-only events on 29 November 2026.
 2. Hourly targets from the minute archive (`walkers.py`, `fill_hourly_from_minutes`).
    The hourly table ends at 03:00 on 20 November. Sensor-hours it doesn't have are summed
    from the per-minute archive. The archive drops minutes with no one counted, so a missed
@@ -91,6 +92,12 @@ on the same data.
    that also pass another fitted sensor. The rest stay at the prior, which splits the crowd
    by the assumed destination weights. Figures go to `docs/simulation/figures/<area>/` and
    include the held-out sensor.
+9. Fitted destination shares (`destination_shares`, `prior_scale`). The prior's split
+   between destinations can be fitted instead of set by hand, and its size fitted to the
+   counts instead of set to the largest target. Both stay off for both areas, for the
+   reasons in "Destination shares fitted from the counts" below. Destinations now have a
+   `kind` (station or other), and each run writes `walkers_destinations_<night>.csv` with
+   the walkers sent to each destination.
 
 ## Marvel Stadium setup
 
@@ -230,6 +237,91 @@ and the simulated peak comes 5 to 20 minutes late at most sensors.
   November.
 - The corridor's width is an assumption, and buildings aren't cut out.
 
+## Destination shares fitted from the counts
+
+The hand-set destination weights decide most of the walkers at the held-out sensor, so the
+walkers can now fit them instead (`destination_shares: other_nights`). For the night being
+scored, each of the area's other event nights is fitted at destination level: every
+destination's walkers are spread over its routes by the same length-based shape the prior
+uses, and non-negative least squares finds how many walkers head to each destination to
+match that night's fitted sensors, with no total imposed. The nights' fits are pooled into
+shares, and the shares replace the weights in the prior. The night being scored never
+informs its own shares. The shares are relative only. The prior's size can also be fitted
+(`prior_scale: fitted`), as the multiple of the prior that best matches the targets, instead
+of the largest target. Neither choice forces the whole crowd to the stations, since part of
+it drives or takes a taxi and never passes a sensor.
+
+Published station patronage could instead serve as relative weights with a free scale.
+That wasn't tried: the leave-one-night-out fit was workable with the nights we have, and
+station entries also count people who weren't at the event.
+
+### Before and after
+
+Mean over route seeds 1 to 5, each variant on the same seeds. "Shares" fits the shares,
+"scale" fits the size, "both" does both. The configured seed (7) isn't among them, so
+"before" differs a little from the tables above.
+
+Sensor 9 at Marvel, held out (observed less usual, then simulated):
+
+| Night | Observed less usual | Before | Shares | Scale | Both |
+|---|---|---|---|---|---|
+| 14 Nov | 1,116 | 1,329 | 1,521 | 4,138 | 26,727 |
+| 27 Nov | 1,315 | 1,613 | 1,716 | 4,142 | 18,378 |
+| 28 Nov | 1,598 | 2,246 | 2,249 | 7,646 | 25,248 |
+| Mean absolute error | | 391 | 607 | 3,966 | 22,108 |
+| Mean correlation | | 0.89 | 0.89 | 0.91 | 0.91 |
+
+- The fitted shares made the total at 9 worse (mean error 391 to 607 people) and left its
+  timing unchanged. The fitted scale makes it far worse: most routes to each destination
+  pass no fitted sensor, so matching the sensors on the few routes that do pass one sends
+  far more walkers down the rest: 3 to 5 times the observed crowd at 9 with the fitted
+  size, and 14 to 24 times with both.
+- The lead sensors don't move: 135 stays within 5 people of observed less usual in every
+  variant, with correlations of 0.90 to 0.91, and 161 within a mean error of 61 to 66
+  people, with a mean correlation of 0.68.
+- At Melbourne Park, 136 gets no routes in any variant, so it can't tell the variants
+  apart.
+
+### The fitted shares
+
+At Marvel, the fitted shares hardly change from night to night with one set of routes, but
+change completely between route seeds:
+
+| Destination | Hand-set weight | Fitted share, seeds 1 to 5 |
+|---|---|---|
+| Southern Cross | 0.45 | 0.00 to 0.77 |
+| Flinders Street | 0.18 | 0.15 to 0.77 |
+| Melbourne Central | 0.09 | 0.03 to 0.16 |
+| Docklands Drive (other) | 0.09 | 0.02 to 0.14 |
+| Flagstaff | 0.18 | 0.00 to 0.03 |
+
+The only fitted sensor on the Southern Cross routes is 10 (Victoria Point), and only 1 to
+12% of the Southern Cross walkers pass it under the prior's spread, depending on the seed.
+Flinders Street routes pass 10 as well as 135. So whether 10's count is put down to
+Southern Cross or to Flinders Street depends on which routes the seed sampled, not on the
+counts. At Melbourne Park only the Flinders Street routes pass a fitted sensor with a crowd
+(161); the Parliament routes pass 124, which counts almost no one, and the Richmond and
+Jolimont routes pass none. So the fit sends 99.5% of the crowd to Flinders Street.
+
+Share of simulated walkers sent to stations, mean over seeds, with the rest to Docklands
+Drive:
+
+| Night | Before | Shares | Scale | Both |
+|---|---|---|---|---|
+| 14 Nov | 78% | 79% | 84% | 93% |
+| 27 Nov | 92% | 92% | 93% | 95% |
+| 28 Nov | 87% | 87% | 90% | 93% |
+
+These are shares of the walkers the model sends past the sensors, not of the audience:
+the events log has no attendance, and people who drive or take a taxi from the stadium's
+car parks never enter the model. At Melbourne Park every destination is a station, so the
+share is 100% by construction; making it free there needs a non-station destination, such
+as the car parks or taxi ranks, which no one has placed yet.
+
+Both options stay in the code but are off in `configs/simulation.yaml`. A fitted split
+needs a sensor that many of one destination's routes pass and few of the others', or
+relative counts at the stations themselves.
+
 ## Next to Melbourne Park
 
 Rerun on the current data with `origin/main`'s code and settings (the profiles have been
@@ -255,16 +347,16 @@ background, so that night isn't a fair test there.
 
 - At both areas the held-out sensor tests timing better than volume. At Melbourne Park routes miss 136
   entirely. At Marvel routes reach 9, but most walkers there are set by the destination
-  weights, not the fit. A real test of volumes needs more fitted sensors along each route,
-  or destination weights measured from data (for example station entries), not assumed.
+  weights, not the fit. Fitting the weights from the other nights didn't help, because
+  the fitted sensors can't tell Southern Cross from Flinders Street.
 - Few routes reach 182 (King Street, one route) and 133 (three), and no other fitted
   sensor constrains the walkers on them.
 - Sensor gaps: 57 (the Bourke Street footbridge, the main exit), 73 and 78 never appear
   in the per-minute archive, 134 is patchy, and 133 was off from 5 to 19 November.
   Robbie Williams on 11 November fell in the archive's gap.
-- The Harry Styles nights are listed by date only and rest on the venue's curfew, not a start
-  time. Their windows are right only because the shows finished before 23:00 as the
-  venue says they must; the data agree (every sensor peaks between 23:00 and 23:30).
+- The Harry Styles nights are listed by date only and rest on the venue's curfew (accepted
+  by the team), not a start time. The data agree with the curfew: every sensor peaks
+  between 23:00 and 23:30.
 - At 58 and 182 the usual Saturday-night count is a third to all of the
   observed total, so the event crowd there is a difference of two large numbers.
 - On 14 November Benson Boone played Rod Laver Arena, but that crowd
@@ -273,9 +365,10 @@ background, so that night isn't a fair test there.
 
 ## Next
 
-1. Archive a source with the Harry Styles running times, so those nights get a start time.
-2. Fit the destination weights instead of assuming them, at least to the station split,
-   then rerun the test at 9.
+1. Add the Harry Styles start time once the team has archived the Urban List page.
+2. Give the destination fit something to separate the stations by: a sensor on a route
+   to only one of them, or relative station entries (with a data card and licence check
+   first), then rerun the test at 9 over several seeds.
 3. A route cost with path type and crossings (observed_egress.md, "Next" 1); the catchments
    work around separately mapped footpaths and roadways but don't fix route choice.
 4. The 2 and 4 December Harry Styles concerts and the 11 December Guns N' Roses concert add

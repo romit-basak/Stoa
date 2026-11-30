@@ -12,6 +12,9 @@ Settings (environment):
   registry's `champion`, e.g. models:/stoa-flow-rich@champion; needs MLFLOW_TRACKING_URI,
   and the tunnel to the VM during development). A variant set to "" isn't loaded.
 - STOA_SITE: the site served (default the training site, counts_hourly.site).
+- STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
+  reported by GET /model; unset when running from the registry.
+- STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
 
 Predictions are planning guidance (CLAUDE.md core rule 7): a forecast of passersby with a
 range, not a count anyone measured.
@@ -161,7 +164,12 @@ def create_app(
                 }
             else:
                 out[v] = {"error": m}
-        return {"site": state["tables"].site, "models": out}
+        return {
+            "site": state["tables"].site,
+            "release": os.environ.get("STOA_RELEASE") or None,
+            "commit": os.environ.get("STOA_COMMIT") or None,
+            "models": out,
+        }
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(req: PredictRequest) -> PredictResponse:

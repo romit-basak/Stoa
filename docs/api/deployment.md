@@ -1,0 +1,137 @@
+# Deploying the prediction API
+
+The prediction API (`src/api/`, [serving.md](serving.md)) runs on **Google Cloud Run** in project `stoa-511822`, region `us-east1`, as the service `stoa-api`. Each Cloud Run revision is a Docker image with one model release baked in. Deployment is automated end to end: a promotion in `stoa_train` publishes a release, and a GitHub workflow builds it, tests it and moves traffic to it.
+
+## Why Cloud Run, and why bake the model in
+
+- **Cloud Run** (serverless containers) rather than GKE, Cloud Functions or Vertex AI. The API is a stateless FastAPI container that answers in under a second. Cloud Run scales it to zero when nobody calls it, so an idle API costs nothing. It needs no cluster to run, and it has revisions and traffic splitting built in. Vertex AI endpoints bill per node-hour even when idle, and Cloud Functions would have to load ~90 MB of tables on every cold start without the container's control over startup.
+- **The model is in the image**, not loaded from MLflow at startup. MLflow runs on the training VM (`stoa-ops`), which is off most of the day, so the API can't depend on it. With the model inside the image, a revision *is* a model version: rolling back the model means moving traffic to an older revision, and nothing can change under a running revision.
+
+## How a new model reaches production
+
+```
+stoa_train (VM)                         GitHub Actions: deploy-api.yml                     Cloud Run
+───────────────                         ──────────────────────────────                     ─────────
+register_model
+  └ champion moves only if the new
+    model beats the current one
+publish_champion ──── release ────►  gs://stoa-dvc-data/serving/melbourne/
+  (src/serving/publish.py)              releases/<release>/ + CURRENT
+        │                                         │
+        └── repository_dispatch ──►  1. read CURRENT; skip if the live API serves it
+            (or the 6-hourly check)  2. download the release, build ops/gcp/api.Dockerfile
+                                     3. push to Artifact Registry  ─────────────────────►  us-east1-docker.pkg.dev/
+                                                                                              stoa-511822/stoa/stoa-api
+                                     4. deploy a revision with no traffic ──────────────►  revision (tag: candidate)
+                                     5. smoke test the candidate's own URL
+                                     6. move 100% of traffic to it ─────────────────────►  serving
+                                     7. smoke test the live URL; on failure, move
+                                        traffic back to the previous revision
+```
+
+1. **Retraining keeps the better model.** `register_model` promotes a new version to `champion` only when it beats the current champion on the same footing (`src/models/flow/registry.py`). Otherwise the new version stays a `challenger`, the champion doesn't change, and nothing is deployed.
+2. **`publish_champion`** (`python -m src.serving.publish`, the next `stoa_train` task) downloads each variant's `@champion` from MLflow. It loads each one and checks it against the columns the API builds, so a model the API can't serve stops here. Then it writes a release to the bucket:
+
+   ```
+   gs://stoa-dvc-data/serving/melbourne/
+     CURRENT                                   the release to serve (its name)
+     releases/rich-v3_portable-v3_teaae2634/
+       rich/model/  rich/model.json            the MLflow model and its registry version, metrics, run id
+       portable/model/  portable/model.json
+       files/data/processed/features/melbourne/osm_segment_features.parquet, segment_steepness.parquet, ...
+       release.json                            versions, files, commit, DVC data version, time
+       COMPLETE                                written last
+   ```
+
+   The release name is the two champion versions plus a hash of the tables. Publishing the same thing twice is a no-op, and a new champion (or refreshed tables) makes a new release. `CURRENT` moves only after `COMPLETE` is written, so a half-uploaded release is never served.
+3. **`deploy-api.yml`** runs when publishing sends a `repository_dispatch` (if the VM has `STOA_GITHUB_DISPATCH_TOKEN`), every 6 hours as a fallback check, on a push to `main` that changes the API's code or image, and by hand. It asks the live API's `GET /model` which release and commit it serves, and does nothing if they already match.
+4. **The new revision gets traffic only after it passes `ops/gcp/smoke_api.sh`:** `/health` lists both variants, `/model` reports the expected release, and `/predict` returns a sane prediction from each variant for a sensor segment tomorrow. If the smoke test fails, the job fails and the old revision keeps serving. If the check after the traffic switch fails, the job moves traffic back to the previous revision.
+
+## Service settings
+
+| Setting | Value | Why |
+|---|---|---|
+| CPU / memory | 1 vCPU, 2 GiB | The tables and both models take ~640 MiB |
+| Instances | min 0, max 2 | Zero cost when idle; a cap on a public URL |
+| Concurrency | 8 | Each request builds a feature frame in memory |
+| Startup CPU boost | on | Loads in ~3 s locally |
+| Access | public (`--allow-unauthenticated`) | A planning demo; no personal data (CLAUDE.md core rule 6) |
+| Runtime account | Compute Engine default | The API calls nothing in GCP; the weather forecast is a public HTTP API |
+| Labels | `stoa-release`, `stoa-commit` | What each revision carries |
+
+## Logs and monitoring
+
+- **Request logs and errors:** Cloud Run sends the container's stdout and every request to Cloud Logging: [stoa-api logs](https://console.cloud.google.com/run/detail/us-east1/stoa-api/logs?project=stoa-511822). The API logs each model it loads, and anything it couldn't load.
+- **Latency, request count, 4xx/5xx, instances, memory:** the service's Metrics tab in Cloud Run, from Cloud Monitoring.
+- **Deployments:** each `deploy-api.yml` run writes a summary: release, commit, image, new and previous revision, URL, result. `ops/gcp/rollback_api.sh --list` lists the revisions with their release.
+- **Model quality after deployment** (decay against new counts, drift): see the monitoring section of the project docs (next).
+
+## Replicating the deployment
+
+### 1. One-time setup (project owner)
+
+```bash
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com --project stoa-511822
+gcloud artifacts repositories create stoa --repository-format=docker --location=us-east1 --project stoa-511822
+
+SA=stoa-ci-trigger@stoa-511822.iam.gserviceaccount.com
+for role in roles/run.admin roles/artifactregistry.writer; do
+  gcloud projects add-iam-policy-binding stoa-511822 --member "serviceAccount:$SA" --role $role
+done
+# Deploy as the runtime account, and read the releases.
+gcloud iam service-accounts add-iam-policy-binding 993920967496-compute@developer.gserviceaccount.com \
+  --member "serviceAccount:$SA" --role roles/iam.serviceAccountUser --project stoa-511822
+gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
+  --member "serviceAccount:$SA" --role roles/storage.objectViewer
+```
+
+The repo secret `GCP_CI_KEY` holds this account's JSON key (it already exists for `train.yml`; see [docs/pipeline/cloud_vm.md](../pipeline/cloud_vm.md)).
+
+Optional, for a deploy straight after publishing rather than at the next 6-hourly check: create a fine-grained GitHub token on the repo with **Contents: read and write** (what `repository_dispatch` needs), and add it to the VM's `/srv/stoa/.env` as `STOA_GITHUB_DISPATCH_TOKEN=...`, then `ops/vm/vm.sh deploy`.
+
+### 2. Publish a release
+
+On the VM this is `stoa_train`'s `publish_champion` task. By hand, from a machine with the tunnel open (`ops/vm/vm.sh tunnel`) and the bucket key:
+
+```bash
+MLFLOW_TRACKING_URI=http://localhost:5001 \
+GOOGLE_APPLICATION_CREDENTIALS=$PWD/.secrets/stoa-airflow-dvc.json \
+  .venv/bin/python -m src.serving.publish            # --dry-run builds it in data/serving/ only
+```
+
+### 3. Deploy
+
+Automatic after a publish. By hand: **Actions → Deploy prediction API → Run workflow** (optionally a release name, or *force* to redeploy the same one).
+
+To build and run the same image on your own machine, from a dry-run release:
+
+```bash
+.venv/bin/python -m src.serving.publish --dry-run
+R=$(ops/gcp/build_api_context.sh data/serving/<release> /tmp/apictx)
+docker build -f /tmp/apictx/ops/gcp/api.Dockerfile --build-arg STOA_RELEASE=$R -t stoa-api /tmp/apictx
+docker run --rm -p 8080:8080 stoa-api
+ops/gcp/smoke_api.sh http://localhost:8080 $R
+```
+
+### 4. Verify
+
+```bash
+URL=$(gcloud run services describe stoa-api --region us-east1 --project stoa-511822 --format='value(status.url)')
+ops/gcp/smoke_api.sh "$URL"                       # health, release, a prediction per variant
+curl -s "$URL/model"                              # release, commit, versions, training metrics
+curl -s "$URL/predict" -H 'content-type: application/json' \
+  -d '{"variant":"rich","segment_ids":["715181647-2"],"hours":["2026-12-01T08:00","2026-12-01T13:00"]}'
+open "$URL/docs"                                  # interactive docs
+```
+
+`hours` are local Melbourne clock times within the forecast (the past 92 and the next ~16 days).
+
+### Rolling back
+
+```bash
+ops/gcp/rollback_api.sh --list        # revisions and their releases
+ops/gcp/rollback_api.sh               # to the revision before the serving one, then smoke test
+ops/gcp/rollback_api.sh <revision>    # to a named one
+```
+
+This rolls back what is served. To also roll back the registry's `champion` (so the next publish doesn't redeploy the newer model), run `src.models.flow.registry --rollback` on the VM.

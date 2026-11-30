@@ -14,6 +14,9 @@ after a good stoa_pipeline run. Runs and models go to the MLflow service in dock
 - register_model: registers both variants and moves `champion` to them (the version it
   replaces becomes `previous`, for `src.models.flow.registry --rollback`). A new version
   worse than the current champion is registered as `challenger` and not served;
+- publish_champion: exports the champions and the API's tables to the bucket as a serving
+  release (src/serving/publish.py); when it is new, deploy-api.yml redeploys the prediction
+  API on Cloud Run with it (docs/api/deployment.md);
 - notify_team: emails the team what was registered and promoted (a failed gate emails the
   reasons from check_gates; any failed task sends the failure email).
 """
@@ -97,6 +100,13 @@ def stoa_train():
         return f"{STOA} src.models.flow.registry --promote"
 
     @task.bash
+    def publish_champion():
+        # Export the champions and the API's tables as a serving release in the bucket
+        # (src/serving/publish.py); a moved CURRENT makes deploy-api.yml redeploy the API.
+        # A no-op when the champions and tables haven't changed.
+        return f"{STOA} src.serving.publish"
+
+    @task.bash
     def run_simulation():
         return (
             f"{STOA} src.simulation.marauders_map.predict && "
@@ -117,6 +127,7 @@ def stoa_train():
         >> mitigate_bias()
         >> check_gates()
         >> register_model()
+        >> publish_champion()
         >> run_simulation()
         >> build_dashboard()
         >> notify_team()

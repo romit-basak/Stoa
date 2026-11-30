@@ -31,6 +31,7 @@ def test_stages_run_in_order(dag):
         "mitigate_bias",
         "check_gates",
         "register_model",
+        "publish_champion",
         "run_simulation",
         "build_dashboard",
         "notify_team",

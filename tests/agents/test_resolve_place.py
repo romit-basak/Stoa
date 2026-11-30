@@ -4,8 +4,8 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from src.agents.event_spec import PlaceQuery
-from src.agents.places import clear_winner, resolve
+from src.agents.places import PlaceQuery
+from src.agents.resolve_place import clear_winner, resolve
 
 X, Y = 320_000.0, 5_812_000.0  # a stadium 100 m square centred here (site CRS, metres)
 VENUE = box(X - 50, Y - 50, X + 50, Y + 50)
@@ -47,7 +47,9 @@ def top(query, gaz, grid_north=0.0):
     return resolve(query, gaz, CFG, grid_north, VENUE, "the stadium")
 
 
-NORTH_GATE = PlaceQuery(mention="the north gate", kind="gate", relation="north_of")
+NORTH_GATE = PlaceQuery(
+    mention="the north gate", kind="gate", relation="north_of", anchor="venue"
+)
 
 
 def test_the_north_gate_is_the_one_north_of_the_venue():
@@ -131,5 +133,14 @@ def test_the_anchors_words_and_tram_dont_need_to_match():
 def test_each_direction_finds_its_gate(relation):
     side = {"north_of": 0, "east_of": 90, "south_of": 180, "west_of": 270}[relation]
     gaz = gazetteer(gates(0, 90, 180, 270))
-    c = top(PlaceQuery(mention="gate", kind="gate", relation=relation), gaz)
+    q = PlaceQuery(mention="gate", kind="gate", relation=relation, anchor="venue")
+    c = top(q, gaz)
     assert c[0].bearing_deg == side
+
+
+def test_kinds_the_gazetteer_lacks_go_to_the_map_and_no_kind_searches_all():
+    gaz = gazetteer(gates(0, names=["Gate 3"]))
+    assert top(PlaceQuery(mention="the car park", kind="car_park"), gaz) == []
+    c = top(PlaceQuery(mention="Gate 3"), gaz)
+    assert [x.name for x in c] == ["Gate 3"]
+    assert top(PlaceQuery(mention="Gate 3", kind="entrance"), gaz)[0].name == "Gate 3"

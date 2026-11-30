@@ -26,7 +26,7 @@ import pandas as pd
 import shapely
 import yaml
 
-from src.agents import load_agents_config
+from src.agents.event_spec import agents_config
 from src.features.common import load_features_config, log, site_settings
 from src.features.events import venue_geometries
 from src.ingest.common import REPO_ROOT, setup_logging
@@ -106,7 +106,7 @@ def add_streets(
 
 def build(site: str) -> gpd.GeoDataFrame:
     s = site_settings(site)
-    cfg = load_agents_config()
+    cfg = agents_config()
     events = yaml.safe_load((REPO_ROOT / "configs" / "events.yaml").read_text())
     entrances = gpd.read_parquet(s.interim / "entrances.parquet")
     transit = gpd.read_parquet(s.interim / "transit.parquet")

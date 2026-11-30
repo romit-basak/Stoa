@@ -1,5 +1,22 @@
-# The LLM intake agent (src/agents/; design in docs/agents/llm_agents.md, plan in
-# docs/agents/build_plan.md).
+# LLM agents (src/agents/; design in docs/agents/llm_agents.md). The provider and model are
+# still an open decision (docs/agents/build_plan.md recommends the Gemini API).
+
+event_spec:
+  # Fields the agent asks for when the user leaves them out (llm_agents.md, "Event spec").
+  # The flow model itself reads only the kind, venue and times (src/features/events.py); the
+  # other required fields feed the walkers and the microsimulation.
+  required: [kind, venue, date, gates_open, start, end, expected_crowd, gates]
+  # Optional gaps filled with a labelled default instead of a question:
+  # end = start + events.default_hours[kind] (configs/features.yaml), the assumption the event
+  # features already use for logged events with no end time.
+
+adjustments:
+  # Multiplier on the base prediction per direction and strength level, e.g.
+  #   effects: {fewer: {slight: ..., moderate: ..., strong: ...}, more: {...}}
+  # The values must be derived from Melbourne data (closures, new station entrances, event
+  # days; llm_agents.md, "Adjustment spec"), never typed in by hand. Until then it's empty and
+  # applying an adjustment raises EffectTableMissing.
+  effects: null
 
 sites:
   melbourne:
@@ -26,3 +43,11 @@ places:
   clear_margin: 1.5
   # Named streets a place is "on": nearest within this distance.
   street_match_m: 60
+
+# The intake model: one structured-output call per message, plus one retry if the answer
+# fails the checks (src/agents/intake.py). The key comes from GEMINI_API_KEY (.env locally).
+llm:
+  model: gemini-3.5-flash
+  temperature: 0
+  timeout_s: 20
+  max_input_chars: 2000

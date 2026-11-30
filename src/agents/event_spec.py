@@ -1,188 +1,334 @@
 """The event spec: what the intake agent extracts from a planner's description of an event.
 
-Every field records where its value came from (core rule 3). `source` is `user_text`,
-`default` or `public_data`, and `evidence` is the exact words of the user's text the value came
-from, or the name of the default or dataset. Validated with the user's text as context
-(`EventSpec.model_validate(data, context={"text": text})`), a `user_text` value whose evidence
-isn't in the text is rejected, which catches the model inventing a value.
+There are two shapes (docs/agents/llm_agents.md, "Event spec"):
+- `EventExtraction` is what the model returns. Every field is optional, places are queries
+  (never coordinates or IDs), times may be relative ("90 minutes before"), and it has no `site`,
+  because the site comes from the map the user is working on.
+- `EventSpec` is the stored spec: the site, the user's text, and places the user confirms on the
+  map. Code fills labelled defaults and resolves relative times; the model does no arithmetic
+  (core rule 1).
 
-Places are structured queries, never coordinates (core rules 1 and 4): src.agents.places ranks
-the site's places for each one, and the user confirms one on the map.
-
-Relative values are left to code, not the model: `resolve_date` turns a weekday into a date,
-and `gates_open_time` turns `gates_open_minutes_before` into a time from `start`.
-
-`site` isn't here: it comes from the map the user is working on, not from the text.
+Both check that every `user_text` value has its evidence in the user's text (core rule 3).
 """
 
 from __future__ import annotations
 
-import re
-from datetime import date, datetime, timedelta
-from typing import Literal
+import datetime as dt
+from functools import cache
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
-Source = Literal["user_text", "default", "public_data"]
-# The kinds in configs/events.yaml, plus AFL (src.ingest.events) and a catch-all.
-EventKind = Literal[
-    "afl",
-    "cricket",
-    "football",
-    "basketball",
-    "netball",
-    "concert",
-    "graduation",
-    "halloween",
-    "other",
+from src.agents.fields import Source, Sourced, check_evidence, evidence_errors
+from src.agents.places import ConfirmedPlace, Place, PlaceQuery
+from src.ingest.common import REPO_ROOT
+
+Mode = Literal["walk", "train", "tram", "bus", "car", "rideshare", "bike"]
+Weekday = Literal[
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
 ]
-PlaceKind = Literal["venue", "gate", "station", "stop", "plaza", "street", "any"]
-Relation = Literal["north_of", "south_of", "east_of", "west_of", "near"]
-WEEKDAYS = (
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
+WEEKDAYS: tuple[str, ...] = Weekday.__args__  # type: ignore[attr-defined]
+
+PLACE_FIELDS = ("venue",)
+PLACE_LIST_FIELDS = (
+    "gates",
+    "parking",
+    "rideshare",
+    "closures",
+    "barriers",
+    "fan_zones",
+    "vendors",
 )
 
 
-class Sourced(BaseModel):
-    source: Source
-    evidence: str = Field(
-        description="The exact words of the user's text this value came from, or the name of "
-        "the default or dataset"
-    )
+@cache
+def agents_config() -> dict[str, Any]:
+    with open(REPO_ROOT / "configs" / "agents.yaml") as f:
+        return yaml.safe_load(f)
 
 
-class Kind(Sourced):
-    value: EventKind
+@cache
+def kind_hours() -> dict[str, float]:
+    """Event kinds and their default length in hours (configs/features.yaml, events)."""
+    with open(REPO_ROOT / "configs" / "features.yaml") as f:
+        return dict(yaml.safe_load(f)["events"]["default_hours"])
 
 
-class Day(Sourced):
-    value: str = Field(
-        pattern=r"^(\d{4}-\d{2}-\d{2}|today|tomorrow|" + "|".join(WEEKDAYS) + ")$",
-        description="YYYY-MM-DD, or the weekday, 'today' or 'tomorrow' as the user said it",
-    )
+class RelativeTime(BaseModel):
+    """A time given relative to the event ("gates open 90 minutes before"). Code resolves it."""
 
-    @field_validator("value", mode="before")
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    minutes: int = Field(gt=0, le=24 * 60)
+    direction: Literal["before", "after"]
+    anchor: Literal["start", "end"]
+
+
+class RelativeDate(BaseModel):
+    """A date given relative to today. Code resolves it from the session's date.
+
+    `weekday` means the next one from today (today counts). Wording like "next Saturday" is
+    ambiguous between this week and the next, so the agent asks instead of filling it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    day: Literal["today", "tomorrow", "weekday"]
+    weekday: Weekday | None = None
+
+    @model_validator(mode="after")
+    def _weekday_only_for_weekday(self) -> RelativeDate:
+        if (self.day == "weekday") != (self.weekday is not None):
+            raise ValueError("give `weekday` exactly when day is 'weekday'")
+        return self
+
+
+TimeRef = dt.time | RelativeTime
+DateRef = dt.date | RelativeDate
+Crowd = int | Literal["sellout"]
+
+
+def _check_kind(v: Sourced[str] | None) -> Sourced[str] | None:
+    if v is not None and v.value not in kind_hours():
+        raise ValueError(
+            f"unknown event kind {v.value!r}; known: {sorted(kind_hours())}"
+        )
+    return v
+
+
+def _check_shares(
+    v: Sourced[dict[Mode, float]] | None,
+) -> Sourced[dict[Mode, float]] | None:
+    if v is None:
+        return v
+    if any(not 0 <= s <= 1 for s in v.value.values()):
+        raise ValueError("each arrival share must be between 0 and 1")
+    if sum(v.value.values()) > 1 + 1e-6:
+        raise ValueError("arrival shares add up to more than 1")
+    return v
+
+
+class EventExtraction(BaseModel):
+    """What the model returns for an event description. Validate with context={'text': ...}."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Sourced[str] | None = None
+    venue: Sourced[PlaceQuery] | None = None
+    date: Sourced[DateRef] | None = None
+    gates_open: Sourced[TimeRef] | None = None
+    start: Sourced[TimeRef] | None = None
+    end: Sourced[TimeRef] | None = None
+    expected_crowd: Sourced[Crowd] | None = None
+    gates: list[Sourced[PlaceQuery]] = []
+    arrival_modes: Sourced[dict[Mode, float]] | None = None
+    parking: list[Sourced[PlaceQuery]] = []
+    rideshare: list[Sourced[PlaceQuery]] = []
+    closures: list[Sourced[PlaceQuery]] = []
+    barriers: list[Sourced[PlaceQuery]] = []
+    fan_zones: list[Sourced[PlaceQuery]] = []
+    vendors: list[Sourced[PlaceQuery]] = []
+
+    @field_validator("kind")
     @classmethod
-    def _lower(cls, v: object) -> object:
-        return v.strip().lower() if isinstance(v, str) else v
+    def _kind(cls, v: Sourced[str] | None) -> Sourced[str] | None:
+        return _check_kind(v)
+
+    @field_validator("arrival_modes")
+    @classmethod
+    def _shares(
+        cls, v: Sourced[dict[Mode, float]] | None
+    ) -> Sourced[dict[Mode, float]] | None:
+        return _check_shares(v)
+
+    @model_validator(mode="after")
+    def _evidence(self, info: ValidationInfo) -> EventExtraction:
+        check_evidence(self, info.context)
+        if self.start is not None and isinstance(self.start.value, RelativeTime):
+            raise ValueError("start can't be relative to the event itself")
+        return self
 
 
-class Clock(Sourced):
-    value: str = Field(
-        pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="24-hour local time, HH:MM"
+def _to_place(v: Sourced[PlaceQuery]) -> Sourced[Place]:
+    return Sourced[Place](
+        value=Place(query=v.value), source=v.source, evidence=v.evidence
     )
-
-
-class Minutes(Sourced):
-    value: int = Field(ge=0, le=24 * 60)
-
-
-class Crowd(Sourced):
-    value: str = Field(
-        pattern=r"^(\d+|sellout)$", description="A head count, or 'sellout'"
-    )
-
-
-class PlaceQuery(BaseModel):
-    mention: str = Field(description="The user's words for the place")
-    kind: PlaceKind = "any"
-    relation: Relation | None = None
-    anchor: str | None = Field(
-        None, description="The place the relation is measured from, usually the venue"
-    )
-
-
-class Place(Sourced):
-    value: PlaceQuery
 
 
 class EventSpec(BaseModel):
-    kind: Kind | None = None
-    venue: Place | None = None
-    date: Day | None = None
-    start: Clock | None = None
-    end: Clock | None = None
-    gates_open: Clock | None = None
-    gates_open_minutes_before: Minutes | None = Field(
-        None, description="When the user gives gates opening relative to the start"
-    )
-    expected_crowd: Crowd | None = None
-    gates: list[Place] = []
-    closures: list[Place] = []
+    """The stored event spec. The site comes from the map; places are confirmed there."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    site: Sourced[str]
+    text: str = Field(description="Everything the user typed in this intake, in order")
+    kind: Sourced[str] | None = None
+    venue: Sourced[Place] | None = None
+    date: Sourced[DateRef] | None = None
+    gates_open: Sourced[TimeRef] | None = None
+    start: Sourced[TimeRef] | None = None
+    end: Sourced[TimeRef] | None = None
+    expected_crowd: Sourced[Crowd] | None = None
+    gates: list[Sourced[Place]] = []
+    arrival_modes: Sourced[dict[Mode, float]] | None = None
+    parking: list[Sourced[Place]] = []
+    rideshare: list[Sourced[Place]] = []
+    closures: list[Sourced[Place]] = []
+    barriers: list[Sourced[Place]] = []
+    fan_zones: list[Sourced[Place]] = []
+    vendors: list[Sourced[Place]] = []
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: Sourced[str] | None) -> Sourced[str] | None:
+        return _check_kind(v)
+
+    @field_validator("arrival_modes")
+    @classmethod
+    def _shares(
+        cls, v: Sourced[dict[Mode, float]] | None
+    ) -> Sourced[dict[Mode, float]] | None:
+        return _check_shares(v)
 
     @model_validator(mode="after")
-    def _evidence_in_text(self, info: ValidationInfo) -> EventSpec:
-        text = (info.context or {}).get("text")
-        if text is None:
-            return self
-        hay = _norm(text)
-        for name, field in self.sourced():
-            if field.source != "user_text":
-                continue
-            if not field.evidence.strip() or _norm(field.evidence) not in hay:
-                raise ValueError(
-                    f"{name}: evidence {field.evidence!r} is not in the user's text"
-                )
+    def _evidence(self) -> EventSpec:
+        if self.site.source != Source.MAP:
+            raise ValueError("the site comes from the map the user is working on")
+        errors = evidence_errors(self, self.text)
+        if errors:
+            raise ValueError("; ".join(errors))
         return self
 
-    def sourced(self) -> list[tuple[str, Sourced]]:
-        """Every filled field, lists expanded as `gates[0]`."""
-        out = []
-        for name in type(self).model_fields:
-            v = getattr(self, name)
-            if isinstance(v, Sourced):
-                out.append((name, v))
-            elif isinstance(v, list):
-                out += [(f"{name}[{i}]", x) for i, x in enumerate(v)]
-        return out
+    @classmethod
+    def from_extraction(cls, ex: EventExtraction, site: str, text: str) -> EventSpec:
+        """Start a spec from the model's output; places still need confirming on the map."""
+        data: dict[str, Any] = {
+            name: getattr(ex, name)
+            for name in EventExtraction.model_fields
+            if name not in PLACE_FIELDS + PLACE_LIST_FIELDS
+        }
+        for name in PLACE_FIELDS:
+            v = getattr(ex, name)
+            data[name] = _to_place(v) if v is not None else None
+        for name in PLACE_LIST_FIELDS:
+            data[name] = [_to_place(v) for v in getattr(ex, name)]
+        site_v = Sourced[str](value=site, source=Source.MAP, evidence="the map's site")
+        return cls(site=site_v, text=text, **data)
+
+    def merge(self, ex: EventExtraction, text: str) -> EventSpec:
+        """Add a later turn: its fields replace earlier ones; list fields are extended."""
+        newer = EventSpec.from_extraction(ex, self.site.value, f"{self.text}\n{text}")
+        data = self.model_dump(exclude={"text"}) | {"text": newer.text}
+        for name in EventExtraction.model_fields:
+            v = getattr(newer, name)
+            if name in PLACE_LIST_FIELDS:
+                data[name] = [*getattr(self, name), *v]
+            elif v is not None:
+                data[name] = v
+        return EventSpec.model_validate(data)
+
+    def confirm(self, field: str, place: ConfirmedPlace, index: int = 0) -> EventSpec:
+        """Record the user's confirmation of a place on the map."""
+        if field in PLACE_FIELDS:
+            old = getattr(self, field)
+            if old is None:
+                raise ValueError(f"{field} has no place to confirm")
+            return self.model_copy(update={field: _confirmed(old, place)})
+        if field in PLACE_LIST_FIELDS:
+            items = list(getattr(self, field))
+            items[index] = _confirmed(items[index], place)
+            return self.model_copy(update={field: items})
+        raise ValueError(f"{field} isn't a place field")
 
 
-REQUIRED = ("kind", "venue", "date", "start", "end", "expected_crowd", "gates")
+def _confirmed(v: Sourced[Place], place: ConfirmedPlace) -> Sourced[Place]:
+    new = Place(query=v.value.query, confirmed=place)
+    return Sourced[Place](value=new, source=v.source, evidence=v.evidence)
 
 
-def missing(spec: EventSpec) -> list[str]:
-    """Required fields still to ask for (llm_agents.md, "Event spec")."""
-    out = [f for f in REQUIRED if getattr(spec, f) in (None, [])]
-    if spec.gates_open is None and spec.gates_open_minutes_before is None:
-        out.append("gates_open")
+def missing(spec: EventSpec, required: list[str] | None = None) -> list[str]:
+    """Required fields that are absent, and places not yet confirmed on the map."""
+    required = required or agents_config()["event_spec"]["required"]
+    out = []
+    for name in required:
+        v = getattr(spec, name)
+        if v is None or v == []:
+            out.append(name)
+    for name in PLACE_FIELDS:
+        v = getattr(spec, name)
+        if v is not None and v.value.confirmed is None:
+            out.append(f"{name}: confirm on the map")
+    for name in PLACE_LIST_FIELDS:
+        for i, v in enumerate(getattr(spec, name)):
+            if v.value.confirmed is None:
+                out.append(f"{name}[{i}]: confirm on the map")
     return out
 
 
-def resolve_date(value: str, today: date) -> date:
-    """A Day value as a date: a weekday is its next occurrence, today included."""
-    if value == "today":
+def with_defaults(spec: EventSpec) -> EventSpec:
+    """Fill the optional gaps that have labelled defaults (configs/agents.yaml, event_spec).
+
+    Today that's the end time: start plus the kind's default length, the same assumption the
+    event features use for logged events without an end.
+    """
+    update: dict[str, Any] = {}
+    if spec.end is None and spec.start is not None and spec.kind is not None:
+        hours = kind_hours()[spec.kind.value]
+        rel = RelativeTime(minutes=round(hours * 60), direction="after", anchor="start")
+        update["end"] = Sourced[TimeRef](
+            value=rel,
+            source=Source.DEFAULT,
+            evidence=f"configs/features.yaml events.default_hours.{spec.kind.value} ({hours} h)",
+        )
+    return spec.model_copy(update=update) if update else spec
+
+
+def resolve_date(ref: DateRef, today: dt.date) -> dt.date:
+    if isinstance(ref, dt.date):
+        return ref
+    if ref.day == "today":
         return today
-    if value == "tomorrow":
-        return today + timedelta(days=1)
-    if value in WEEKDAYS:
-        return today + timedelta(days=(WEEKDAYS.index(value) - today.weekday()) % 7)
-    return date.fromisoformat(value)
+    if ref.day == "tomorrow":
+        return today + dt.timedelta(days=1)
+    ahead = (WEEKDAYS.index(ref.weekday) - today.weekday()) % 7
+    return today + dt.timedelta(days=ahead)
 
 
-def gates_open_time(spec: EventSpec) -> str | None:
-    """Gates-open as HH:MM, computed from `start` when it was given relative to it."""
+def resolve_times(spec: EventSpec, today: dt.date) -> dict[str, dt.datetime]:
+    """Local datetimes for the event's date and times. Code does all the arithmetic.
+
+    An absolute end or gates time earlier than the start is read as crossing midnight (end) or
+    as the same day (gates open before the start).
+    """
+    if spec.date is None or spec.start is None:
+        raise ValueError("resolving times needs the date and the start")
+    day = resolve_date(spec.date.value, today)
+    start = dt.datetime.combine(day, spec.start.value)  # start is never relative
+    out = {"start": start}
+    if spec.end is not None:
+        out["end"] = _resolve(spec.end.value, day, out, after=start)
     if spec.gates_open is not None:
-        return spec.gates_open.value
-    if spec.gates_open_minutes_before is None or spec.start is None:
-        return None
-    start = datetime.strptime(spec.start.value, "%H:%M")
-    return (start - timedelta(minutes=spec.gates_open_minutes_before.value)).strftime(
-        "%H:%M"
-    )
+        out["gates_open"] = _resolve(spec.gates_open.value, day, out, after=None)
+    return out
 
 
-def _norm(s: str) -> str:
-    s = (
-        s.casefold()
-        .replace("’", "'")
-        .replace("‘", "'")
-        .replace("“", '"')
-        .replace("”", '"')
-    )
-    return re.sub(r"\s+", " ", s).strip()
+def _resolve(
+    ref: TimeRef, day: dt.date, known: dict[str, dt.datetime], after: dt.datetime | None
+) -> dt.datetime:
+    if isinstance(ref, dt.time):
+        t = dt.datetime.combine(day, ref)
+        if after is not None and t <= after:
+            t += dt.timedelta(days=1)
+        return t
+    if ref.anchor not in known:
+        raise ValueError(f"a time relative to the {ref.anchor} needs the {ref.anchor}")
+    sign = -1 if ref.direction == "before" else 1
+    return known[ref.anchor] + sign * dt.timedelta(minutes=ref.minutes)

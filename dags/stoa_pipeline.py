@@ -8,6 +8,9 @@ themselves (--if-stale) unless the extract, the feature config or code, the sens
 locations or the sensor overrides changed. To move to a newer extract, trigger the DAG with
 refresh_osm = true. That renumbers graph segments, so re-check the sensor overrides
 afterwards; osm_sensor_match fails until stale ones are fixed.
+
+After the data is versioned, drift_decision compares the latest weeks with the same weeks a
+year earlier and, when they have drifted, trigger_retrain starts stoa_train.
 """
 
 import os
@@ -247,6 +250,14 @@ def stoa_pipeline():
         # uploads the data; committing the updated data/*.dvc pointers is left to a person.
         return f"{STOA} src.pipeline.dvc_push"
 
+    # Retraining on data drift (src/pipeline/drift_trigger.py; retrain_trigger in
+    # configs/validation.yaml). It records the decision and emails the team when it decides
+    # to retrain. Exit code 99 means no retraining is needed, which skips trigger_retrain.
+    # none_failed, so a skipped dvc_push (no bucket credentials) doesn't skip the check.
+    @task.bash(retries=0, trigger_rule="none_failed", skip_on_exit_code=99)
+    def drift_decision():
+        return f"{STOA} src.pipeline.drift_trigger"
+
     # Merged simulation + web dashboard: runs after dvc_push with none_failed so a skipped
     # dvc_push (missing bucket credentials) still refreshes predictions, video, and dashboard.
     @task.bash(trigger_rule="none_failed")
@@ -338,6 +349,17 @@ def stoa_pipeline():
     decay = check_decay()
     [checked, dashboard] >> decay
     decay >> request_retrain() >> retrain
+
+    # Drift on the versioned data. It reads only the columns it compares (well under 1 GB),
+    # so it can run beside the simulation. trigger_retrain starts stoa_train without waiting
+    # for it; stoa_train keeps the champion if the new model isn't better, and emails the
+    # result. On a fresh clone stoa_train is paused, so the run waits until it's unpaused.
+    retrain = TriggerDagRunOperator(
+        task_id="trigger_retrain",
+        trigger_dag_id="stoa_train",
+        conf={"tune": False},
+    )
+    pushed >> drift_decision() >> retrain
 
 
 stoa_pipeline()

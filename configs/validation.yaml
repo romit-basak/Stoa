@@ -116,3 +116,27 @@ minute_feed:
   max_gappy_sensors: 8        # sensors with a 5-minute block never published (8 since 27 Oct 2026)
   sum_tolerance: 0.05         # minutes and hourly count agree within 5% (or 2 people)
   max_mismatch_share: 0.05
+
+
+# Retraining on data drift (src/pipeline/drift_trigger.py, task drift_decision in
+# stoa_pipeline). The latest window_days are compared with the same days lag_weeks earlier
+# (training data; 52 weeks keeps the weekdays and the season aligned), by population
+# stability index on bins from the earlier window.
+retrain_trigger:
+  window_days: 28
+  lag_weeks: 52
+  bins: 10
+  # Fewer rows than this on either side gives no score for that feature.
+  min_rows: 2000
+  # PSI above this counts as drifted (0.25 is the usual threshold for a significant shift).
+  psi_threshold: 0.25
+  # Retrain when the hourly count drifts, or when at least min_features inputs do.
+  target: pedestriancount
+  min_features: 4
+  features: [wx_temperature_2m, wx_apparent_temperature, wx_precipitation, wx_rain,
+             wx_cloud_cover, wx_wind_speed_10m, wx_shortwave_radiation,
+             wx_relative_humidity_2m, slope_pct, elevation_m, post_metro_tunnel]
+  # At most one drift retrain in this many days.
+  cooldown_days: 14
+  # Every decision, in reports_dir.
+  history: retrain_triggers.jsonl

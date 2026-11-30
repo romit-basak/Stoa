@@ -113,3 +113,35 @@ candidates:
     kind: add
     description: Plus OSM floor area (footprints times floors) within 200 and 400 m.
     extras: [floor_area]
+    # Decided: floor_a dropped by A (log_mae_cv up 0.020), floor_b dropped by B (selection rank
+    # correlation 0.37 to 0.15).
+
+  # Fix 4: monotone constraints. Closer stops and more routes, more shops and cafes, and more
+  # built-up volume never lower the prediction.
+  monotone_a:
+    parent: ghsl_a
+    protocols: [A]
+    kind: restrict
+    description: Monotone constraints on transit (stop distances down, routes up), retail and food (up) and built-up volume (up).
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, routes_: 1, poi_retail_: 1,
+               poi_food_drink_: 1, ghsl_builtv: 1}
+  monotone_b:
+    parent: baseline
+    protocols: [B]
+    kind: restrict
+    description: Monotone constraints on transit (stop distances down), retail and food (up).
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, tram_stop_dist_m: -1,
+               poi_retail_: 1, poi_food_drink_: 1}
+  # Diagnostic only: GHSL with the same constraints on the baseline, to test whether the
+  # constraints let built-up volume carry NYC's scale.
+  diag_ghsl_monotone:
+    parent: ghsl_b
+    protocols: []
+    description: Diagnostic. Baseline plus GHSL, with monotone constraints on transit, retail, food and built-up volume.
+    extras: [ghsl]
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, tram_stop_dist_m: -1,
+               poi_retail_: 1, poi_food_drink_: 1, ghsl_builtv: 1}

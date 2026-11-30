@@ -78,5 +78,16 @@ fixes:
   # if, over `draws` random halves of the selection half (fit on one, score the other), it
   # beats the city-wide scale by at least protocol_b.min_error_gain in median log MAE.
   tiers: {n: 3, min_per_tier: 2, draws: 500, seed: 11}
+  # Feature shift (fix 2), added on 29 November 2026 after the shift diagnosis of the baseline's
+  # features (features only, no NYC counts) and before any fix-2 candidate was scored.
+  # tram_stop_dist_m is reworked: NYC has no trams, so it sits at the cap everywhere, which in
+  # Melbourne only the urban fringe does; trams stop on the street like buses, so it is merged
+  # into bus_stop_dist_m (the nearest on-street stop) and dropped. Then every segment feature
+  # whose shift (|2 AUC - 1| of the feature alone at telling the cities apart) is at least
+  # `min_shift` and whose share of mean |SHAP| in the current model's final fit is below
+  # `max_importance` is dropped. Importance weighting by the city classifier is a separate,
+  # later candidate. Both follow the protocol rules above (rework and drops: no worse than
+  # tolerance; weights: an addition).
+  shift: {min_shift: 0.5, max_importance: 0.01}
   # The ledger of every candidate (tracked; never holds report-half numbers before --final).
   ledger: docs/models/nyc_fixes/ledger.csv

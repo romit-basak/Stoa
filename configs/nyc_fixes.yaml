@@ -1,0 +1,19 @@
+# Candidate fixes for the NYC transfer test (src/models/flow/nyc_fixes.py,
+# docs/models/nyc_fixes.md). Each is the portable LightGBM model (configs/models.yaml, tuned
+# portable parameters) with the listed changes; fixes are cumulative, so each candidate lists
+# everything it keeps from its parent. Rules for keeping a fix: configs/transfer.yaml, fixes.
+#
+# Fields: parent; description; relative (feature groups turned into percentiles within the
+# segment's own city: network, amenity); drop (features left out); extras (extra segment
+# feature sets from src/models/flow/nyc_extras.py); monotone (feature prefix -> +1 or -1);
+# weights (row weights: shift).
+candidates:
+  baseline:
+    description: The portable model as registered (v2 parameters), refitted in this harness.
+
+  # Fix 1: network and amenity features as percentiles within their own city
+  # (CLAUDE.md, "Shape vs. scale").
+  relative:
+    parent: baseline
+    description: Network metrics, node degree and amenity counts as within-city percentiles.
+    relative: [network, amenity]

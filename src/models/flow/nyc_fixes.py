@@ -92,6 +92,7 @@ class Spec:
     # For protocol A's rule: "restrict" (percentiles, reworks, drops, constraints: kept if
     # no worse than the tolerance) or "add" (features, weights: must also gain).
     kind: str = "restrict"
+    seed: int | None = None  # model and sample seed (default flow.seed): noise checks
 
     @classmethod
     def from_config(cls, name: str, specs: dict[str, dict[str, Any]]) -> Spec:
@@ -395,14 +396,27 @@ def load_context(
 
 def fit_candidate(ctx: Context, spec: Spec) -> tuple[Any, dict[str, Any]]:
     """Fold scores and the final fit for one candidate; returns the final model."""
-    data, fcfg = ctx.data, ctx.fcfg
+    data, fcfg = ctx.data, dict(ctx.fcfg)
+    if spec.seed is not None:
+        fcfg["seed"] = spec.seed
     apply_spec(data, spec, ctx.base_osm)
     data.frame.row_cols = [c for c in ctx.base_row_cols if c not in spec.drop]
     columns = data.frame.columns
     params = model_params(spec, columns, fcfg)
     t = time.perf_counter()
-    pred = oof_predictions(data, spec, params, ctx.plan, fcfg["seed"])
-    cv = fold_scores(data, pred, ctx.plan, fcfg["calibration_days"])
+    plan = ctx.plan
+    if spec.seed is not None:
+        plan = flow_data.fold_plan(
+            data.fold,
+            fcfg["train_rows_per_fold"],
+            fcfg["seed"],
+            1 if fcfg.get("quick") else None,
+            flow_data.trainable(data, fcfg.get("train_start")),
+            data.sensors,
+            data.near,
+        )
+    pred = oof_predictions(data, spec, params, plan, fcfg["seed"])
+    cv = fold_scores(data, pred, plan, fcfg["calibration_days"])
     rows = flow_data.final_rows(
         data.fold,
         fcfg["final_train_rows"],

@@ -145,3 +145,21 @@ candidates:
     extras: [ghsl]
     monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, tram_stop_dist_m: -1,
                poi_retail_: 1, poi_food_drink_: 1, ghsl_builtv: 1}
+
+  # Noise checks (no protocol): the baseline refitted with other seeds (training samples and
+  # model), to show how much the scores move with no change to the model at all.
+  diag_baseline_seed2:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. The baseline with seed 2.
+    seed: 2
+  diag_baseline_seed3:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. The baseline with seed 3.
+    seed: 3
+    # Decided: monotone_a kept by A (precincts 0.977 to 0.920; selection rank correlation back
+    # to 0.28), monotone_b dropped by B (Melbourne much better, but NYC gains of +0.006 rank
+    # and -0.011 calibrated error are under the thresholds). diag_ghsl_monotone reaches 0.51
+    # and 0.713 on the selection half: GHSL helps once constrained, which the one-at-a-time
+    # rule can't find.

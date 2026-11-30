@@ -3,8 +3,10 @@
 
 event_spec:
   # Fields the agent asks for when the user leaves them out (llm_agents.md, "Event spec").
-  # The flow model itself reads only the kind, venue and times (src/features/events.py); the
-  # other required fields feed the walkers and the microsimulation.
+  # The flow model reads only the venue and times (src/features/events.py: generic before,
+  # during and after flags plus distance to the venue); the kind only sets a default length.
+  # The crowd size, gates and arrival modes are what answer "how will my crowd move": they
+  # drive the walkers (origins, destinations and how many walk), not the flow model.
   required: [kind, venue, date, gates_open, start, end, expected_crowd, gates]
   # Optional gaps filled with a labelled default instead of a question:
   # end = start + events.default_hours[kind] (configs/features.yaml), the assumption the event

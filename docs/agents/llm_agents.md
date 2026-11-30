@@ -83,7 +83,7 @@ The adjustment multiplies the base prediction on the matching segments and hours
 
 Code does the arithmetic. Relative times ("gates open 90 minutes before") and relative dates ("tomorrow", "Saturday") are stored as written and resolved by `resolve_times`. A missing end time is filled with the kind's default length from `configs/features.yaml`, labelled as a default. "Next Saturday" is ambiguous, so the agent asks. `missing()` lists the required fields still absent and the places not yet confirmed; the required list is in `configs/agents.yaml`.
 
-The flow model reads only the event's kind, venue and times (`src/features/events.py`). The crowd size, gates and arrival modes feed the walkers and the microsimulation, so the team may want fewer required fields for the Tier 1 path.
+The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. That needs the walkers' forecast mode (see the build plan), because today they only reconstruct past nights from sensor counts.
 
 The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is empty until it's derived from Melbourne data. Until then, applying an adjustment raises `EffectTableMissing`.
 

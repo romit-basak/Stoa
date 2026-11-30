@@ -1,6 +1,6 @@
 """Predictions for the Marauder's Map: the flow model on every CBD segment, hour by hour.
 
-Usage: python -m src.simulation.marauders_map.predict [--date 2026-11-06]
+Usage: python -m src.simulation.marauders_map.predict [--date YYYY-MM-DD]
 
 Loads the registered `stoa-flow-rich` champion from MLflow (`--model`, default
 models:/stoa-flow-rich@champion; on the VM the pipeline's MLFLOW_TRACKING_URI points at the
@@ -71,6 +71,32 @@ def cbd_segments(site_cfg) -> gpd.GeoDataFrame:
     return edges[keep].reset_index(drop=True)
 
 
+def latest_complete_date(feats_dir: Path, weather: pd.DataFrame, timezone: str) -> str:
+    """Pick the newest date in counts_hourly with 24 local hours and full weather."""
+    feats = feats_dir / "counts_hourly.parquet"
+    dates = pd.read_parquet(feats, columns=["date_local", "hour_local"])
+    counts = dates.groupby("date_local")["hour_local"].nunique()
+    candidates = sorted(counts[counts == 24].index, reverse=True)
+    wx_index = weather.index
+    for dt in candidates:
+        day_str = pd.Timestamp(dt).strftime("%Y-%m-%d")
+        try:
+            times = localize(
+                list(pd.date_range(day_str, periods=24, freq="h")), timezone
+            )
+        except ValueError:
+            continue
+        if len(times) != 24:
+            continue
+        ts_utc = times["ts_utc"]
+        if (
+            ts_utc.isin(wx_index).all()
+            and (ts_utc + pd.Timedelta(hours=1)).isin(wx_index).all()
+        ):
+            return day_str
+    raise SystemExit("no complete 24-hour date with full weather coverage found")
+
+
 def hour_rows(date: str, row_cols: list[str], feats_dir: Path) -> pd.DataFrame:
     """One row per hour of `date` with the hour-level columns, from the hourly table."""
     feats = feats_dir / "counts_hourly.parquet"
@@ -91,7 +117,11 @@ def hour_rows(date: str, row_cols: list[str], feats_dir: Path) -> pd.DataFrame:
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--date", default="2026-11-06")
+    ap.add_argument(
+        "--date",
+        default=None,
+        help="YYYY-MM-DD to simulate (default: latest complete day in counts_hourly)",
+    )
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--model", default=MODEL_URI, help="any MLflow model URI or folder")
     args = ap.parse_args()
@@ -103,19 +133,21 @@ def main() -> None:
     feats_dir = REPO_ROOT / fcfg["processed_dir"] / "features" / SITE
     model = model_mod.load("rich", args.model)
 
-    row_cols = tf.row_features("rich")
-    hourly = hour_rows(args.date, row_cols, feats_dir)
-
     # Every CBD segment at every hour of the date, built as the API builds a request.
     segs = cbd_segments(site)
     tables = SiteTables.load(SITE)
+    weather = ch.read_weather(REPO_ROOT / data_cfg["raw_dir"] / "weather", SITE)
+    sim_date = args.date or latest_complete_date(feats_dir, weather, tables.timezone)
+
+    row_cols = tf.row_features("rich")
+    hourly = hour_rows(sim_date, row_cols, feats_dir)
+
     times = localize(
-        list(pd.date_range(args.date, periods=24, freq="h")), tables.timezone
+        list(pd.date_range(sim_date, periods=24, freq="h")), tables.timezone
     )
     if len(times) != 24:
-        raise SystemExit(f"{args.date} doesn't have 24 clock hours (daylight saving)")
+        raise SystemExit(f"{sim_date} doesn't have 24 clock hours (daylight saving)")
     rows = grid(list(segs["segment_id"]), times)
-    weather = ch.read_weather(REPO_ROOT / data_cfg["raw_dir"] / "weather", SITE)
     x = features_for_rows(tables, rows, weather, "rich")
     wx_cols = [c for c in x.columns if c.startswith("wx_")]
     if x[wx_cols].isna().any(axis=None):
@@ -187,7 +219,7 @@ def main() -> None:
     o = np.array([v[0] for v in both])
     p = np.array([v[1] for v in both])
     meta = {
-        "date": args.date,
+        "date": sim_date,
         "model": f"{model.label} ({args.model})",
         "run_id": model.run_id or "unknown",
         "segments": int(n_seg),

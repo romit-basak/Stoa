@@ -1,0 +1,3 @@
+candidate,parent,protocol,d_log_mae_cv,d_log_mae_holdout,d_nyc_spearman,d_nyc_log_mae_cal5,keep
+relative,baseline,A,0.0037,0.0004,-0.1614,0.0634,True
+relative,baseline,B,0.0037,0.0004,-0.1614,0.0634,False

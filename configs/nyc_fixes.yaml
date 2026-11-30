@@ -6,7 +6,8 @@
 # Fields: parent; description; relative (feature groups turned into percentiles within the
 # segment's own city: network, amenity); drop (features left out); extras (extra segment
 # feature sets from src/models/flow/nyc_extras.py); monotone (feature prefix -> +1 or -1);
-# weights (row weights: shift).
+# weights (row weights: shift:<spec>); protocols (the chains it belongs to, A and/or B); kind
+# (restrict or add, for protocol A's rule).
 candidates:
   baseline:
     description: The portable model as registered (v2 parameters), refitted in this harness.
@@ -17,3 +18,7 @@ candidates:
     parent: baseline
     description: Network metrics, node degree and amenity counts as within-city percentiles.
     relative: [network, amenity]
+    kind: restrict
+    protocols: [A, B]
+    # Decided 29 November 2026 (decisions.csv): kept by A (Melbourne unchanged within 0.01),
+    # dropped by B (selection-half rank correlation 0.37 to 0.21). The chains split here.

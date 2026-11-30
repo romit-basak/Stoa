@@ -87,7 +87,11 @@ class Spec:
     drop: list[str] = field(default_factory=list)  # features left out
     extras: list[str] = field(default_factory=list)  # extra segment feature sets
     monotone: dict[str, int] = field(default_factory=dict)  # feature prefix -> +1 / -1
-    weights: str | None = None  # row weights: None or "shift"
+    weights: str | None = None  # row weights: None or "shift:<spec>" (nyc_shift)
+    protocols: list[str] = field(default_factory=lambda: ["A", "B"])  # chains it's in
+    # For protocol A's rule: "restrict" (percentiles, reworks, drops, constraints: kept if
+    # no worse than the tolerance) or "add" (features, weights: must also gain).
+    kind: str = "restrict"
 
     @classmethod
     def from_config(cls, name: str, specs: dict[str, dict[str, Any]]) -> Spec:
@@ -264,10 +268,11 @@ def row_weights(
 ) -> np.ndarray | None:
     if not spec.weights:
         return None
-    if spec.weights == "shift":
+    if spec.weights.startswith("shift:"):
         from src.models.flow import nyc_shift
 
-        w = nyc_shift.sensor_weights(data.site).reindex(data.sensors[rows])
+        source = spec.weights.split(":", 1)[1]
+        w = nyc_shift.sensor_weights(data.site, source).reindex(data.sensors[rows])
         return w.fillna(1.0).to_numpy(dtype="float64")
     raise ValueError(f"unknown weights {spec.weights!r}")
 
@@ -497,16 +502,76 @@ def run_candidate(ctx: Context, spec: Spec, split: str = "selection") -> dict[st
     return {"model": model, "totals": totals, "row": row}
 
 
+def decide(
+    row: pd.Series, parent: pd.Series, kind: str, protocol: str, rules: dict
+) -> dict:
+    """Keep or drop one candidate against its parent under a protocol's fixed rules
+    (configs/transfer.yaml, fixes)."""
+    d_cv = row["log_mae_cv"] - parent["log_mae_cv"]
+    d_ho = row["log_mae_holdout"] - parent["log_mae_holdout"]
+    k = rules["protocol_b"]["calibration_k"]
+    d_rank = row["nyc_spearman"] - parent["nyc_spearman"]
+    d_cal = row[f"nyc_log_mae_cal{k}"] - parent[f"nyc_log_mae_cal{k}"]
+    if protocol == "A":
+        a = rules["protocol_a"]
+        ok = d_cv <= a["tolerance"] and d_ho <= a["tolerance"]
+        if kind == "add":
+            ok = ok and (d_cv + d_ho) / 2 <= -a["min_gain"]
+    else:
+        b = rules["protocol_b"]
+        ok = (
+            (d_rank >= b["min_rank_gain"] and d_cal <= b["tolerance"])
+            or (d_cal <= -b["min_error_gain"] and d_rank >= -b["tolerance"])
+        ) and d_cv <= b["melbourne_guard"]
+    return {
+        "d_log_mae_cv": d_cv,
+        "d_log_mae_holdout": d_ho,
+        "d_nyc_spearman": d_rank,
+        f"d_nyc_log_mae_cal{k}": d_cal,
+        "keep": bool(ok),
+    }
+
+
+def decisions(tcfg: dict[str, Any], specs: dict[str, dict[str, Any]]) -> pd.DataFrame:
+    """Every candidate's decision under each protocol it belongs to, against its parent."""
+    ledger = pd.read_csv(ledger_path(tcfg)).set_index("candidate")
+    rows = []
+    for name in ledger.index:
+        if name not in specs:
+            continue
+        spec = Spec.from_config(name, specs)
+        if not spec.parent or spec.parent not in ledger.index:
+            continue
+        for proto in spec.protocols:
+            d = decide(
+                ledger.loc[name],
+                ledger.loc[spec.parent],
+                spec.kind,
+                proto,
+                tcfg["fixes"],
+            )
+            rows.append(
+                {"candidate": name, "parent": spec.parent, "protocol": proto, **d}
+            )
+    out = pd.DataFrame(rows)
+    path = ledger_path(tcfg).with_name("decisions.csv")
+    out.to_csv(path, index=False, float_format="%.4f")
+    return out
+
+
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["run"])
-    ap.add_argument("names", nargs="+")
+    ap.add_argument("command", choices=["run", "decide"])
+    ap.add_argument("names", nargs="*")
     ap.add_argument(
         "--quick", action="store_true", help="smoke test: one fold, small samples"
     )
     args = ap.parse_args()
     specs = load_specs()
+    if args.command == "decide":
+        print(decisions(tn.load_transfer_config(), specs).to_string())
+        return
     todo = [Spec.from_config(n, specs) for n in args.names]
     ctx = load_context(["selection"], quick=args.quick)
     for spec in todo:

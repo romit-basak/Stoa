@@ -15,7 +15,7 @@ sensors against NYC DOT's count points. For each segment feature of the candidat
   candidate's final model on a sample of Melbourne training rows.
 
 Writes docs/models/nyc_fixes/shift_<spec>.csv, and for importance weighting,
-<output_dir>/nyc_fixes/shift/sensor_weights.csv: each Melbourne sensor's density ratio
+<output_dir>/nyc_fixes/shift/sensor_weights_<spec>.csv: each Melbourne sensor's density ratio
 p(NYC | x) / p(Melbourne | x) at its segment, from the classifier, clipped and scaled to mean 1.
 """
 
@@ -196,12 +196,18 @@ def sensor_weights_from(
     return pd.DataFrame({"location_id": seg_of.index, "weight": w})
 
 
-def sensor_weights(site: str) -> pd.Series:
+def sensor_weights(site: str, spec_name: str) -> pd.Series:
+    """The density-ratio weights `diagnose --spec spec_name` wrote, per Melbourne sensor."""
     if site != "melbourne":
         raise ValueError("row weights are for the training site only")
-    path = nf.output_root(flow_data.flow_config()) / "shift" / "sensor_weights.csv"
+    path = weights_path(spec_name)
     w = pd.read_csv(path)
     return w.set_index("location_id")["weight"]
+
+
+def weights_path(spec_name: str):
+    out = nf.output_root(flow_data.flow_config()) / "shift"
+    return out / f"sensor_weights_{spec_name}.csv"
 
 
 def diagnose(spec_name: str, importance_from: str | None) -> pd.DataFrame:
@@ -239,11 +245,9 @@ def diagnose(spec_name: str, importance_from: str | None) -> pd.DataFrame:
         )
         + "\n"
     )
-    wdir = nf.output_root(flow_data.flow_config()) / "shift"
-    wdir.mkdir(parents=True, exist_ok=True)
-    sensor_weights_from(model, spec, base_cols).to_csv(
-        wdir / "sensor_weights.csv", index=False
-    )
+    wpath = weights_path(spec_name)
+    wpath.parent.mkdir(parents=True, exist_ok=True)
+    sensor_weights_from(model, spec, base_cols).to_csv(wpath, index=False)
     log.info("classifier AUC %.3f; wrote %s", auc, dest)
     return table
 

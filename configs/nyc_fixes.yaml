@@ -163,3 +163,16 @@ candidates:
     # and -0.011 calibrated error are under the thresholds). diag_ghsl_monotone reaches 0.51
     # and 0.713 on the selection half: GHSL helps once constrained, which the one-at-a-time
     # rule can't find.
+
+# Final choices, fixed on 29 November 2026 before the report half was scored:
+# - protocol A: monotone_a (relative, shift_a, routes_a, ghsl_a, monotone_a kept; floor_a
+#   dropped); fix 5 is reported as calibration curves on the report half.
+# - protocol B: baseline (every fix dropped, fix 5 included: tiered scales scored 0.765 against
+#   0.746 for one city-wide scale over random halves of the selection half,
+#   tiers_selection_baseline.json); calibrated with one city-wide scale fitted on every
+#   selection-half street location.
+# - post hoc, outside both protocols: diag_ghsl_monotone, the best selection-half candidate.
+# Disclosure: a dry run of the final scoring (with the report half swapped for the selection
+# half) still read the registered v2 model's saved totals for every location, so its
+# report-half numbers were seen before this point. No choice above depends on them.
+final: {A: monotone_a, B: baseline, B_tiers: false, post_hoc: [diag_ghsl_monotone]}

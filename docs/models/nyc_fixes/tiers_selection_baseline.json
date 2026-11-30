@@ -1,0 +1,12 @@
+{
+  "candidate": "baseline",
+  "city_wide_median": 0.7462226306736521,
+  "tiered_median": 0.7654599467416301,
+  "tiered_better_share": 0.402,
+  "keep_b": false,
+  "tier_sizes": {
+    "0": 16,
+    "1": 16,
+    "2": 16
+  }
+}

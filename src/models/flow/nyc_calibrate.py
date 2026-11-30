@@ -228,7 +228,11 @@ def uncalibrated(t: pd.DataFrame) -> dict[str, float]:
     }
 
 
-def final_command(a: str, b: str, b_tiers: bool, final: bool) -> dict[str, Any]:
+def final_command(
+    a: str, b: str, b_tiers: bool, final: bool, extras: list[str] | None = None
+) -> dict[str, Any]:
+    """Both protocols' final candidates on the report half (and A on every street location),
+    plus any `extras`: candidates outside the protocols, reported as post hoc."""
     cfg = tn.load_transfer_config()
     tn.locations_in(cfg, "report", final)
     weather = REPO_ROOT / load_config()["raw_dir"] / "weather"
@@ -237,7 +241,8 @@ def final_command(a: str, b: str, b_tiers: bool, final: bool) -> dict[str, Any]:
     n_tiers, min_per = cfg["fixes"]["tiers"]["n"], cfg["fixes"]["tiers"]["min_per_tier"]
     out: dict[str, Any] = {}
     curves = []
-    for proto, name in [("A", a), ("B", b)]:
+    runs = [("A", a), ("B", b)] + [(f"post_hoc:{n}", n) for n in extras or []]
+    for proto, name in runs:
         sel = streets(selection_totals(name))
         rep = streets(totals_for(name, prep_rep))
         tiers = tiers_for(sel, [rep], n_tiers)
@@ -316,6 +321,9 @@ def main() -> None:
     f.add_argument("--b", required=True, help="protocol B's final candidate")
     f.add_argument("--b-tiers", action="store_true", help="protocol B kept fix 5")
     f.add_argument("--final", action="store_true", help="score the report half (once)")
+    f.add_argument(
+        "--extra", nargs="*", default=[], help="post-hoc candidates, labelled as such"
+    )
     args = ap.parse_args()
     if args.command == "tiers":
         print(json.dumps(tiers_command(args.name), indent=2))

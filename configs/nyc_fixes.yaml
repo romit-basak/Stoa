@@ -76,3 +76,22 @@ candidates:
     kind: add
     description: Plus distinct transit routes stopping nearby (OSM route relations).
     extras: [osm_routes]
+    # Decided: routes_a kept by A (precincts 1.079 to 1.014), routes_b dropped by B (selection
+    # rank correlation 0.37 to 0.13). diag_rework_only: the tram rework alone takes the
+    # selection rank correlation from 0.37 to 0.17.
+
+  ghsl_a:
+    parent: routes_a
+    protocols: [A]
+    kind: add
+    description: Plus GHSL residents and built-up volume (total and non-residential) within 250, 500 and 1000 m.
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  ghsl_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus GHSL residents and built-up volume (total and non-residential) within 250, 500 and 1000 m.
+    extras: [ghsl]

@@ -30,16 +30,13 @@ on 13 and 14 November (12 November is lost).
 
 ## Events added
 
-Marvel Stadium lists its concerts with gate times "TBC". One start time was found in an
-archived public source and added to `configs/events.yaml`:
+Marvel Stadium lists its concerts with gate times "TBC". Start times for both acts in the
+archive came from archived public sources and are in `configs/events.yaml`:
 
-| Event | Start | Source | Archived copy |
-|---|---|---|---|
-| Foo Fighters, Marvel Stadium, 14 Nov 2026 | 18:00 (first support act; Foo Fighters at 20:00) | Blunt Magazine, 14 Nov 2026 | https://web.archive.org/web/20261116080837/https://bluntmag.com.au/music/foo-fighters-melbourne-2026-set-times-tickets-transport/ |
-
-The Harry Styles nights stay date only. A listing that quotes the venue's running times
-(gates 17:00, show 18:00, approximate finish 22:45) exists, but it has no archived copy and
-blocks automated reading, so it doesn't meet the rules in `configs/events.yaml`.
+| Event | Start | End | Source | Archived copy |
+|---|---|---|---|---|
+| Foo Fighters, 14 Nov 2026 | 18:00 (first support act; Foo Fighters at 20:00) | not given | Blunt Magazine, 14 Nov 2026 | https://web.archive.org/web/20261116080837/https://bluntmag.com.au/music/foo-fighters-melbourne-2026-set-times-tickets-transport/ |
+| Harry Styles, 27 and 28 Nov, 2 and 4 Dec 2026 | 18:00 (show start, support acts first) | 22:45, the venue's approximate finish | Urban List, 19 Nov 2026, quoting the venue's running times | https://web.archive.org/web/20261130015503/https://www.theurbanlist.com/melbourne/a-list/harry-styles-melbourne |
 
 The `marvel_events` source now also records what its archived page says: every event at the
 stadium finishes before 11pm for the local noise curfew.
@@ -55,7 +52,10 @@ on the same data.
    "23:00"`). Marvel uses 22:00 to midnight, an hour either side of the curfew, so all three
    nights count, whether or not they have a start time. With the start as the anchor, events
    listed by date only are now left out instead of getting a window from midnight. The
-   team accepted the curfew as the anchor for date-only events on 29 November 2026.
+   team accepted the curfew as the anchor for date-only events on 29 November 2026. All
+   three Marvel nights now have an 18:00 start, and a window of 4 to 6 hours after it gives
+   the same 22:00 to midnight and the same observed series. Marvel keeps the curfew anchor,
+   so date-only nights such as Guns N' Roses on 11 December still count.
 2. Hourly targets from the minute archive (`walkers.py`, `fill_hourly_from_minutes`).
    The hourly table ends at 03:00 on 20 November. Sensor-hours it doesn't have are summed
    from the per-minute archive. The archive drops minutes with no one counted, so a missed
@@ -354,9 +354,9 @@ background, so that night isn't a fair test there.
 - Sensor gaps: 57 (the Bourke Street footbridge, the main exit), 73 and 78 never appear
   in the per-minute archive, 134 is patchy, and 133 was off from 5 to 19 November.
   Robbie Williams on 11 November fell in the archive's gap.
-- The Harry Styles nights are listed by date only and rest on the venue's curfew (accepted
-  by the team), not a start time. The data agree with the curfew: every sensor peaks
-  between 23:00 and 23:30.
+- The window rests on the venue's curfew (accepted by the team). The published starts and
+  the 22:45 approximate finish for Harry Styles give the same window, and the data agree:
+  every sensor peaks between 23:00 and 23:30.
 - At 58 and 182 the usual Saturday-night count is a third to all of the
   observed total, so the event crowd there is a difference of two large numbers.
 - On 14 November Benson Boone played Rod Laver Arena, but that crowd
@@ -365,11 +365,10 @@ background, so that night isn't a fair test there.
 
 ## Next
 
-1. Add the Harry Styles start time once the team has archived the Urban List page.
-2. Give the destination fit something to separate the stations by: a sensor on a route
+1. Give the destination fit something to separate the stations by: a sensor on a route
    to only one of them, or relative station entries (with a data card and licence check
    first), then rerun the test at 9 over several seeds.
-3. A route cost with path type and crossings (observed_egress.md, "Next" 1); the catchments
+2. A route cost with path type and crossings (observed_egress.md, "Next" 1); the catchments
    work around separately mapped footpaths and roadways but don't fix route choice.
-4. The 2 and 4 December Harry Styles concerts and the 11 December Guns N' Roses concert add
+3. The 2 and 4 December Harry Styles concerts and the 11 December Guns N' Roses concert add
    three Marvel nights once the archive has them.

@@ -47,13 +47,13 @@ The event spec matches the shape of `configs/events.yaml`, so an event typed in 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `site` | site id | yes | Set by the map the user is working on, not by the LLM |
-| `kind` | one of the kinds in `configs/events.yaml` | yes | football, cricket, concert, and so on |
+| `kind` | one of the kinds in `configs/events.yaml` | no | football, cricket, concert, and so on. Only fills a missing end time with the kind's default length; without it, the agent asks for the end |
 | `venue` | OSM object | yes | Confirmed on the map. Named venues resolve through the `venues` table in `configs/events.yaml` |
 | `date` | local date | yes | |
 | `gates_open`, `start`, `end` | local times | yes | Relative times ("90 minutes before") are resolved by code from `start`, not by the LLM |
-| `expected_crowd` | integer, or a category such as `sellout` | yes | A category needs the venue's capacity from public data; if there is none, ask |
-| `gates` | list of OSM objects or map points | yes | Confirmed on the map |
-| `arrival_modes` | shares by mode | no | Default: labelled site default |
+| `expected_crowd` | integer, or a category such as `sellout` | yes | How many walkers the forecast simulates. A category needs the venue's capacity from public data; if there is none, ask |
+| `gates` | list of OSM objects or map points | yes | Confirmed on the map. Where walkers arrive and leave from |
+| `arrival_modes` | shares by mode | yes | Where walkers come from (stations, stops, parking, drop-offs). If the user doesn't know, a labelled site default with a public source (none sourced yet) |
 | `parking`, `rideshare` | map points | no | |
 | `closures`, `barriers` | segments | no | Confirmed on the map. Become graph edits |
 | `fan_zones`, `vendors` | map points | no | Food trucks, merchandise |
@@ -83,7 +83,7 @@ The adjustment multiplies the base prediction on the matching segments and hours
 
 Code does the arithmetic. Relative times ("gates open 90 minutes before") and relative dates ("tomorrow", "Saturday") are stored as written and resolved by `resolve_times`. A missing end time is filled with the kind's default length from `configs/features.yaml`, labelled as a default. "Next Saturday" is ambiguous, so the agent asks. `missing()` lists the required fields still absent and the places not yet confirmed; the required list is in `configs/agents.yaml`.
 
-The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. That needs the walkers' forecast mode (see the build plan), because today they only reconstruct past nights from sensor counts.
+The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. So they're required, and the kind isn't. That needs the walkers' forecast mode (build plan, Part 1 step 4), because today they only reconstruct past nights from sensor counts.
 
 The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is empty until it's derived from Melbourne data. Until then, applying an adjustment raises `EffectTableMissing`.
 

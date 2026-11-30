@@ -7,10 +7,15 @@ event_spec:
   # during and after flags plus distance to the venue); the kind only sets a default length.
   # The crowd size, gates and arrival modes are what answer "how will my crowd move": they
   # drive the walkers (origins, destinations and how many walk), not the flow model.
-  required: [kind, venue, date, gates_open, start, end, expected_crowd, gates]
-  # Optional gaps filled with a labelled default instead of a question:
-  # end = start + events.default_hours[kind] (configs/features.yaml), the assumption the event
-  # features already use for logged events with no end time.
+  # The kind is optional: it only fills a missing end time (below); without it, the agent asks.
+  required: [venue, date, gates_open, start, end, expected_crowd, gates, arrival_modes]
+  # Gaps filled with a labelled default instead of a question:
+  # end = start + events.default_hours[kind] (configs/features.yaml), when the kind is known;
+  # the assumption the event features already use for logged events with no end time.
+  # Arrival shares per site, used only when the user says they don't know. Each entry needs a
+  # public source in `source`; none is sourced yet, so the agent keeps asking.
+  #   melbourne: {source: "...", shares: {train: ..., tram: ..., walk: ...}}
+  arrival_defaults: {}
 
 adjustments:
   # Multiplier on the base prediction per direction and strength level, e.g.

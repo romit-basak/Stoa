@@ -15,6 +15,7 @@ from src.agents.event_spec import (
     EventExtraction,
     EventSpec,
     RelativeDate,
+    default_arrival_modes,
     missing,
     resolve_date,
     resolve_times,
@@ -161,6 +162,28 @@ def test_missing_lists_absent_fields_and_unconfirmed_places():
     s = s.confirm("closures", ConfirmedPlace(label="Gate 3", segment_ids=("1-0",)))
     gaps = missing(s)
     assert not any("confirm" in g for g in gaps)
+
+
+def test_kind_is_optional_and_without_it_the_end_is_asked_for():
+    s = EventSpec.from_extraction(
+        extraction(kind=None, arrival_modes=None), site="melbourne", text=TEXT
+    )
+    gaps = missing(s)
+    assert "kind" not in gaps
+    assert "arrival_modes" in gaps and "expected_crowd" not in gaps
+    assert with_defaults(s).end is None  # no kind, so no default length: ask
+
+
+def test_arrival_default_is_labelled_and_only_used_when_configured():
+    s = EventSpec.from_extraction(
+        extraction(arrival_modes=None), site="melbourne", text=TEXT
+    )
+    assert default_arrival_modes(s).arrival_modes is None  # none sourced yet
+    table = {"melbourne": {"source": "a survey", "shares": {"train": 0.5, "walk": 0.2}}}
+    filled = default_arrival_modes(s, table)
+    assert filled.arrival_modes.source == Source.DEFAULT
+    assert "a survey" in filled.arrival_modes.evidence
+    assert default_arrival_modes(spec(), table).arrival_modes.value == {"train": 0.3}
 
 
 def test_confirmed_place_needs_a_location():

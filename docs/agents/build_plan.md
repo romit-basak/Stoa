@@ -41,22 +41,30 @@ Build in this order.
 
    It's versioned with the graph, like the OSM features.
 3. **`resolve_place`.** The tool takes a structured query, never coordinates: the user's words (`mention`), a `kind`, and optionally a `relation` (`north_of`, `near`, `between`) with an `anchor`. Code scores the gazetteer and returns ranked candidates, each with a reason ("bearing 12° from the venue centre, on Jersey St"). Directions use tolerance windows. When one candidate clearly wins, the UI pre-selects it for one-click confirmation. When several are close, the agent asks. Nothing is applied until the user confirms it on the map (rule 4).
-4. **The action tools.** For Tier 1:
+4. **The walkers' forecast mode** (`src/simulation/`). This is what answers "I'm expecting about 500 people at this venue; how will they move?". Today the walkers only reconstruct a past night: they're fitted to what the sensors counted, starting from every node near the venue. The forecast mode takes a confirmed event spec instead:
+   - **how many:** `expected_crowd` sets the number of walkers, with no fit to counts;
+   - **from where:** `arrival_modes` splits them between the site's stations, stops, parking and drop-off points;
+   - **to where:** the confirmed `gates` are their destinations on arrival and their origins when leaving;
+   - **when:** `gates_open`, `start` and `end` set arrival and exit times, spread with the per-minute profiles;
+   - **on top of what:** the flow model's prediction for those hours with the event flags off, so the event crowd isn't counted twice.
+
+   Validate it on past Marvel Stadium AFL games: forecast each game from its published attendance and compare with the 7 sensors within 500 m. Report it separately, like the other event-day results. The route-sampling and timing code already in `walkers.py` is reused; what's new is the input side and the background. Same wording rules as the rest of the simulation (core rule 7).
+5. **The action tools.** For Tier 1:
    - `get_scenario`;
    - `resolve_place`;
    - `set_event_fields`;
    - `edit_graph` (close or reopen a segment, add an entrance);
    - `propose_adjustment`;
-   - `run_prediction`;
+   - `run_prediction` (the flow model, plus the walkers' forecast when there's an event);
    - `compare`.
 
    Arguments can only be IDs that an earlier tool call in the same session returned. The orchestrator rejects any other ID, so the model can't invent a segment. Tools that change the scenario return a pending edit, which the UI shows for confirmation before anything runs.
-5. **The orchestrator.** A function-calling loop on the `google-genai` SDK, with:
+6. **The orchestrator.** A function-calling loop on the `google-genai` SDK, with:
    - a cap on steps and on model runs per turn;
    - scenario state kept on the server, not in the prompt;
    - a thin adapter so Flash, Flash-Lite and Gemma swap through the config. Hosted Gemma and Gemini use the same SDK and function-call format.
-6. **The grounding checker and template narration** (`src/agents/grounding.py`, `src/agents/narrate.py`), as in llm_agents.md. Every number and place in a narration must match a tool result, required caveats must be present and banned wording absent. A failed check falls back to the template narration.
-7. **Operations.**
+7. **The grounding checker and template narration** (`src/agents/grounding.py`, `src/agents/narrate.py`), as in llm_agents.md. Every number and place in a narration must match a tool result, required caveats must be present and banned wording absent. A failed check falls back to the template narration.
+8. **Operations.**
    - The API key goes in Secret Manager, with a budget alert on the Gemini project.
    - Each turn is traced: prompt, tool calls, tokens, cost, the grounding result and any user corrections. MLflow tracing works, since MLflow already runs on the VM.
    - The demo uses cached replay, so it never depends on a live call.

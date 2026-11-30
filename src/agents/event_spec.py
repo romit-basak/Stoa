@@ -291,6 +291,29 @@ def with_defaults(spec: EventSpec) -> EventSpec:
     return spec.model_copy(update=update) if update else spec
 
 
+def default_arrival_modes(
+    spec: EventSpec, defaults: dict[str, Any] | None = None
+) -> EventSpec:
+    """Fill the arrival shares with the site's labelled default, when the user doesn't know.
+
+    Defaults live in configs/agents.yaml (event_spec.arrival_defaults), each with its public
+    source. With no default for the site, the spec is returned unchanged and the agent asks.
+    """
+    if spec.arrival_modes is not None:
+        return spec
+    if defaults is None:
+        defaults = agents_config()["event_spec"].get("arrival_defaults") or {}
+    entry = defaults.get(spec.site.value)
+    if not entry:
+        return spec
+    shares = Sourced[dict[Mode, float]](
+        value=entry["shares"],
+        source=Source.DEFAULT,
+        evidence=f"site default for {spec.site.value}: {entry['source']}",
+    )
+    return spec.model_copy(update={"arrival_modes": _check_shares(shares)})
+
+
 def resolve_date(ref: DateRef, today: dt.date) -> dt.date:
     if isinstance(ref, dt.date):
         return ref

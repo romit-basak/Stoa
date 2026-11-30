@@ -5,6 +5,8 @@ minute_feed_dir: data/raw/melbourne_portal/minute_feed
 events_config: configs/events.yaml
 # Inputs for the walkers.
 routing_edges: data/interim/osm/melbourne/graph/routing_edges.parquet
+# The pinned OSM extract, for destinations named by their OSM object.
+osm_extract: data/raw/osm/melbourne.osm.pbf
 sensor_segment_map: data/processed/features/melbourne/sensor_segment_map.parquet
 venue_dist: data/processed/features/melbourne/osm_segment_venue_dist.parquet
 counts_hourly: data/processed/features/melbourne/counts_hourly.parquet
@@ -59,6 +61,23 @@ areas:
         richmond_station: {lat: -37.8244, lon: 144.9903, weight: 3}
         jolimont_station: {lat: -37.8166, lon: 144.9844, weight: 2}
         parliament_station: {lat: -37.8113, lon: 144.9730, weight: 1}
+      # Off by default; see validation_areas.md, "Non-station destinations".
+      use_other_destinations: false
+      # Car parks and taxi ranks, as destinations of kind "other", used when
+      # use_other_destinations is true. Picked from the pinned extract by one rule:
+      # amenity=parking or amenity=taxi within 800 m of the venue, leaving out
+      # access=private, ones named non-public, street-side and lane parking, and
+      # parking areas under 1,000 m2. Positions come from the extract (an area's
+      # centroid). Equal weights within the group are an assumption.
+      other_destinations:
+        rod_laver_arena_car_park: {osm: way/7242009, weight: 1}
+        car_park_way_1239949239: {osm: way/1239949239, weight: 1}
+        tennis_centre_car_park: {osm: way/1375139987, weight: 1}
+        car_park_way_320312844: {osm: way/320312844, weight: 1}
+        car_park_way_714139828: {osm: way/714139828, weight: 1}
+        federation_square_car_park: {osm: relation/18687788, weight: 1}
+        yarra_park_gate_3: {osm: node/60096664, weight: 1}
+        taxi_rank_node_7020727871: {osm: node/7020727871, weight: 1}
 
     # JuPedSim around the lead sensor (src/simulation/microsim.py).
     microsim:
@@ -155,6 +174,38 @@ areas:
         flinders_street_station: {lat: -37.8183, lon: 144.9671, weight: 2}
         melbourne_central_station: {lat: -37.8100, lon: 144.9631, weight: 1}
         docklands_drive: {lat: -37.81287, lon: 144.94301, weight: 1, kind: other}
+      use_other_destinations: false
+      # Car parks and taxi ranks, as destinations of kind "other", used when
+      # use_other_destinations is true. Picked from the pinned extract by one rule:
+      # amenity=parking or amenity=taxi within 800 m of the venue, leaving out
+      # access=private, ones named non-public, street-side and lane parking, and
+      # parking areas under 1,000 m2. Positions come from the extract (an area's
+      # centroid). Equal weights within the group are an assumption.
+      other_destinations:
+        marvel_car_park_entry_a_b: {osm: node/92140668, weight: 1}
+        car_park_node_415276108: {osm: node/415276108, weight: 1}
+        car_park_node_636687870: {osm: node/636687870, weight: 1}
+        southern_cross_station_car_park: {osm: node/667225622, weight: 1}
+        wilson_car_park: {osm: node/6760874983, weight: 1}
+        car_park_node_6680687612: {osm: node/6680687612, weight: 1}
+        taxi_rank_node_9553902059: {osm: node/9553902059, weight: 1}
+        taxi_rank_node_9553902062: {osm: node/9553902062, weight: 1}
+        taxi_rank_node_9553902060: {osm: node/9553902060, weight: 1}
+        car_park_500_la_trobe_street: {osm: way/511414364, weight: 1}
+        northern_new_quay_car_park: {osm: way/106474422, weight: 1}
+        siddeley_street_car_park: {osm: way/28317356, weight: 1}
+        merritts_place_car_park: {osm: way/49960765, weight: 1}
+
+    # When the crowd starts leaving, and the show end it implies (src/simulation/onset.py).
+    # The onset is the first 5-minute block of `run` in a row each at least `factor`
+    # times the usual block and `min_excess` people above it. Every factor and run is
+    # reported; 2 and 3 are the main rule.
+    onset:
+      search_from_hours: -2.0
+      factors: [1.5, 2, 3]
+      runs: [2, 3]
+      min_excess: 20
+      speeds_mps: [1.0, 1.3, 1.5]
 
     microsim:
       before_m: 150

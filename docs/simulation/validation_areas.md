@@ -97,7 +97,11 @@ on the same data.
    counts instead of set to the largest target. Both stay off for both areas, for the
    reasons in "Destination shares fitted from the counts" below. Destinations now have a
    `kind` (station or other), and each run writes `walkers_destinations_<night>.csv` with
-   the walkers sent to each destination.
+   the walkers sent to each destination. Car parks and taxi ranks can be added as
+   non-station destinations (`use_other_destinations`), also off; see "Non-station
+   destinations" below.
+10. Show end from the counts (`onset.py`), a check of the published end times; see
+    "Show end from the counts" below.
 
 ## Marvel Stadium setup
 
@@ -321,6 +325,111 @@ as the car parks or taxi ranks, which no one has placed yet.
 Both options stay in the code but are off in `configs/simulation.yaml`. A fitted split
 needs a sensor that many of one destination's routes pass and few of the others', or
 relative counts at the stations themselves.
+
+## Non-station destinations
+
+With stations as the only destinations, everyone the walkers send away from Melbourne Park
+ends up at a station. Car parks and taxi ranks from the pinned OSM extract can now be added
+as destinations of kind "other" (`use_other_destinations`, `other_destinations` in
+`configs/simulation.yaml`). They are named by OSM object and placed from the extract, and
+were picked by one rule: `amenity=parking` or `amenity=taxi` within 800 m of the venue,
+leaving out `access=private`, places named non-public, street-side and lane parking, and
+parking areas under 1,000 m2. That gives 8 at Melbourne Park and 13 at Marvel (plus
+Docklands Drive, already there). Weights within each group are kept (equal among the car
+parks and taxi ranks, an assumption), and only the split between stations and the rest is
+fitted, on the other nights as above (`destination_shares: group_split`), with a free
+overall size.
+
+Results over route seeds 1 to 5: per-seed means over the nights, then the mean and range
+over seeds.
+
+| | Without | With |
+|---|---|---|
+| Melbourne Park, 161 correlation | 0.68 (0.67 to 0.69) | 0.68 (0.67 to 0.69) |
+| Melbourne Park, 161 mean absolute error | 66 (64 to 72) | 63 (62 to 64) |
+| Melbourne Park, nights where 136 gets walkers | 0 of 35 | 0 of 35 |
+| Melbourne Park, fitted non-station share | | 0 on four seeds, 1.0 on one |
+| Marvel, 135 correlation | 0.90 (0.90 to 0.91) | 0.90 (0.90 to 0.91) |
+| Marvel, 9 mean absolute error | 391 (280 to 575) | 995 (844 to 1,085) |
+| Marvel, 9 correlation | 0.89 (0.87 to 0.90) | 0.88 (0.87 to 0.89) |
+| Marvel, fitted non-station share | 0.09 (hand-set) | 0.74 to 1.00 by seed and night |
+| Share of simulated walkers sent to stations | Melbourne Park 100%, Marvel 86% | Melbourne Park 63% (12 to 83%), Marvel 25% (20 to 34%) |
+
+- At Melbourne Park nothing changes at 161 beyond noise, and 136 still gets no routes:
+  none of the car parks or taxi ranks lies past it on a shortest path. The fitted split is
+  all or nothing, depending on the seed, so it isn't a result. Even on the seeds where the
+  split is zero, the route fit sends 150 to 1,370 walkers a night to the Federation Square
+  car park, because its routes pass 161 like the Flinders Street ones and the counts
+  can't tell them apart.
+- At Marvel the fit gives most of the crowd to the car parks and taxi ranks, because 13 of
+  them sit behind the fitted sensors and share their routes with the stations. That drains
+  the routes along Collins Street and leaves sensor 9 with about a quarter of its crowd.
+  The split is high on every seed, but it reflects how many destinations sit behind the
+  sensors, not a measured choice between train and car.
+- So the station share is no longer 100% by construction, but the counts still can't say
+  what it is. Both options stay off in the config.
+
+## Show end from the counts
+
+`src/simulation/onset.py` checks the venue's approximate 22:45 finish for Harry Styles
+against the per-minute counts, with Foo Fighters for comparison. For each sensor, the
+usual count per 5-minute block is the walkers' usual hourly count (median of the same
+weekday and hour over the 8 weeks before) spread evenly over the hour. The onset is the
+first block that starts three blocks in a row, each at least twice the usual block and at
+least 20 people above it, searched from 21:00. Walking back from the onset over the
+network distance from the gates (the walkers' origin nodes, within 60 m of the stadium) to
+the sensor gives an implied show end.
+
+```bash
+.venv/bin/python -m src.simulation.onset --area marvel_stadium
+```
+
+Main rule, 1.3 m/s. Blocks are labelled by their start, so an onset at 22:55 means the
+rise began some time from 22:55 to 23:00.
+
+| Night | Sensor | Gate distance | Onset | Peak block (count) | Peak minute | Implied end |
+|---|---|---|---|---|---|---|
+| 14 Nov | 10 | 0 m | 23:00 | 23:05 (157) | 23:07 | 23:00 |
+| | 77 | 68 m | 22:35 | 23:10 (465) | | 22:34 |
+| | 9 | 248 m | 23:00 | 23:15 (284) | 23:16 | 22:56 |
+| | 135 | 324 m | 22:55 | 23:15 (529) | | 22:50 |
+| | 58 | 346 m | 23:00 | 23:15 (406) | | 22:55 |
+| | 164 | 413 m | 23:00 | 23:10 (145) | | 22:54 |
+| | 182 | 550 m | 23:15 | 23:25 (150) | | 23:07 |
+| 27 Nov | 10 | 0 m | 22:55 | 23:05 (229) | 23:08 | 22:55 |
+| | 77 | 68 m | 23:00 | 23:05 (191) | | 22:59 |
+| | 9 | 248 m | 23:00 | 23:10 (257) | 23:12 | 22:56 |
+| | 135 | 324 m | 22:55 | 23:10 (424) | | 22:50 |
+| | 58 | 346 m | 22:55 | 23:05 (314) | | 22:50 |
+| | 164 | 413 m | 23:00 | 23:10 (140) | | 22:54 |
+| | 133 | 425 m | 22:55 | 23:10 (621) | | 22:49 |
+| | 182 | 550 m | 23:10 | 23:30 (102) | | 23:02 |
+| 28 Nov | 10 | 0 m | 22:50 | 23:05 (516) | 23:11 | 22:50 |
+| | 77 | 68 m | 22:50 | 23:00 (358) | | 22:49 |
+| | 9 | 248 m | 22:55 | 23:15 (330) | 23:19 | 22:51 |
+| | 135 | 324 m | 22:50 | 23:10 (630) | | 22:45 |
+| | 58 | 346 m | 22:50 | 23:05 (456) | | 22:45 |
+| | 164 | 413 m | 22:55 | 23:05 (268) | | 22:49 |
+| | 133 | 425 m | 22:55 | 23:05 (817) | | 22:49 |
+| | 182 | 550 m | 23:00 | 23:15 (194) | | 22:52 |
+
+Median implied end over the sensors: 22:55 on 27 November, 22:49 on 28 November, and 22:55
+for Foo Fighters on 14 November.
+
+- Onset rule: with factors of 1.5, 2 or 3 and runs of 2 or 3 blocks, the median moves by
+  at most 1 minute on the Harry Styles nights and 4 minutes on 14 November (22:54 to
+  22:59). 77 on 14 November rises at 22:35, earlier than every other sensor that night,
+  probably people leaving early or something else on Harbour Esplanade.
+- Walking speed: 1.0 to 1.5 m/s moves the median by about a minute either way, since no
+  sensor is more than 550 m from a gate.
+- The block length matters more: each onset is only known to within 5 minutes. The gates
+  are approximated by graph nodes within 60 m of the stadium, so sensor 10 counts as 0 m
+  away. And the first sustained rise includes people leaving during the encore, which
+  would put the implied end before the real one.
+
+The implied ends are consistent with the venue's approximate 22:45 within about 10
+minutes: 4 minutes later on 28 November and 10 minutes later on 27 November, at the edge
+of that. `configs/events.yaml` keeps 22:45.
 
 ## Next to Melbourne Park
 

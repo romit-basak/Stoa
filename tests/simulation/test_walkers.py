@@ -415,3 +415,50 @@ def test_the_destination_table_reports_shares_and_kinds():
     assert table.loc["b", "prior_share"] == pytest.approx(0.75)
     assert table.loc["a", "kind"] == "station"
     assert table.loc["b", "kind"] == "other"
+
+
+def test_group_weights_split_each_group_share_by_the_weights_within_it():
+    weights = {"s1": 3.0, "s2": 1.0, "car_park": 1.0, "taxi": 1.0}
+    kinds = {"s1": "station", "s2": "station", "car_park": "other", "taxi": "other"}
+    got = walkers.group_weights(weights, kinds, {"station": 0.8, "other": 0.2})
+    assert got == pytest.approx({"s1": 0.6, "s2": 0.2, "car_park": 0.1, "taxi": 0.1})
+
+
+def test_only_the_split_between_groups_is_fitted():
+    routes = [
+        walkers.Route("s1", ["x"], [1.0], 100.0),
+        walkers.Route("s2", ["y"], [1.0], 100.0),
+        walkers.Route("car_park", ["z"], [1.0], 100.0),
+    ]
+    # One sensor on s1's route, one on the car park's.
+    passes = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    shape = walkers.route_shape(routes, beta=3.0)
+    weights = {"s1": 1.0, "s2": 1.0, "car_park": 1.0}
+    kinds = {"s1": "station", "s2": "station", "car_park": "other"}
+    fit = walkers.fit_groups(
+        passes, np.array([50.0, 30.0]), routes, shape, weights, kinds
+    )
+    # Half the station walkers go to s1, so 50 at its sensor means 100 to stations.
+    assert fit == pytest.approx({"station": 100.0, "other": 30.0})
+
+
+def test_other_destinations_are_added_only_when_switched_on():
+    cfg = {
+        "destinations": {"station": {"lat": -37.8, "lon": 144.9, "weight": 2}},
+        "other_destinations": {"car_park": {"osm": "way/1", "weight": 1}},
+    }
+    assert list(walkers.area_destinations(cfg)) == ["station"]
+    both = walkers.area_destinations({**cfg, "use_other_destinations": True})
+    assert both["car_park"]["kind"] == "other"
+    assert "kind" not in both["station"]
+
+
+def test_osm_destinations_are_found_in_the_pinned_extract():
+    pbf = walkers.REPO_ROOT / "data" / "raw" / "osm" / "melbourne.osm.pbf"
+    if not pbf.exists():
+        pytest.skip("run python -m src.ingest.osm (or dvc pull) first")
+    refs = ("node/60096664", "relation/18687788", "way/7242009", "way/999999999999")
+    found = walkers.osm_points(str(pbf), refs)
+    assert set(found) == set(refs[:3])
+    for lon, lat in found.values():
+        assert 144.9 < lon < 145.0 and -37.9 < lat < -37.8

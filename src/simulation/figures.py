@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from src.simulation import observed
+from src.simulation import walkers as walker_sim
 
 REPO_ROOT = observed.REPO_ROOT
 TZ = observed.TZ
@@ -322,8 +323,8 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
     )
     to_grid = Transformer.from_crs("EPSG:4326", edges.crs, always_xy=True)
     destinations = {
-        name: to_grid.transform(spec["lon"], spec["lat"])
-        for name, spec in area["walkers"]["destinations"].items()
+        name: to_grid.transform(lon, lat)
+        for name, (lon, lat) in walker_sim.destination_points(settings, area).items()
     }
     written.append(
         walkers_map(

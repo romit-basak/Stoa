@@ -39,6 +39,7 @@ Sensors left out of the fit are the real test.
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 from dataclasses import dataclass
 from itertools import pairwise
@@ -258,6 +259,48 @@ def fit_destinations(
     )
     walkers, _ = nnls(columns, targets)
     return dict(zip(names, walkers.tolist()))
+
+
+def group_weights(
+    weights: dict[str, float], kinds: dict[str, str], group_shares: dict[str, float]
+) -> dict[str, float]:
+    """Destination weights from a share per group, split within each group by weight."""
+    totals: dict[str, float] = {}
+    for name, w in weights.items():
+        totals[kinds[name]] = totals.get(kinds[name], 0.0) + w
+    return {
+        name: group_shares.get(kinds[name], 0.0) * w / totals[kinds[name]]
+        for name, w in weights.items()
+        if totals[kinds[name]] > 0
+    }
+
+
+def fit_groups(
+    passes: np.ndarray,
+    targets: np.ndarray,
+    routes: list[Route],
+    shape: np.ndarray,
+    weights: dict[str, float],
+    kinds: dict[str, str],
+) -> dict[str, float]:
+    """Walkers per group of destinations (stations, other), with no total imposed.
+
+    Within a group the walkers are split by the destinations' weights, then over each
+    destination's routes by `shape`, so only the split between groups is fitted.
+    """
+    groups = sorted(set(kinds.values()))
+    within = group_weights(weights, kinds, {g: 1.0 for g in groups})
+    columns = []
+    for group in groups:
+        spread = np.array(
+            [
+                within.get(r.destination, 0.0) if kinds[r.destination] == group else 0.0
+                for r in routes
+            ]
+        )
+        columns.append(passes @ (shape * spread))
+    walkers, _ = nnls(np.column_stack(columns), targets)
+    return dict(zip(groups, walkers.tolist()))
 
 
 def pooled_shares(fits: list[dict[str, float]]) -> dict[str, float]:
@@ -614,16 +657,91 @@ def origin_nodes(settings, area, edges) -> list[Any]:
     return origins
 
 
-def destination_nodes(area, crs, ends) -> dict[str, Any]:
-    """The graph node nearest each destination's latitude and longitude."""
+@functools.lru_cache(maxsize=8)
+def osm_points(pbf: str, refs: tuple[str, ...]) -> dict[str, tuple[float, float]]:
+    """Longitude and latitude of OSM objects ("node/1", "way/2", "relation/3").
+
+    Nodes are read as points; ways and relations as areas, placed at their centroid.
+    Objects missing from the extract are left out.
+    """
+    import warnings
+
+    import geopandas as gpd
+    import pyogrio
+
+    def quoted(kind: str) -> str:
+        return ",".join(f"'{r.split('/')[1]}'" for r in refs if r.startswith(kind))
+
+    found: dict[str, tuple[float, float]] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if quoted("node/"):
+            points = pyogrio.read_dataframe(
+                pbf,
+                layer="points",
+                where=f"osm_id IN ({quoted('node/')})",
+                columns=["osm_id"],
+            )
+            for osm_id, geom in zip(points["osm_id"], points.geometry):
+                found[f"node/{osm_id}"] = (geom.x, geom.y)
+        clauses = []
+        if quoted("way/"):
+            clauses.append(f"osm_way_id IN ({quoted('way/')})")
+        if quoted("relation/"):
+            clauses.append(f"osm_id IN ({quoted('relation/')})")
+        if clauses:
+            areas = pyogrio.read_dataframe(
+                pbf,
+                layer="multipolygons",
+                where=" OR ".join(clauses),
+                columns=["osm_id", "osm_way_id"],
+            )
+            grid = gpd.GeoSeries(areas.geometry, crs=areas.crs).to_crs(3857)
+            centres = grid.centroid.to_crs(4326)
+            for osm_id, way_id, c in zip(areas["osm_id"], areas["osm_way_id"], centres):
+                key = f"way/{way_id}" if pd.notna(way_id) else f"relation/{osm_id}"
+                found[key] = (c.x, c.y)
+    return found
+
+
+def area_destinations(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The destinations, plus the non-station ones (kind other) when switched on."""
+    specs = dict(cfg["destinations"])
+    if cfg.get("use_other_destinations", False):
+        for name, spec in cfg.get("other_destinations", {}).items():
+            specs[name] = {**spec, "kind": "other"}
+    return specs
+
+
+def destination_points(settings, area) -> dict[str, tuple[float, float]]:
+    """Each destination's longitude and latitude, typed in or from its OSM object."""
+    specs = area_destinations(area["walkers"])
+    refs = tuple(sorted(spec["osm"] for spec in specs.values() if "osm" in spec))
+    located = osm_points(str(REPO_ROOT / settings["osm_extract"]), refs) if refs else {}
+    points = {}
+    for name, spec in specs.items():
+        if "osm" in spec:
+            if spec["osm"] not in located:
+                log.warning(
+                    "destination %s (%s) is not in the extract", name, spec["osm"]
+                )
+                continue
+            points[name] = located[spec["osm"]]
+        else:
+            points[name] = (spec["lon"], spec["lat"])
+    return points
+
+
+def destination_nodes(points, crs, ends) -> dict[str, Any]:
+    """The graph node nearest each destination's longitude and latitude."""
     from pyproj import Transformer
 
     to_grid = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
     ids = np.array(list(ends))
     xy = np.array([ends[n] for n in ids])
     found = {}
-    for name, spec in area["walkers"]["destinations"].items():
-        x, y = to_grid.transform(spec["lon"], spec["lat"])
+    for name, (lon, lat) in points.items():
+        x, y = to_grid.transform(lon, lat)
         found[name] = ids[np.argmin(((xy - (x, y)) ** 2).sum(axis=1))]
     return found
 
@@ -643,9 +761,12 @@ def run(
 
     edges, graph, ends = load_area_graph(settings, area, sensor_segments)
     origins = origin_nodes(settings, area, edges)
-    destinations = destination_nodes(area, edges.crs, ends)
-    weights = {name: d["weight"] for name, d in cfg["destinations"].items()}
-    kinds = {name: d.get("kind", "station") for name, d in cfg["destinations"].items()}
+    destinations = destination_nodes(
+        destination_points(settings, area), edges.crs, ends
+    )
+    specs = area_destinations(cfg)
+    weights = {name: d["weight"] for name, d in specs.items()}
+    kinds = {name: d.get("kind", "station") for name, d in specs.items()}
     routes = sample_routes(
         graph,
         origins,
@@ -706,15 +827,24 @@ def run(
     departure = cfg.get("departure_profile", "pooled")
 
     fitted = [s for s in sensors if s in cfg["fit_sensors"]]
-    if cfg.get("destination_shares", "weights") == "other_nights":
+    mode = cfg.get("destination_shares", "weights")
+    if mode in ("other_nights", "group_split"):
         shape = route_shape(routes, cfg["length_beta"])
         fits = []
         for other in sorted(set(egress["night"].astype(str)) - {night}):
             present, total = summed_targets(hourly, other, cfg, fitted, event_dates)
             rows = [sensors.index(s) for s in present]
-            fits.append(fit_destinations(passes[rows], total, routes, shape))
+            if mode == "group_split":
+                fits.append(
+                    fit_groups(passes[rows], total, routes, shape, weights, kinds)
+                )
+            else:
+                fits.append(fit_destinations(passes[rows], total, routes, shape))
         pooled = pooled_shares(fits)
-        if pooled:
+        if pooled and mode == "group_split":
+            log.info("group shares from %d other nights: %s", len(fits), pooled)
+            weights = group_weights(weights, kinds, pooled)
+        elif pooled:
             weights = pooled
         else:
             log.warning("no other night to fit destination shares on: using weights")

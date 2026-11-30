@@ -109,3 +109,38 @@ def test_a_night_without_counts_gives_empty_series():
         observed.minute_counts(feed_rows(1, ["2026-10-27 22:00"], [3]), [1]), 5
     )
     assert observed.egress_series(counts, events, AREA).empty
+
+
+def test_a_curfew_anchors_the_window_and_keeps_date_only_events():
+    area = {**AREA, "window_anchor": "curfew", "curfew": "23:00"}
+    area.update(window_from_hours=-1.0, window_to_hours=1.0)
+    raw = {
+        "events": [
+            event("A", "concert", "arena", "2026-11-27T00:00"),
+            event("B", "concert", "arena", "2026-11-14T18:00"),
+        ]
+    }
+    events = observed.area_events(observed.event_table(raw), area)
+    assert list(events["anchor"]) == [
+        local("2026-11-14 23:00"),
+        local("2026-11-27 23:00"),
+    ]
+    times = pd.date_range("2026-11-27 21:50", "2026-11-28 00:10", freq="5min")
+    feed = feed_rows(1, times.strftime("%Y-%m-%d %H:%M"), [1] * len(times))
+    counts = observed.blocks(observed.minute_counts(feed, [1]), 5)
+    series = observed.egress_series(counts, events, area)
+    assert series["block"].min() == local("2026-11-27 22:00")
+    assert series["block"].max() == local("2026-11-27 23:55")
+    assert series["minutes_after_anchor"].min() == -60
+
+
+def test_with_the_start_as_anchor_date_only_events_are_left_out():
+    raw = {
+        "events": [
+            event("A", "concert", "arena", "2026-11-27T00:00"),
+            event("B", "concert", "arena", "2026-11-28T19:30"),
+        ]
+    }
+    events = observed.area_events(observed.event_table(raw), AREA)
+    assert list(events["name"]) == ["B"]
+    assert events["anchor"].iloc[0] == local("2026-11-28 19:30")

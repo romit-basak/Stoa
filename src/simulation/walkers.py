@@ -10,9 +10,15 @@ For one night at one area:
    number passing each fitted sensor matches its observed hourly count less the usual
    count for that hour (a low percentile of the same weekday and hour in the weeks
    before, skipping listed event days), pulled towards a prior that splits the crowd by
-   destination weight and favours shorter routes.
+   destination weight and favours shorter routes. A sensor with no counts at all around
+   the event was down and is left out of the fit, not fitted to zero; a missing hour at
+   a sensor that was reporting is a zero. With `fill_hourly_from_minutes`,
+   hours the hourly table doesn't have yet are summed from the per-minute archive.
 4. Each walker's time at the first sensor on its route is drawn at random from the
-   event-exit minute profile, and it reaches later sensors at walking speed.
+   block shares of the hour, and it reaches later sensors at walking speed. The shares
+   come from the lead sensor's pooled event-exit minute profile (`departure_profile:
+   pooled`), or from its observed egress on the area's other event nights
+   (`other_nights`), so the night being tested isn't used for its own timing.
 5. Counts per 5-minute block and sensor are split into directions with the sensor's
    hourly direction shares, and compared with the observed series (observed.py).
 6. Each walker's route and time at the lead sensor are saved for the microsimulation
@@ -70,10 +76,17 @@ def sample_routes(
     draws: int,
     noise: float,
     seed: int,
+    origin_choice: str = "nearest",
 ) -> list[Route]:
-    """Up to `draws` distinct routes per destination, from noisy shortest paths."""
+    """Up to `draws` distinct routes per destination, from noisy shortest paths.
+
+    With `origin_choice` "nearest", each route starts at whichever origin is closest to
+    the destination; with "random", each draw starts from one origin picked at random,
+    so routes also leave from the venue's other sides and the fit chooses between them.
+    """
     rng = np.random.default_rng(seed)
     sources = {o for o in origins if o in graph}
+    pool = sorted(sources, key=str)
     routes = []
     for name, target in destinations.items():
         if target not in graph or not sources:
@@ -87,9 +100,12 @@ def sample_routes(
                 key = (u, v) if (u, v) in factor else (v, u)
                 return data["length_m"] * factor[key]
 
+            start = sources
+            if origin_choice == "random":
+                start = {pool[rng.integers(len(pool))]}
             try:
                 _, path = nx.multi_source_dijkstra(
-                    graph, sources, target=target, weight=cost
+                    graph, start, target=target, weight=cost
                 )
             except nx.NetworkXNoPath:
                 log.warning("no path to %s", name)
@@ -108,22 +124,56 @@ def sample_routes(
 
 
 def incidence(
-    routes: list[Route], sensor_segments: dict[int, str]
+    routes: list[Route], sensor_segments: dict[int, str | set[str]]
 ) -> tuple[np.ndarray, np.ndarray]:
     """Which routes pass each sensor, and how far along each route the sensor is.
 
-    Rows follow the order of `sensor_segments`, columns the order of `routes`.
+    Each sensor has one segment, or a set of segments (its catchment); a route passes it
+    at the first of them on the route. Rows follow the order of `sensor_segments`,
+    columns the order of `routes`.
     """
     sensors = list(sensor_segments)
+    seen = [
+        {segs} if isinstance(segs, str) else set(segs)
+        for segs in sensor_segments.values()
+    ]
     passes = np.zeros((len(sensors), len(routes)))
     offset = np.full((len(sensors), len(routes)), np.nan)
     for j, route in enumerate(routes):
-        where = dict(zip(route.segments, route.offsets_m))
-        for i, sensor in enumerate(sensors):
-            if sensor_segments[sensor] in where:
+        for i in range(len(sensors)):
+            hits = [o for s, o in zip(route.segments, route.offsets_m) if s in seen[i]]
+            if hits:
                 passes[i, j] = 1.0
-                offset[i, j] = where[sensor_segments[sensor]]
+                offset[i, j] = hits[0]
     return passes, offset
+
+
+def catchments(
+    edges: pd.DataFrame,
+    sensor_segments: dict[int, str],
+    within_m: float,
+    max_deg: float,
+) -> dict[int, set[str]]:
+    """Each sensor's segment plus the segments running alongside it.
+
+    OSM often maps a street's roadway and each footpath as separate ways, and shortest
+    paths pick between them almost at random, so a route can pass a sensor on a parallel
+    way. A segment is in the catchment when it comes within `within_m` of the middle of
+    the sensor's segment and its bearing is within `max_deg` degrees of the segment's.
+    `edges` needs segment_id, bearing_deg and geometry.
+    """
+    by_id = edges.set_index("segment_id")
+    out = {}
+    for sensor, segment in sensor_segments.items():
+        found = {segment}
+        if within_m > 0 and segment in by_id.index:
+            middle = by_id.loc[segment, "geometry"].interpolate(0.5, normalized=True)
+            bearing = by_id.loc[segment, "bearing_deg"]
+            near = by_id[by_id.geometry.distance(middle) <= within_m]
+            turn = ((near["bearing_deg"] - bearing + 90) % 180 - 90).abs()
+            found |= set(near.index[turn <= max_deg])
+        out[sensor] = found
+    return out
 
 
 def background(
@@ -169,6 +219,86 @@ def route_prior(
         share = weights.get(name, 0.0) / total_weight
         prior[idx] = crowd * share * pull / pull.sum()
     return prior
+
+
+def hourly_from_minutes(counts: pd.DataFrame) -> pd.DataFrame:
+    """Hourly counts per sensor from the per-minute counts (observed.minute_counts).
+
+    The archive leaves out minutes with no one counted, so a missed reading also reads as
+    zero; the hourly table is preferred wherever it has the hour.
+    """
+    hours = counts.assign(ts_local=counts["ts_local"].dt.floor("h"))
+    summed = hours.groupby(["location_id", "ts_local"], as_index=False)[
+        ["total", "direction_1"]
+    ].sum()
+    return summed.rename(columns={"total": "pedestriancount"})
+
+
+def fill_hourly(hourly: pd.DataFrame, extra: pd.DataFrame) -> pd.DataFrame:
+    """The hourly table plus the sensor-hours of `extra` that it doesn't have."""
+    keys = ["location_id", "ts_local"]
+    have = pd.MultiIndex.from_frame(hourly[keys])
+    new = extra[~pd.MultiIndex.from_frame(extra[keys]).isin(have)]
+    return pd.concat([hourly, new[hourly.columns]], ignore_index=True)
+
+
+def reporting(hourly: pd.DataFrame, day: pd.Timestamp, hours: list[int]) -> set[int]:
+    """Sensors with at least one hourly count from 6 hours before to 6 after the hours.
+
+    The hourly table and the archive leave out hours with no one counted, so a missing
+    hour at a reporting sensor is a zero; a sensor with no counts at all around the
+    event was down.
+    """
+    start = day + pd.Timedelta(hours=min(hours) - 6)
+    end = day + pd.Timedelta(hours=max(hours) + 7)
+    near = hourly[(hourly["ts_local"] >= start) & (hourly["ts_local"] < end)]
+    return {int(s) for s in near["location_id"].unique()}
+
+
+def fit_targets(
+    counts: pd.Series,
+    usual: dict[tuple[int, int], float],
+    fitted: list[int],
+    hour: int,
+    up: set[int],
+) -> tuple[list[int], np.ndarray, np.ndarray]:
+    """The fitted sensors that were reporting, their counts and their targets.
+
+    A reporting sensor with no count this hour counted no one. A sensor that was down
+    (not in `up`) is left out rather than fitted to zero.
+    """
+    present = [s for s in fitted if s in up]
+    observed_now = np.array([counts.get(s, 0.0) for s in present], dtype=float)
+    usual_now = np.array([usual.get((s, hour), 0.0) for s in present], dtype=float)
+    return present, observed_now, np.clip(observed_now - usual_now, 0.0, None)
+
+
+def other_night_shares(
+    series: pd.DataFrame,
+    sensor: int,
+    night: str,
+    hour_start: pd.Timestamp,
+    block_minutes: int,
+) -> np.ndarray | None:
+    """Block shares of one clock hour at `sensor`, pooled over the other event nights.
+
+    `series` is observed.py's egress series. Returns None when the other nights have no
+    one at the sensor in that hour.
+    """
+    n = 60 // block_minutes
+    others = series[
+        (series["location_id"] == sensor) & (series["night"].astype(str) != night)
+    ]
+    if others.empty:
+        return None
+    blocks = pd.to_datetime(others["block"]).dt.tz_convert(TZ)
+    in_hour = blocks.dt.hour == hour_start.hour
+    minute = blocks[in_hour].dt.minute.to_numpy()
+    shares = np.zeros(n)
+    np.add.at(shares, minute // block_minutes, others.loc[in_hour, "total"].to_numpy())
+    if shares.sum() <= 0:
+        return None
+    return shares / shares.sum()
 
 
 def fit_trips(
@@ -239,6 +369,26 @@ def to_blocks(
     return counts.rename(columns={"size": "total"})
 
 
+def fitted_share(
+    walkers_per_route: np.ndarray, passes: np.ndarray, fit_rows: list[int]
+) -> np.ndarray:
+    """Per sensor, the share of its walkers on routes that pass another fitted sensor.
+
+    Walkers on routes that pass no fitted sensor stay at the prior, so a held-out
+    sensor's count is only tested by the fit as far as this share goes. NaN where a
+    sensor has no walkers.
+    """
+    out = np.full(passes.shape[0], np.nan)
+    for i in range(passes.shape[0]):
+        others = [r for r in fit_rows if r != i]
+        on = passes[i] > 0
+        pinned = on & (passes[others].sum(axis=0) > 0) if others else on & False
+        total = walkers_per_route[on].sum()
+        if total > 0:
+            out[i] = walkers_per_route[pinned].sum() / total
+    return out
+
+
 def route_table(routes: list[Route], walkers_per_route: np.ndarray) -> pd.DataFrame:
     """One row per route: destination, length, walkers and its segments in order."""
     return pd.DataFrame(
@@ -253,9 +403,19 @@ def route_table(routes: list[Route], walkers_per_route: np.ndarray) -> pd.DataFr
 
 
 def compare(
-    simulated: pd.DataFrame, observed_series: pd.DataFrame, fitted: list[int]
+    simulated: pd.DataFrame,
+    observed_series: pd.DataFrame,
+    fitted: list[int],
+    usual: dict[int, float] | None = None,
+    pinned: dict[int, float] | None = None,
 ) -> pd.DataFrame:
-    """Per sensor: totals, peak blocks and counts, and the correlation of the series."""
+    """Per sensor: totals, peak blocks and counts, and the correlation of the series.
+
+    `usual` is each sensor's usual count over the fitted hours, which the walkers don't
+    simulate, so the observed total less it is what they should reach. `pinned` is each
+    sensor's fitted_share. A sensor with no observed counts that night gets no observed
+    total.
+    """
     rows = []
     sensors = set(observed_series["location_id"]) | set(simulated["location_id"])
     for sensor in sorted(sensors):
@@ -272,9 +432,16 @@ def compare(
         row = {
             "location_id": sensor,
             "used_in_fit": sensor in fitted,
-            "observed_total": int(both["obs"].sum()),
+            "observed_total": int(both["obs"].sum()) if len(obs) else None,
             "simulated_total": int(both["sim"].sum()),
         }
+        if usual is not None and sensor in usual:
+            row["usual_total"] = round(usual[sensor])
+        if pinned is not None and sensor in pinned:
+            row["pinned_share"] = round(float(pinned[sensor]), 3)
+        if not len(obs):
+            rows.append(row)
+            continue
         for name in ("obs", "sim"):
             if both[name].sum() > 0:
                 row[f"{name}_peak_block"] = both[name].idxmax()
@@ -360,8 +527,15 @@ def run(
         cfg["route_draws"],
         cfg["route_noise"],
         cfg["seed"],
+        cfg.get("origin_choice", "nearest"),
     )
-    passes, offset = incidence(routes, sensor_segments)
+    catch = catchments(
+        edges,
+        sensor_segments,
+        cfg.get("sensor_catch_m", 0.0),
+        cfg.get("sensor_catch_deg", 30.0),
+    )
+    passes, offset = incidence(routes, catch)
     log.info(
         "%d origins, %d routes; routes past each sensor: %s",
         len(origins),
@@ -375,6 +549,12 @@ def run(
     )
     hourly = hourly[hourly["location_id"].isin(sensors)]
     hourly["ts_local"] = pd.to_datetime(hourly["ts_local"]).dt.tz_convert(TZ)
+    if cfg.get("fill_hourly_from_minutes", False):
+        feed = observed.read_feed(REPO_ROOT / settings["minute_feed_dir"])
+        extra = hourly_from_minutes(observed.minute_counts(feed, sensors))
+        before = len(hourly)
+        hourly = fill_hourly(hourly, extra)
+        log.info("%d sensor-hours added from the minute archive", len(hourly) - before)
     profiles = pd.read_parquet(REPO_ROOT / settings["minute_profiles"])
     profiles = profiles[
         (profiles["location_id"] == area["lead_sensor"])
@@ -392,9 +572,18 @@ def run(
         cfg["baseline_quantile"],
     )
 
+    out = REPO_ROOT / settings["output_dir"] / area_name
+    egress = pd.read_parquet(out / "observed_egress.parquet")
+    series = egress[egress["night"].astype(str) == night]
+    if series.empty:
+        raise SystemExit(f"no observed series for {night}: run observed.py first")
+    departure = cfg.get("departure_profile", "pooled")
+
     fitted = [s for s in sensors if s in cfg["fit_sensors"]]
-    fit_rows = [sensors.index(s) for s in fitted]
     day = pd.Timestamp(night, tz=TZ)
+    up = reporting(hourly, day, cfg["hours"])
+    if set(fitted) - up:
+        log.warning("left out of the fit, no counts that night: %s", set(fitted) - up)
     day_type = "weekend" if day.day_of_week >= 5 else "weekday"
     parts, direction_share = [], {}
     walkers_per_route = np.zeros(len(routes))
@@ -402,17 +591,23 @@ def run(
         start = day + pd.Timedelta(hours=hour)
         now = hourly[hourly["ts_local"] == start].set_index("location_id")
         counts = now["pedestriancount"]
-        observed_now = np.array([counts.get(s, 0.0) for s in fitted], dtype=float)
-        usual_now = np.array([usual.get((s, hour), 0.0) for s in fitted])
-        targets = np.clip(observed_now - usual_now, 0.0, None)
+        present, observed_now, targets = fit_targets(counts, usual, fitted, hour, up)
+        fit_rows = [sensors.index(s) for s in present]
         crowd = float(targets.max(initial=0.0))
         prior = route_prior(routes, weights, crowd, cfg["length_beta"])
         trips = fit_trips(passes[fit_rows], targets, prior, cfg["prior_weight"])
         walkers_per_route += trips
-        profile = profiles[
-            (profiles["day_type"] == day_type) & (profiles["hour_local"] == hour % 24)
-        ]
-        shares = block_shares(profile, area["block_minutes"])
+        shares = None
+        if departure == "other_nights":
+            shares = other_night_shares(
+                egress, area["lead_sensor"], night, start, area["block_minutes"]
+            )
+        if shares is None:
+            profile = profiles[
+                (profiles["day_type"] == day_type)
+                & (profiles["hour_local"] == hour % 24)
+            ]
+            shares = block_shares(profile, area["block_minutes"])
         parts.append(
             crossings(
                 trips,
@@ -430,10 +625,10 @@ def run(
                 share_1 = now.loc[s, "direction_1"] / counts[s]
                 direction_share[(s, start.hour)] = share_1
         log.info(
-            "hour %02d: observed %s, usual %s, fitted %s, walkers %d",
+            "hour %02d: sensors %s, observed %s, fitted %s, walkers %d",
             hour,
+            present,
             observed_now.astype(int).tolist(),
-            np.round(usual_now).astype(int).tolist(),
             targets.astype(int).tolist(),
             round(trips.sum()),
         )
@@ -449,14 +644,13 @@ def run(
     simulated["direction_1"] = simulated["total"] * np.asarray(share, dtype=float)
     simulated["direction_2"] = simulated["total"] - simulated["direction_1"]
 
-    out = REPO_ROOT / settings["output_dir"] / area_name
-    series = pd.read_parquet(out / "observed_egress.parquet")
-    series = series[series["night"].astype(str) == night]
-    if series.empty:
-        raise SystemExit(f"no observed series for {night}: run observed.py first")
     in_window = simulated["block"].between(series["block"].min(), series["block"].max())
     simulated = simulated[in_window]
-    result = compare(simulated, series, fitted)
+    usual_total = {
+        s: sum(usual.get((s, hour), 0.0) for hour in cfg["hours"]) for s in sensors
+    }
+    shares = fitted_share(walkers_per_route, passes, [sensors.index(s) for s in fitted])
+    result = compare(simulated, series, fitted, usual_total, dict(zip(sensors, shares)))
     simulated.to_parquet(out / f"walkers_{night}.parquet", index=False)
     result.to_csv(out / f"walkers_compare_{night}.csv", index=False)
     table = route_table(routes, walkers_per_route)

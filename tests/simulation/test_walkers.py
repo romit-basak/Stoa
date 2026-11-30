@@ -174,3 +174,163 @@ def test_a_low_quantile_ignores_unlisted_event_weeks():
     hourly = pd.DataFrame(rows)
     usual = walkers.background(hourly, "2026-10-27", [22], 8, set(), quantile=0.25)
     assert usual[(161, 22)] < 20
+
+
+def local(text):
+    return pd.Timestamp(text, tz=TZ)
+
+
+def test_random_origins_give_routes_from_more_than_the_nearest_origin():
+    # o2 is far from d, so nearest-origin routing never starts there.
+    graph = walkers.build_graph(
+        edges(
+            [
+                ("o1", "j", "o1j", 10.0),
+                ("o2", "k", "o2k", 10.0),
+                ("k", "j", "kj", 300.0),
+                ("j", "d", "jd", 50.0),
+            ]
+        )
+    )
+    nearest = walkers.sample_routes(graph, ["o1", "o2"], {"d": "d"}, 20, 0.5, 3)
+    spread = walkers.sample_routes(
+        graph, ["o1", "o2"], {"d": "d"}, 20, 0.5, 3, origin_choice="random"
+    )
+    assert {r.segments[0] for r in nearest} == {"o1j"}
+    assert {r.segments[0] for r in spread} == {"o1j", "o2k"}
+
+
+def test_a_sensor_catchment_takes_parallel_ways_nearby_but_not_crossing_ones():
+    from shapely.geometry import LineString
+
+    ways = pd.DataFrame(
+        {
+            "segment_id": ["footpath", "roadway", "far", "crossing"],
+            "bearing_deg": [90.0, 90.0, 90.0, 0.0],
+            "geometry": [
+                LineString([(0, 0), (40, 0)]),
+                LineString([(0, 8), (40, 8)]),
+                LineString([(0, 60), (40, 60)]),
+                LineString([(20, -10), (20, 20)]),
+            ],
+        }
+    )
+    import geopandas as gpd
+
+    ways = gpd.GeoDataFrame(ways, geometry="geometry")
+    catch = walkers.catchments(ways, {1: "footpath"}, within_m=25, max_deg=30)
+    assert catch == {1: {"footpath", "roadway"}}
+    alone = walkers.catchments(ways, {1: "footpath"}, within_m=0, max_deg=30)
+    assert alone == {1: {"footpath"}}
+
+
+def test_a_route_on_any_way_of_the_catchment_passes_the_sensor_once():
+    routes = [
+        walkers.Route("d", ["a", "roadway", "b"], [5.0, 20.0, 40.0], 50.0),
+        walkers.Route("d", ["a", "footpath", "roadway"], [5.0, 20.0, 40.0], 50.0),
+        walkers.Route("d", ["a", "c"], [5.0, 20.0], 30.0),
+    ]
+    passes, offset = walkers.incidence(routes, {1: {"footpath", "roadway"}})
+    assert passes.tolist() == [[1.0, 1.0, 0.0]]
+    assert offset[0, :2].tolist() == [20.0, 20.0]
+
+
+def test_hourly_counts_from_minutes_fill_only_the_hours_the_table_lacks():
+    minutes = pd.DataFrame(
+        {
+            "location_id": [1, 1, 1, 2],
+            "ts_local": [
+                local("2026-11-27 22:00"),
+                local("2026-11-27 22:35"),
+                local("2026-11-27 23:05"),
+                local("2026-11-27 22:10"),
+            ],
+            "direction_1": [3, 4, 5, 1],
+            "direction_2": [1, 1, 1, 1],
+            "total": [4, 5, 6, 2],
+        }
+    )
+    extra = walkers.hourly_from_minutes(minutes)
+    got = extra.set_index(["location_id", "ts_local"])
+    assert got.loc[(1, local("2026-11-27 22:00")), "pedestriancount"] == 9
+    assert got.loc[(1, local("2026-11-27 22:00")), "direction_1"] == 7
+    hourly = pd.DataFrame(
+        {
+            "location_id": [1],
+            "ts_local": [local("2026-11-27 22:00")],
+            "pedestriancount": [100],
+            "direction_1": [60],
+        }
+    )
+    filled = walkers.fill_hourly(hourly, extra).set_index(["location_id", "ts_local"])
+    assert len(filled) == 3
+    assert filled.loc[(1, local("2026-11-27 22:00")), "pedestriancount"] == 100
+    assert filled.loc[(1, local("2026-11-27 23:00")), "pedestriancount"] == 6
+
+
+def test_a_missing_hour_is_a_zero_unless_the_sensor_was_down():
+    hourly = pd.DataFrame(
+        {
+            "location_id": [1, 2],
+            "ts_local": [local("2026-11-14 22:00"), local("2026-11-10 22:00")],
+            "pedestriancount": [500, 80],
+        }
+    )
+    up = walkers.reporting(hourly, local("2026-11-14 00:00"), [22, 23])
+    assert up == {1}
+    # No row for either sensor at 23:00: 1 counted no one, 2 was down.
+    counts = pd.Series(dtype=float)
+    present, observed_now, targets = walkers.fit_targets(
+        counts, {(1, 23): 50.0}, [1, 2], 23, up
+    )
+    assert present == [1]
+    assert observed_now.tolist() == [0.0]
+    assert targets.tolist() == [0.0]
+
+
+def test_departure_shares_come_from_the_other_nights_only():
+    blocks = [local("2026-11-14 23:00"), local("2026-11-14 23:05")]
+    series = pd.DataFrame(
+        {
+            "night": ["2026-11-14", "2026-11-14", "2026-11-27", "2026-11-28"],
+            "location_id": [135, 135, 135, 135],
+            "block": blocks + [local("2026-11-27 23:10"), local("2026-11-28 23:10")],
+            "total": [1000, 1000, 30, 10],
+        }
+    )
+    shares = walkers.other_night_shares(
+        series, 135, "2026-11-14", local("2026-11-14 23:00"), 5
+    )
+    assert shares.sum() == pytest.approx(1.0)
+    assert shares[2] == pytest.approx(1.0)
+    alone = series[series["night"] == "2026-11-14"]
+    assert (
+        walkers.other_night_shares(
+            alone, 135, "2026-11-14", local("2026-11-14 23:00"), 5
+        )
+        is None
+    )
+
+
+def test_the_pinned_share_counts_walkers_on_routes_past_another_fitted_sensor():
+    # Rows: fitted sensor, held-out sensor. Route 0 passes both, route 1 only the
+    # held-out one.
+    passes = np.array([[1.0, 0.0], [1.0, 1.0]])
+    share = walkers.fitted_share(np.array([30.0, 70.0]), passes, fit_rows=[0])
+    assert share[1] == pytest.approx(0.3)
+    assert share[0] == pytest.approx(0.0)
+
+
+def test_the_comparison_reports_the_usual_count_and_a_sensor_without_counts():
+    start = local("2026-11-28 23:00")
+    simulated = pd.DataFrame(
+        {"location_id": [135, 133], "block": [start, start], "total": [40, 7]}
+    )
+    observed = pd.DataFrame({"location_id": [135], "block": [start], "total": [50]})
+    result = walkers.compare(
+        simulated, observed, [135, 133], {135: 10.0, 133: 4.0}, {135: 0.5, 133: 0.0}
+    ).set_index("location_id")
+    assert result.loc[135, "usual_total"] == 10
+    assert result.loc[135, "pinned_share"] == 0.5
+    assert pd.isna(result.loc[133, "observed_total"])
+    assert result.loc[133, "simulated_total"] == 7

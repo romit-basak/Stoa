@@ -334,3 +334,84 @@ def test_the_comparison_reports_the_usual_count_and_a_sensor_without_counts():
     assert result.loc[135, "pinned_share"] == 0.5
     assert pd.isna(result.loc[133, "observed_total"])
     assert result.loc[133, "simulated_total"] == 7
+
+
+def two_destinations():
+    """Two routes to "a" (one of them past the sensor) and one to "b" (past it too)."""
+    routes = [
+        walkers.Route("a", ["x"], [1.0], 100.0),
+        walkers.Route("a", ["y"], [1.0], 100.0),
+        walkers.Route("b", ["z"], [1.0], 100.0),
+    ]
+    passes = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    return routes, passes
+
+
+def test_route_shape_splits_each_destination_and_the_prior_still_sums_to_the_crowd():
+    routes, _ = two_destinations()
+    shape = walkers.route_shape(routes, beta=3.0)
+    assert shape.tolist() == pytest.approx([0.5, 0.5, 1.0])
+    prior = walkers.route_prior(routes, {"a": 3, "b": 1}, crowd=400, beta=3.0)
+    assert prior.tolist() == pytest.approx([150.0, 150.0, 100.0])
+
+
+def test_destination_walkers_are_fitted_with_no_total_imposed():
+    routes, passes = two_destinations()
+    shape = walkers.route_shape(routes, beta=3.0)
+    fit = walkers.fit_destinations(passes, np.array([60.0, 40.0]), routes, shape)
+    # Half of a's walkers pass the first sensor, so 60 there means 120 to a.
+    assert fit == pytest.approx({"a": 120.0, "b": 40.0})
+
+
+def test_a_destination_the_sensors_cannot_see_gets_no_walkers():
+    routes, passes = two_destinations()
+    shape = walkers.route_shape(routes, beta=3.0)
+    fit = walkers.fit_destinations(passes[1:], np.array([40.0]), routes, shape)
+    assert fit["a"] == 0.0
+
+
+def test_pooled_shares_weight_each_night_by_its_crowd():
+    shares = walkers.pooled_shares([{"a": 300.0, "b": 100.0}, {"a": 0.0, "b": 100.0}])
+    assert shares == pytest.approx({"a": 0.6, "b": 0.4})
+    assert walkers.pooled_shares([{"a": 0.0}]) == {}
+
+
+def test_the_fitted_scale_matches_the_targets_and_is_never_negative():
+    _, passes = two_destinations()
+    unit = np.array([0.25, 0.25, 0.5])
+    assert walkers.fitted_scale(passes, np.array([50.0, 100.0]), unit) == pytest.approx(
+        200.0
+    )
+    assert walkers.fitted_scale(passes, np.array([-5.0, -5.0]), unit) == 0.0
+    assert walkers.fitted_scale(passes, np.array([1.0, 1.0]), np.zeros(3)) == 0.0
+
+
+def test_summed_targets_add_the_hours_less_the_usual_count():
+    rows = []
+    night = pd.Timestamp("2026-11-28")
+    for weeks in range(1, 3):
+        day = night - pd.Timedelta(weeks=weeks)
+        for hour in (22, 23):
+            ts = (day + pd.Timedelta(hours=hour)).tz_localize(TZ)
+            rows.append({"location_id": 1, "ts_local": ts, "pedestriancount": 10})
+    for hour, count in ((22, 110), (23, 60)):
+        ts = (night + pd.Timedelta(hours=hour)).tz_localize(TZ)
+        rows.append({"location_id": 1, "ts_local": ts, "pedestriancount": count})
+    cfg = {"hours": [22, 23], "baseline_weeks": 2, "baseline_quantile": 0.5}
+    present, total = walkers.summed_targets(
+        pd.DataFrame(rows), "2026-11-28", cfg, [1, 2], set()
+    )
+    assert present == [1]
+    assert total.tolist() == [150.0]
+
+
+def test_the_destination_table_reports_shares_and_kinds():
+    routes, _ = two_destinations()
+    table = walkers.destination_table(
+        routes, np.array([30.0, 10.0, 60.0]), {"a": 1.0, "b": 3.0}, {"b": "other"}
+    ).set_index("destination")
+    assert table.loc["a", "walkers"] == 40.0
+    assert table.loc["b", "share_of_walkers"] == pytest.approx(0.6)
+    assert table.loc["b", "prior_share"] == pytest.approx(0.75)
+    assert table.loc["a", "kind"] == "station"
+    assert table.loc["b", "kind"] == "other"

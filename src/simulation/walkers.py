@@ -14,6 +14,13 @@ For one night at one area:
    the event was down and is left out of the fit, not fitted to zero; a missing hour at
    a sensor that was reporting is a zero. With `fill_hourly_from_minutes`,
    hours the hourly table doesn't have yet are summed from the per-minute archive.
+   The prior's destination split is the configured weights, or with
+   `destination_shares: other_nights` shares fitted on the area's other event nights
+   from the fitted sensors alone (a night never informs its own shares). These are
+   relative shares only. The prior's size is the largest target (`prior_scale:
+   max_target`) or the multiple of the prior that best matches the targets
+   (`fitted`); either way nothing forces the whole crowd to the destinations, since
+   part of it drives or takes a taxi and never passes a sensor.
 4. Each walker's time at the first sensor on its route is drawn at random from the
    block shares of the hour, and it reaches later sensors at walking speed. The shares
    come from the lead sensor's pooled event-exit minute profile (`departure_profile:
@@ -203,6 +210,20 @@ def background(
     return usual
 
 
+def route_shape(routes: list[Route], beta: float) -> np.ndarray:
+    """Each route's share of its destination's walkers, favouring shorter routes.
+
+    The shares of each destination's routes sum to one.
+    """
+    shape = np.zeros(len(routes))
+    for name in {r.destination for r in routes}:
+        idx = [j for j, r in enumerate(routes) if r.destination == name]
+        lengths = np.array([routes[j].length_m for j in idx])
+        pull = np.exp(-beta * (lengths - lengths.min()) / max(lengths.min(), 1.0))
+        shape[idx] = pull / pull.sum()
+    return shape
+
+
 def route_prior(
     routes: list[Route], weights: dict[str, float], crowd: float, beta: float
 ) -> np.ndarray:
@@ -212,13 +233,58 @@ def route_prior(
     total_weight = sum(weights.get(name, 0.0) for name in names)
     if total_weight <= 0:
         return prior
+    shape = route_shape(routes, beta)
     for name in names:
         idx = [j for j, r in enumerate(routes) if r.destination == name]
-        lengths = np.array([routes[j].length_m for j in idx])
-        pull = np.exp(-beta * (lengths - lengths.min()) / max(lengths.min(), 1.0))
-        share = weights.get(name, 0.0) / total_weight
-        prior[idx] = crowd * share * pull / pull.sum()
+        prior[idx] = crowd * weights.get(name, 0.0) / total_weight * shape[idx]
     return prior
+
+
+def fit_destinations(
+    passes: np.ndarray, targets: np.ndarray, routes: list[Route], shape: np.ndarray
+) -> dict[str, float]:
+    """Walkers per destination that best explain the targets, with no total imposed.
+
+    Each destination's walkers are spread over its routes by `shape` (route_shape), and
+    non-negative least squares finds how many head to each destination. A destination
+    whose routes pass no fitted sensor gets none: the counts say nothing about it.
+    """
+    names = sorted({r.destination for r in routes})
+    columns = np.column_stack(
+        [
+            passes @ (shape * np.array([r.destination == n for r in routes]))
+            for n in names
+        ]
+    )
+    walkers, _ = nnls(columns, targets)
+    return dict(zip(names, walkers.tolist()))
+
+
+def pooled_shares(fits: list[dict[str, float]]) -> dict[str, float]:
+    """Destination shares from several nights' fits, each night weighted by its crowd.
+
+    Empty when no night sent anyone anywhere.
+    """
+    totals: dict[str, float] = {}
+    for fit in fits:
+        for name, walkers in fit.items():
+            totals[name] = totals.get(name, 0.0) + walkers
+    grand = sum(totals.values())
+    if grand <= 0:
+        return {}
+    return {name: walkers / grand for name, walkers in totals.items()}
+
+
+def fitted_scale(passes: np.ndarray, targets: np.ndarray, prior: np.ndarray) -> float:
+    """The multiple of `prior` that best matches the targets, at least zero.
+
+    With it the crowd size is set by the counts, not by the largest target.
+    """
+    predicted = passes @ prior
+    norm = float(predicted @ predicted)
+    if norm <= 0:
+        return 0.0
+    return max(0.0, float(predicted @ targets) / norm)
 
 
 def hourly_from_minutes(counts: pd.DataFrame) -> pd.DataFrame:
@@ -299,6 +365,65 @@ def other_night_shares(
     if shares.sum() <= 0:
         return None
     return shares / shares.sum()
+
+
+def summed_targets(
+    hourly: pd.DataFrame,
+    night: str,
+    cfg: dict[str, Any],
+    fitted: list[int],
+    event_dates: set,
+) -> tuple[list[int], np.ndarray]:
+    """One night's fitted sensors that were reporting and their targets over the hours."""
+    day = pd.Timestamp(night, tz=TZ)
+    usual = background(
+        hourly,
+        night,
+        cfg["hours"],
+        cfg["baseline_weeks"],
+        event_dates,
+        cfg["baseline_quantile"],
+    )
+    up = reporting(hourly, day, cfg["hours"])
+    present = [s for s in fitted if s in up]
+    total = np.zeros(len(present))
+    for hour in cfg["hours"]:
+        now = hourly[hourly["ts_local"] == day + pd.Timedelta(hours=hour)]
+        counts = now.set_index("location_id")["pedestriancount"]
+        total += fit_targets(counts, usual, present, hour, up)[2]
+    return present, total
+
+
+def destination_table(
+    routes: list[Route],
+    walkers_per_route: np.ndarray,
+    weights: dict[str, float],
+    kinds: dict[str, str],
+) -> pd.DataFrame:
+    """Per destination: its kind, the weight the prior used and the walkers sent there."""
+    names = sorted({r.destination for r in routes} | set(weights))
+    walkers = {
+        n: float(
+            sum(w for r, w in zip(routes, walkers_per_route) if r.destination == n)
+        )
+        for n in names
+    }
+    total = sum(walkers.values())
+    weight_total = sum(weights.values())
+    return pd.DataFrame(
+        {
+            "destination": names,
+            "kind": [kinds.get(n, "station") for n in names],
+            "prior_share": [
+                weights.get(n, 0.0) / weight_total if weight_total > 0 else np.nan
+                for n in names
+            ],
+            "walkers": [walkers[n] for n in names],
+            "share_of_walkers": [
+                walkers[n] / total if total > 0 else np.nan for n in names
+            ],
+        }
+    )
 
 
 def fit_trips(
@@ -520,6 +645,7 @@ def run(
     origins = origin_nodes(settings, area, edges)
     destinations = destination_nodes(area, edges.crs, ends)
     weights = {name: d["weight"] for name, d in cfg["destinations"].items()}
+    kinds = {name: d.get("kind", "station") for name, d in cfg["destinations"].items()}
     routes = sample_routes(
         graph,
         origins,
@@ -580,6 +706,24 @@ def run(
     departure = cfg.get("departure_profile", "pooled")
 
     fitted = [s for s in sensors if s in cfg["fit_sensors"]]
+    if cfg.get("destination_shares", "weights") == "other_nights":
+        shape = route_shape(routes, cfg["length_beta"])
+        fits = []
+        for other in sorted(set(egress["night"].astype(str)) - {night}):
+            present, total = summed_targets(hourly, other, cfg, fitted, event_dates)
+            rows = [sensors.index(s) for s in present]
+            fits.append(fit_destinations(passes[rows], total, routes, shape))
+        pooled = pooled_shares(fits)
+        if pooled:
+            weights = pooled
+        else:
+            log.warning("no other night to fit destination shares on: using weights")
+        log.info(
+            "destination shares from %d other nights: %s",
+            len(fits),
+            {k: round(v, 3) for k, v in weights.items()},
+        )
+    scale = cfg.get("prior_scale", "max_target")
     day = pd.Timestamp(night, tz=TZ)
     up = reporting(hourly, day, cfg["hours"])
     if set(fitted) - up:
@@ -593,8 +737,12 @@ def run(
         counts = now["pedestriancount"]
         present, observed_now, targets = fit_targets(counts, usual, fitted, hour, up)
         fit_rows = [sensors.index(s) for s in present]
-        crowd = float(targets.max(initial=0.0))
-        prior = route_prior(routes, weights, crowd, cfg["length_beta"])
+        if scale == "fitted":
+            unit = route_prior(routes, weights, 1.0, cfg["length_beta"])
+            prior = fitted_scale(passes[fit_rows], targets, unit) * unit
+        else:
+            crowd = float(targets.max(initial=0.0))
+            prior = route_prior(routes, weights, crowd, cfg["length_beta"])
         trips = fit_trips(passes[fit_rows], targets, prior, cfg["prior_weight"])
         walkers_per_route += trips
         shares = None
@@ -655,6 +803,22 @@ def run(
     result.to_csv(out / f"walkers_compare_{night}.csv", index=False)
     table = route_table(routes, walkers_per_route)
     table.to_parquet(out / f"walkers_routes_{night}.parquet", index=False)
+    heading = destination_table(routes, walkers_per_route, weights, kinds)
+    heading.to_csv(out / f"walkers_destinations_{night}.csv", index=False)
+    stations = heading.loc[heading["kind"] == "station", "walkers"].sum()
+    log.info(
+        "%d walkers, %.0f%% to stations; lead sensor's event crowd %d",
+        round(heading["walkers"].sum()),
+        100 * stations / max(heading["walkers"].sum(), 1e-9),
+        round(
+            sum(
+                r["observed_total"] - r.get("usual_total", 0)
+                for _, r in result.iterrows()
+                if r["location_id"] == area["lead_sensor"]
+                and pd.notna(r["observed_total"])
+            )
+        ),
+    )
     agents.to_parquet(out / f"walkers_agents_{night}.parquet", index=False)
     return result
 

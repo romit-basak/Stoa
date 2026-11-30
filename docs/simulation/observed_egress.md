@@ -2,7 +2,8 @@
 
 The first steps of the simulation in [getting_started.md](getting_started.md): the
 observed series that the walkers and JuPedSim are compared with, and the walkers
-themselves.
+themselves. The same chain on a second area, Marvel Stadium, and the method changes it
+needed are in [validation_areas.md](validation_areas.md).
 
 ## Observed egress
 
@@ -16,7 +17,8 @@ after the advertised start (no end times are published). Settings are in
 .venv/bin/python -m src.simulation.observed --area melbourne_park
 ```
 
-On the archive to 11 November (8 of the 14 concerts listed):
+On the archive to 11 November (8 of the 14 concerts listed; Benson Boone on 13 and 14
+November has since been added, see below):
 
 | Night | Concert | Total at 161 | Peak block at 161 | Peak count at 161 | Total at 136 |
 |---|---|---|---|---|---|
@@ -60,15 +62,23 @@ under `walkers:` in `configs/simulation.yaml`.
 .venv/bin/python -m src.simulation.walkers --area melbourne_park --night 2026-10-27
 ```
 
-Sensor 161 on the five concert nights:
+Sensor 161 on the concert nights, rerun on 29 November on the current minute profiles
+(they have been rebuilt since this page was first written, which moved the correlations by
+up to 0.08):
 
 | Night | Observed | Usual (both hours) | Simulated | Observed peak | Simulated peak | Correlation |
 |---|---|---|---|---|---|---|
-| 26 Oct | 994 | 30 | 960 | 22:50 | 22:25 | 0.15 |
-| 27 Oct | 1,477 | 22 | 1,442 | 23:00 | 23:00 | 0.87 |
-| 28 Oct | 1,448 | 23 | 1,412 | 22:25 | 22:25 | 0.77 |
+| 26 Oct | 994 | 29 | 960 | 22:50 | 22:25 | 0.13 |
+| 27 Oct | 1,477 | 21 | 1,442 | 23:00 | 23:00 | 0.85 |
+| 28 Oct | 1,448 | 24 | 1,412 | 22:25 | 22:25 | 0.77 |
 | 29 Oct | 1,271 | 40 | 1,224 | 22:25 | 22:25 | 0.81 |
-| 2 Nov | 1,028 | 39 | 846 | 23:15 | 23:00 | 0.37 |
+| 2 Nov | 1,028 | 38 | 846 | 23:15 | 23:00 | 0.45 |
+| 13 Nov | 2,601 | 52 | 2,530 | 23:10 | 23:00 | 0.83 |
+| 14 Nov | 1,321 | 1,064 | 495 | 23:10 | 23:10 | 0.99 |
+
+On 14 November the usual count is high because every Saturday in the baseline weeks had a
+large crowd at Melbourne Park that the events log doesn't list (it starts on 25 October), so
+most of that night's crowd is subtracted as background.
 
 **These results are not validated.** 161 is in the fit, so matching its totals is
 expected. The test sensor, 136, gets no sampled routes on any night: shortest paths on
@@ -94,16 +104,16 @@ Produced by `src/simulation/figures.py`:
     --map-night 2026-10-27 --nights 2026-10-26 2026-10-27 2026-10-28 2026-10-29 2026-11-02
 ```
 
-![Walkers leaving the concert on 27 October](figures/walkers_map_2026-10-27.png)
+![Walkers leaving the concert on 27 October](figures/melbourne_park/walkers_map_2026-10-27.png)
 
 The walkers' routes from Rod Laver Arena, thicker and darker where more walkers go, with
 the sensors (red) and the stations they head to (blue).
 
-![Sensor 161 on five concert nights](figures/sensor_161_nights.png)
+![Sensor 161 on seven concert nights](figures/melbourne_park/sensor_161_nights.png)
 
 Observed (black) and simulated (orange) people per 5 minutes at sensor 161.
 
-![Observed crowd at the five sensors on 27 October](figures/observed_2026-10-27.png)
+![Observed crowd at the five sensors on 27 October](figures/melbourne_park/observed_2026-10-27.png)
 
 ## JuPedSim around sensor 161 (27 October)
 
@@ -121,15 +131,15 @@ jps-env/bin/python -m src.simulation.microsim --area melbourne_park --night 2026
 | Source | Total | Peak block | Peak count | Correlation with observed |
 |---|---|---|---|---|
 | Observed | 1,477 | 23:00 | 452 | |
-| Walkers (fixed speed) | 1,442 | 23:00 | 335 | 0.87 |
-| JuPedSim | 1,442 | 23:00 | 335 | 0.87 |
+| Walkers (fixed speed) | 1,442 | 23:00 | 278 | 0.85 |
+| JuPedSim | 1,442 | 23:00 | 278 | 0.85 |
 
-![Sensor 161 on 27 October: observed, walkers and JuPedSim](figures/microsim_2026-10-27.png)
+![Sensor 161 on 27 October: observed, walkers and JuPedSim](figures/melbourne_park/microsim_2026-10-27.png)
 
-- JuPedSim matches the walkers block for block. At most 273 people were in the 1,792 m2
-  corridor at once, about 0.15 per m2, well below the densities where walking slows, so
+- JuPedSim matches the walkers block for block. At most 227 people were in the 1,792 m2
+  corridor at once, about 0.13 per m2, well below the densities where walking slows, so
   crowding moves no one into another 5-minute block.
-- So the lower simulated peak at 161 (335 against 452) doesn't come from crowding on this
+- So the lower simulated peak at 161 (278 against 452) doesn't come from crowding on this
   path. It comes from when people leave, which the departure-spread calibration addresses.
 - The corridor's 6 m width is an assumption (OSM has no width for most of these paths),
   and buildings aren't cut out yet. JuPedSim should matter more at narrower points such

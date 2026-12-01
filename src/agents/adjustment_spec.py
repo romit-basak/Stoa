@@ -19,6 +19,7 @@ from src.agents.fields import (
     Source,
     Sourced,
     check_evidence,
+    check_user_text_only,
     evidence_errors,
     normalise,
 )
@@ -70,6 +71,7 @@ class AdjustmentExtraction(BaseModel):
 
     @model_validator(mode="after")
     def _evidence(self, info: ValidationInfo) -> AdjustmentExtraction:
+        check_user_text_only(self)
         check_evidence(self, info.context)
         if normalise(self.statement) not in normalise(info.context["text"]):
             raise ValueError("statement must be the user's words, verbatim")

@@ -56,5 +56,5 @@ places:
 llm:
   model: gemini-3.5-flash
   temperature: 0
-  timeout_s: 20
+  timeout_s: 60   # real Gemini calls took 17-67 s (Arshmehar's runs, 1 December 2026)
   max_input_chars: 2000

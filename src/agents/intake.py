@@ -1,10 +1,11 @@
-"""Intake: turn a planner's description of an event into an event spec (build_plan.md step 4).
+"""Intake: turn a planner's description of an event into an event spec (llm_agents.md, Part 1).
 
 One Gemini call returns JSON in the `EventExtraction` schema (src.agents.event_spec), and code
 checks it:
 - every value must quote the user's text as its evidence (EventExtraction's validator);
-- the model may only use `source: user_text`. Defaults, public data and map picks are filled in
-  by code or the user, and a model allowed to write them could skip the evidence check;
+- the model may only use `source: user_text`: the schema it gets offers no other source, and
+  EventExtraction refuses any other. Defaults, public data and map picks are filled in by code
+  or the user, and a model allowed to write them could skip the evidence check;
 - a refused answer goes back once with the reasons. A second refusal, a timeout or an API
   error returns None, and the caller shows the plain form instead.
 
@@ -37,11 +38,10 @@ from src.agents.event_spec import (
     EventExtraction,
     EventSpec,
     agents_config,
-    kind_hours,
     missing,
     with_defaults,
 )
-from src.agents.fields import Source
+from src.agents.fields import text_only_schema
 from src.features.common import load_features_config
 
 log = logging.getLogger(__name__)
@@ -103,21 +103,7 @@ def check(raw: str, text: str) -> EventExtraction:
             for x in e.errors()
         ]
         raise ValueError("\n".join(reasons)) from None
-    wrong = [
-        name
-        for name in EventExtraction.model_fields
-        for v in _listed(getattr(ex, name))
-        if v.source != Source.USER_TEXT
-    ]
-    if wrong:
-        raise ValueError(
-            f"{', '.join(wrong)}: source must be user_text; leave out what the text doesn't say"
-        )
     return ex
-
-
-def _listed(v: Any) -> list:
-    return v if isinstance(v, list) else [] if v is None else [v]
 
 
 def extract(text: str, generate: Generate, max_chars: int) -> EventExtraction | None:
@@ -157,10 +143,10 @@ def gemini(cfg: dict[str, Any]) -> Generate:
 
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     config = types.GenerateContentConfig(
-        # The schema's kind is free text checked afterwards, so the prompt lists the kinds.
-        system_instruction=f"{SYSTEM}\n- kind is one of: {', '.join(sorted(kind_hours()))}.",
+        system_instruction=SYSTEM,
         response_mime_type="application/json",
-        response_json_schema=EventExtraction.model_json_schema(),
+        # kind is an enum in the schema; source is narrowed to user_text.
+        response_json_schema=text_only_schema(EventExtraction.model_json_schema()),
         temperature=cfg["temperature"],
         http_options=types.HttpOptions(timeout=int(cfg["timeout_s"] * 1000)),
     )

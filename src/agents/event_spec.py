@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import datetime as dt
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -27,7 +28,13 @@ from pydantic import (
     model_validator,
 )
 
-from src.agents.fields import Source, Sourced, check_evidence, evidence_errors
+from src.agents.fields import (
+    Source,
+    Sourced,
+    check_evidence,
+    check_user_text_only,
+    evidence_errors,
+)
 from src.agents.places import ConfirmedPlace, Place, PlaceQuery
 from src.ingest.common import REPO_ROOT
 
@@ -91,17 +98,23 @@ class RelativeDate(BaseModel):
         return self
 
 
-TimeRef = dt.time | RelativeTime
+def _local_clock(t: dt.time) -> dt.time:
+    if t.tzinfo is not None:
+        raise ValueError(
+            "give the local clock time (e.g. 19:25), without a UTC offset or Z"
+        )
+    return t
+
+
+# Times are the site's local clock, as the user says them; a UTC offset is refused, not
+# converted, because the model has no business converting times.
+LocalTime = Annotated[dt.time, AfterValidator(_local_clock)]
+TimeRef = LocalTime | RelativeTime
 DateRef = dt.date | RelativeDate
 Crowd = int | Literal["sellout"]
-
-
-def _check_kind(v: Sourced[str] | None) -> Sourced[str] | None:
-    if v is not None and v.value not in kind_hours():
-        raise ValueError(
-            f"unknown event kind {v.value!r}; known: {sorted(kind_hours())}"
-        )
-    return v
+# The kinds with a default length (configs/features.yaml, events.default_hours), as an enum so
+# the schema handed to the model lists them.
+Kind = Literal[tuple(kind_hours())]  # type: ignore[valid-type]
 
 
 def _check_shares(
@@ -121,7 +134,7 @@ class EventExtraction(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Sourced[str] | None = None
+    kind: Sourced[Kind] | None = None
     venue: Sourced[PlaceQuery] | None = None
     date: Sourced[DateRef] | None = None
     gates_open: Sourced[TimeRef] | None = None
@@ -137,11 +150,6 @@ class EventExtraction(BaseModel):
     fan_zones: list[Sourced[PlaceQuery]] = []
     vendors: list[Sourced[PlaceQuery]] = []
 
-    @field_validator("kind")
-    @classmethod
-    def _kind(cls, v: Sourced[str] | None) -> Sourced[str] | None:
-        return _check_kind(v)
-
     @field_validator("arrival_modes")
     @classmethod
     def _shares(
@@ -151,6 +159,7 @@ class EventExtraction(BaseModel):
 
     @model_validator(mode="after")
     def _evidence(self, info: ValidationInfo) -> EventExtraction:
+        check_user_text_only(self)
         check_evidence(self, info.context)
         if self.start is not None and isinstance(self.start.value, RelativeTime):
             raise ValueError("start can't be relative to the event itself")
@@ -170,7 +179,7 @@ class EventSpec(BaseModel):
 
     site: Sourced[str]
     text: str = Field(description="Everything the user typed in this intake, in order")
-    kind: Sourced[str] | None = None
+    kind: Sourced[Kind] | None = None
     venue: Sourced[Place] | None = None
     date: Sourced[DateRef] | None = None
     gates_open: Sourced[TimeRef] | None = None
@@ -185,11 +194,6 @@ class EventSpec(BaseModel):
     barriers: list[Sourced[Place]] = []
     fan_zones: list[Sourced[Place]] = []
     vendors: list[Sourced[Place]] = []
-
-    @field_validator("kind")
-    @classmethod
-    def _kind(cls, v: Sourced[str] | None) -> Sourced[str] | None:
-        return _check_kind(v)
 
     @field_validator("arrival_modes")
     @classmethod

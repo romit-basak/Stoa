@@ -7,6 +7,7 @@ came from the user, with no such span, fails validation, which catches invented 
 
 from __future__ import annotations
 
+import copy
 from enum import StrEnum
 from typing import Any, Generic, TypeVar
 
@@ -78,3 +79,47 @@ def check_evidence(obj: Any, context: dict[str, Any] | None) -> None:
     errors = evidence_errors(obj, text)
     if errors:
         raise ValueError("; ".join(errors))
+
+
+def other_sources(obj: Any, path: str = "") -> list[str]:
+    """Every value under `obj` whose source isn't user_text, as 'field (source)'."""
+    found: list[str] = []
+    if isinstance(obj, Sourced):
+        if obj.source != Source.USER_TEXT:
+            found.append(f"{path or 'value'} ({obj.source})")
+        return found + other_sources(obj.value, path)
+    if isinstance(obj, BaseModel):
+        for name in type(obj).model_fields:
+            found += other_sources(
+                getattr(obj, name), f"{path}.{name}" if path else name
+            )
+    elif isinstance(obj, (list, tuple)):
+        for i, item in enumerate(obj):
+            found += other_sources(item, f"{path}[{i}]")
+    elif isinstance(obj, dict):
+        for k, item in obj.items():
+            found += other_sources(item, f"{path}.{k}")
+    return found
+
+
+def check_user_text_only(obj: Any) -> None:
+    """Raise if anything under `obj` claims a source other than the user's text. Only code
+    and the user (on the map) fill defaults, public data and map picks; a model allowed to
+    claim them would skip the evidence check."""
+    found = other_sources(obj)
+    if found:
+        raise ValueError(
+            f"{', '.join(found)}: source must be user_text; "
+            "leave out what the text doesn't say"
+        )
+
+
+def text_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """A model's JSON schema with `source` narrowed to user_text, for handing to the LLM, so
+    the schema itself offers no other source."""
+    out = copy.deepcopy(schema)
+    src = out.get("$defs", {}).get("Source")
+    if src is None or "enum" not in src:
+        raise ValueError("schema has no Source enum to narrow")
+    src["enum"] = [Source.USER_TEXT.value]
+    return out

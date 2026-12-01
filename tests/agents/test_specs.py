@@ -21,7 +21,7 @@ from src.agents.event_spec import (
     resolve_times,
     with_defaults,
 )
-from src.agents.fields import Source
+from src.agents.fields import Source, Sourced, text_only_schema
 from src.agents.places import ConfirmedPlace
 
 TEXT = (
@@ -82,13 +82,44 @@ def test_extraction_needs_the_users_text():
         EventExtraction.model_validate({"kind": u("concert", "concert")})
 
 
-def test_defaults_and_public_data_skip_the_span_check_but_need_evidence():
-    ex = extraction(
-        kind={"value": "concert", "source": "default", "evidence": "a default"}
-    )
-    assert ex.kind.source == Source.DEFAULT
+def test_the_model_can_only_claim_the_users_text_as_a_source():
+    for source in ("default", "public_data", "map"):
+        with pytest.raises(ValidationError, match="source must be user_text"):
+            extraction(kind={"value": "concert", "source": source, "evidence": "x"})
+    with pytest.raises(ValidationError, match="source must be user_text"):
+        extraction(
+            gates=[
+                {
+                    "value": {"mention": "Gate 3", "kind": "gate"},
+                    "source": "map",
+                    "evidence": "picked",
+                }
+            ]
+        )
+
+
+def test_code_filled_values_skip_the_span_check_but_need_evidence():
+    v = Sourced[str](value="concert", source=Source.DEFAULT, evidence="a default")
+    assert v.source == Source.DEFAULT
     with pytest.raises(ValidationError, match="blank"):
-        extraction(kind={"value": "concert", "source": "default", "evidence": " "})
+        Sourced[str](value="concert", source=Source.DEFAULT, evidence=" ")
+
+
+def test_times_are_local_clock_times_not_utc():
+    with pytest.raises(ValidationError, match="without a UTC offset"):
+        extraction(start=u("08:25:00Z", "7:25pm start"))
+    with pytest.raises(ValidationError, match="without a UTC offset"):
+        extraction(start=u("19:25+11:00", "7:25pm start"))
+
+
+def test_the_schema_given_to_the_model_offers_only_user_text_and_known_kinds():
+    schema = text_only_schema(EventExtraction.model_json_schema())
+    assert schema["$defs"]["Source"]["enum"] == ["user_text"]
+    assert set(Source) - {Source.USER_TEXT}  # the stored specs keep every source
+    text = json.dumps(schema)
+    assert '"concert"' in text and '"afl"' in text  # kind is an enum, not free text
+    adj = text_only_schema(AdjustmentExtraction.model_json_schema())
+    assert adj["$defs"]["Source"]["enum"] == ["user_text"]
 
 
 def test_model_cannot_set_site_coordinates_or_confirmations():
@@ -116,7 +147,7 @@ def test_json_schema_for_the_model_has_no_fields_it_must_not_fill():
 
 
 def test_unknown_kind_and_bad_shares_are_rejected():
-    with pytest.raises(ValidationError, match="unknown event kind"):
+    with pytest.raises(ValidationError, match="Input should be"):
         extraction(kind=u("rodeo", "concert"))
     with pytest.raises(ValidationError, match="more than 1"):
         extraction(arrival_modes=u({"train": 0.7, "tram": 0.5}, "come by train"))

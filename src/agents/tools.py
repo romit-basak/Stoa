@@ -120,8 +120,10 @@ class Session:
             raise ToolError(f"unknown segments: {unknown}")
         self.register(*segment_ids)
 
-    def confirm(self, scenario_id: str, change_id: str) -> Scenario:
-        s = self.scenarios[scenario_id].confirm(change_id)
+    def confirm(
+        self, scenario_id: str, change_id: str, strength: str | None = None
+    ) -> Scenario:
+        s = self.scenarios[scenario_id].confirm(change_id, strength)
         self.scenarios[scenario_id] = s
         return s
 
@@ -294,9 +296,6 @@ def _proposed(session: Session, s: Scenario, change: Change) -> dict[str, Any]:
 def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     if a.to_hour <= a.from_hour:
         raise ToolError("to_hour must be after from_hour")
-    if session.runs >= session.max_runs:
-        raise ToolError(f"this turn's {session.max_runs} model runs are used up")
-    session.runs += 1
     s = _scenario(session, a.scenario_id)
     start = pd.Timestamp(a.date)
     hours = [start + pd.Timedelta(hours=h) for h in range(a.from_hour, a.to_hour)]
@@ -505,6 +504,15 @@ def _call(session: Session, name: str, args: dict[str, Any]) -> ToolResult:
         )
     session.calls += 1
     tool = TOOLS[name]
+    if tool.runs_model:
+        # The model's runs are budgeted per turn; runs the user asks for in the UI aren't.
+        if session.runs >= session.max_runs:
+            return ToolResult(
+                tool=name,
+                ok=False,
+                error=f"this turn's {session.max_runs} model runs are used up",
+            )
+        session.runs += 1
     try:
         a = tool.args.model_validate(args, context={"text": session.text})
     except ValidationError as e:

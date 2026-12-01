@@ -74,10 +74,13 @@ class Scenario(BaseModel):
         return out
 
     # The UI calls these; no tool does.
-    def confirm(self, change_id: str) -> Scenario:
+    def confirm(self, change_id: str, strength: str | None = None) -> Scenario:
+        """Confirm a pending change. An adjustment needs the strength the user picked."""
         c = self.change(change_id)
         if c.status != "pending":
             raise ValueError(f"{change_id} is already {c.status}")
+        if c.kind == "adjustment" and strength is None:
+            raise ValueError("an adjustment needs the strength the user picked")
         update: dict[str, Any] = {
             "changes": [
                 x.model_copy(update={"status": "confirmed"})
@@ -96,7 +99,7 @@ class Scenario(BaseModel):
         elif c.kind == "adjustment":
             update["adjustments"] = [
                 *self.adjustments,
-                AdjustmentSpec.model_validate(c.payload),
+                AdjustmentSpec.model_validate(c.payload).with_strength(strength),
             ]
         return self.model_copy(update=update)
 
@@ -108,6 +111,30 @@ class Scenario(BaseModel):
             update={
                 "changes": [
                     x.model_copy(update={"status": "rejected"})
+                    if x.change_id == change_id
+                    else x
+                    for x in self.changes
+                ]
+            }
+        )
+
+    def apply_edit(
+        self, kind: Literal["close", "reopen"], segment_ids: tuple[str, ...]
+    ) -> Scenario:
+        """An edit the user made on the map themselves: it applies at once, with no pending
+        step, because the user is its source."""
+        return self.model_copy(
+            update={
+                "edits": [*self.edits, NetworkEdit(kind=kind, segment_ids=segment_ids)]
+            }
+        )
+
+    def update_pending_event(self, change_id: str, payload: dict[str, Any]) -> Scenario:
+        """Replace a pending event change's spec (a place confirmed before the change)."""
+        return self.model_copy(
+            update={
+                "changes": [
+                    x.model_copy(update={"payload": payload})
                     if x.change_id == change_id
                     else x
                     for x in self.changes

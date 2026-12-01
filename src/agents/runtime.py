@@ -21,22 +21,50 @@ from src.ingest.common import REPO_ROOT
 
 
 class FlowRuntime:
-    def __init__(self, model_uri: str, site: str | None = None, variant: str = "rich"):
-        from src.api import model as model_mod
-        from src.api.features import SiteTables
-
-        self.tables = SiteTables.load(site)
-        self.site = self.tables.site
+    def __init__(
+        self,
+        tables: Any,
+        model: Any,
+        variant: str = "rich",
+        weather: Any = None,
+    ) -> None:
+        """From tables and a model already loaded (the API's). `weather`, if given, is the
+        API's ForecastWeather; without it, past days use the archive (as replays do)."""
+        self.tables = tables
+        self.site = tables.site
         self.variant = variant
-        self.model = model_mod.load(variant, model_uri)
-        self.model_label = self.model.label
-        edges = pd.read_parquet(
+        self.model = model
+        self.model_label = model.label
+        self._forecast = weather
+        self._names = pd.read_parquet(
             REPO_ROOT / "data/interim/osm" / self.site / "graph/edges.parquet",
             columns=["segment_id", "name", "highway"],
         ).set_index("segment_id")
-        self._names = edges
         self._gaz: gpd.GeoDataFrame | None = None
         self._weather: dict[dt.date, pd.DataFrame] = {}
+
+    @classmethod
+    def load(
+        cls, model_uri: str, site: str | None = None, variant: str = "rich"
+    ) -> FlowRuntime:
+        """Load the site's tables and the model from scratch (outside the API)."""
+        from src.api import model as model_mod
+        from src.api.features import SiteTables
+
+        return cls(SiteTables.load(site), model_mod.load(variant, model_uri), variant)
+
+    def gazetteer(self) -> gpd.GeoDataFrame:
+        """The pipeline's copy when there is one, else built from the extract."""
+        from src.agents import gazetteer
+
+        if self._gaz is None:
+            built = self.tables.feats / "gazetteer.parquet"
+            self._gaz = (
+                gpd.read_parquet(built)
+                if built.exists()
+                else gazetteer.build(self.site)
+            )
+        return self._gaz
 
     def has_segment(self, segment_id: str) -> bool:
         return segment_id in self.tables.segments.index
@@ -49,9 +77,14 @@ class FlowRuntime:
         kind = row["highway"] or "path"
         return f"{name} ({kind})" if name else f"unnamed {kind} {segment_id}"
 
-    def _weather_for(self, day: dt.date) -> pd.DataFrame:
+    def _weather_for(self, hours: list[pd.Timestamp]) -> pd.DataFrame:
+        from src.api.features import localize
         from src.simulation.forecast_run import weather_for
 
+        day = hours[0].date()
+        if self._forecast is not None and day >= dt.date.today():
+            times = localize(hours, self.tables.timezone)
+            return self._forecast.for_hours(times["ts_utc"])
         if day not in self._weather:
             self._weather[day] = weather_for(self.tables, day)
         return self._weather[day]
@@ -72,7 +105,7 @@ class FlowRuntime:
                 self.tables,
                 [Edit(kind=e.kind, segment_ids=e.segment_ids) for e in edits],
             )
-        weather = self._weather_for(hours[0].date())
+        weather = self._weather_for(hours)
         rows, feats, _ = build_features(
             tables, segment_ids, hours, weather, self.variant
         )
@@ -90,21 +123,22 @@ class FlowRuntime:
         )
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
-        from src.agents import gazetteer
         from src.agents.event_spec import agents_config
-        from src.agents.resolve_place import resolve
+        from src.agents.resolve_place import clear_winner, resolve
 
-        if self._gaz is None:
-            # The pipeline's copy when there is one, else built from the extract.
-            built = self.tables.feats / "gazetteer.parquet"
-            self._gaz = (
-                gpd.read_parquet(built)
-                if built.exists()
-                else gazetteer.build(self.site)
-            )
         cfg = agents_config()
         north = cfg.get("sites", {}).get(self.site, {}).get("grid_north_deg", 0.0)
+        cands = resolve(query, self.gazetteer(), cfg, grid_north_deg=north)
+        top = cands[: cfg["places"].get("max_candidates", 5)]
+        clear = clear_winner(cands, cfg["places"]["clear_margin"])
         return [
-            {"place_id": c.place_id, "name": c.name, "kind": c.kind, "reason": c.reason}
-            for c in resolve(query, self._gaz, cfg, grid_north_deg=north)
-        ][: cfg["places"].get("max_candidates", 5)]
+            {
+                "place_id": c.place_id,
+                "name": c.name,
+                "kind": c.kind,
+                "reason": c.reason,
+                "point": [c.lon, c.lat],
+                "clear": clear and i == 0,
+            }
+            for i, c in enumerate(top)
+        ]

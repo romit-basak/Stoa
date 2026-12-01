@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status: the contract is ready to build against; the endpoints aren't built yet. Until they are, mock them with the examples below.
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -74,11 +74,11 @@ The user's message in, the agent's turn out.
 }
 ```
 
-- `reply.from` is `"llm"` or `"template"`. A narration that fails the grounding check is replaced by the template text, which says the same numbers. Show both the same way; `grounded` is for logging.
+- `reply.from` is `"llm"` or `"template"`. A narration that fails the grounding check is replaced by the template text, which says the same numbers. Show both the same way; `grounded` is for logging. For now every reply is `"template"`: the model reads the message, and code writes the reply.
 - `places_to_confirm`: show the candidates on the map. When `preselect` is set, one click confirms it. Otherwise the user picks one, or picks somewhere else on the map.
 - `bundles`: the IDs of any results made this turn (see "Results").
 
-While the agent's loop (build plan step 6) isn't built, this endpoint runs the intake step only: it fills the event spec, returns questions for what's missing, and makes no runs.
+While the agent's loop (build plan step 6) isn't built, this endpoint runs the intake step only: it fills the event spec, returns questions for what's missing, and makes no runs. Without a language model on the server (no `GEMINI_API_KEY`), it answers 503 with a message to use the form; every other endpoint still works, so the dashboard can fall back to the form and the map. When the model can't read the message, or reads nothing in it, the reply says so and nothing is proposed.
 
 ### `GET /agent/sessions/{session_id}/scenario`
 The current state, for the side panel:
@@ -128,9 +128,9 @@ Edits the user draws themselves. They're the user's own input (source `map`), so
 |---|---|---|
 | `close` / `reopen` | `segment_ids` | Pick segments on the map |
 | `gate` / `parking` / `rideshare` | `point`, optional `label` | A pin |
-| `note` | `segment_ids` or `point`, plus `text` | A pin with the user's words. It goes to the agent as a local-knowledge statement to turn into an adjustment, which the user then confirms with a strength |
+| `note` | `segment_ids` or `point`, plus `text` | A pin with the user's words. It will go to the agent as a local-knowledge statement to turn into an adjustment, which the user then confirms with a strength. For now it is stored and listed in the scenario's `annotations` |
 
-Returns the scenario, plus `annotation_id` so a later `DELETE /agent/sessions/{session_id}/annotations/{annotation_id}` can undo it.
+Returns the scenario, plus `annotation_id` so a later `DELETE /agent/sessions/{session_id}/annotations/{annotation_id}` can undo it. Pins need an event in the scenario first (409 otherwise). The scenario lists every annotation under `annotations`.
 
 ## Results
 

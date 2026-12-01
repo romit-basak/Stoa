@@ -49,7 +49,7 @@ Build in this order.
    - **on top of what:** the flow model's prediction for those hours with the event flags off, so the event crowd isn't counted twice.
 
    Validate it on past Marvel Stadium AFL games: forecast each game from its published attendance and compare with the 7 sensors within 500 m. Report it separately, like the other event-day results. The route-sampling and timing code already in `walkers.py` is reused; what's new is the input side and the background. Same wording rules as the rest of the simulation (core rule 7).
-5. **The action tools.** For Tier 1:
+5. **The action tools** (built: [tools.md](tools.md)). For Tier 1:
    - `get_scenario`;
    - `resolve_place`;
    - `set_event_fields`;

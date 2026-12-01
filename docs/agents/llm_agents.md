@@ -176,7 +176,7 @@ Per the MLOps plan: how often users correct intake fields, grounding blocks per 
 | `src/agents/places.py` | The site gazetteer and `resolve_place`, the candidate lookup for place mentions |
 | `src/agents/grounding.py` | The grounding checker |
 | `src/agents/narrate.py` | Results bundle, LLM narration and template narration |
-| `src/agents/tools.py` | Planning-assistant tools (Tier 2) |
+| `src/agents/tools.py`, `scenario.py`, `bundle.py`, `runtime.py` | The tools, scenario state and results bundle (build plan step 5; see [tools.md](tools.md)) |
 | `tests/agent_eval/` | The evaluation set and its scorer |
 
 ## Open decisions

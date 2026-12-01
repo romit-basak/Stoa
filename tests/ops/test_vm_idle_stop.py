@@ -161,6 +161,23 @@ def test_job_refuses_with_75_once_the_vm_is_shutting_down(tmp_path):
 
 
 @needs_flock
+def test_lock_timeout_exits_1_not_75(tmp_path):
+    # 75 would make vm.sh wait for a stop that never comes (review of #89).
+    vm = Vm(tmp_path)
+    with open(vm.run_dir / "stoa-busy.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # what idle-stop.sh holds, for a moment
+        r = subprocess.run(
+            ["bash", "-c", f"set -euo pipefail\n{_lock_block('backup.sh')}\necho ran"],
+            env={**vm.env(), "STOA_BUSY_LOCK_WAIT": "1"},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    assert r.returncode == 1
+    assert "ran" not in r.stdout and "something is stuck" in r.stderr
+
+
+@needs_flock
 def test_running_job_block_holds_the_lock_against_the_idle_stop(tmp_path):
     vm = Vm(tmp_path)
     started = tmp_path / "started"

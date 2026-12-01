@@ -25,8 +25,10 @@ PLANNING_CAVEAT = (
     "Planning guidance: predicted passersby, not a crowd-safety assessment."
 )
 CLOSURE_CAVEAT = (
-    "Closed segments are cut from the walking network; the model then predicts the "
-    "segments around them. It wasn't trained on closures, so treat the change as an estimate."
+    "Closed segments are cut from the walking network and the model predicts the rest "
+    "from the changed network. The model doesn't keep the number of trips fixed, so the "
+    "area's total can fall more than a reroute would explain; treat the changes as "
+    "rough estimates of direction, not size."
 )
 
 

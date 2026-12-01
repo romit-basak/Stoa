@@ -156,6 +156,31 @@ forecast_validation:
     gates_open_minutes: [90, 120]
     route_alpha: [0.0, 0.5, 1.0]
   tuning_scenario: balanced
+  # The setting the tuning grid chose on the games before split_date (29 November 2026);
+  # --shares measured runs at it without tuning again.
+  chosen: {distance_decay_m: 150, gates_open_minutes: 120, route_alpha: 0.5}
+  # Measured train shares (src/simulation/train_shares.py, --shares measured): each game's
+  # extra riders at these stations, from Transport Victoria's train passenger counts
+  # (docs/data_cards/train_service_passenger_counts.md; they end in June 2025).
+  measured_shares:
+    train_counts: data/raw/train_counts   # where src.ingest.train_counts writes; --train-counts overrides
+    # Station in the counts -> the access point (OSM station name) its riders walk to. The
+    # other city stations show about no extra riders after Marvel games, so they're left out.
+    stations: {Southern Cross: Southern Cross, Flinders Street: Flinders Street}
+    include_vline: true
+    arrive_window_min: [-120, 15]   # alightings, minutes from the start
+    depart_window_min: [-15, 90]    # boardings, minutes from the end
+    # Usual nights: same weekday and day type, within within_days, at least min_usual_nights,
+    # and no game at afl_venues ending within clear_hours of this one's end.
+    within_days: 42
+    min_usual_nights: 3
+    clear_hours: 3
+    afl_venues: [Docklands, M.C.G.]
+    # A game with another venue's game starting within overlap_hours shares its stations, so
+    # it counts as unmeasured and gets the median shares.
+    overlap_hours: 4
+    # Assumption: the crowd not on trains splits between tram and walk as in this scenario.
+    rest_scenario: balanced
   # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
   share_scenarios:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}

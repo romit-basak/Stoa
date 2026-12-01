@@ -39,7 +39,7 @@ The access-point weights, catchment radii, walking ring, speed, and the arrival 
 
 A 30,000-person game at Marvel Stadium with three gates, half by train, 30% by tram and 20% on foot, takes about 35 s on a laptop, most of it loading the graph. Its walkers reach 2,628 segments.
 
-## Validation: Marvel Stadium AFL games (failed, 29 November 2026)
+## Validation: Marvel Stadium AFL games (failed, 29 November and 1 December 2026)
 
 `src/simulation/forecast_validate.py` (settings `forecast_validation` in `configs/simulation.yaml`) forecasts every AFL game at Marvel Stadium in 2023 to 2026 (175 games) from its published attendance and start time, with all nine gates open and a 3-hour game. It scores the 12 sensors within 500 m walking distance from 2 hours before the start to 1 hour after the end. Model: the published release `rich-v3_portable-v3_teaae2634` (`stoa-flow-rich` v3). Games before 2025 (4,276 sensor-hours) choose the settings and fit one scale on the walkers; games from 2025 on (6,501 sensor-hours) are scored once.
 
@@ -74,9 +74,43 @@ Where the walkers go is still the main problem. Average walkers an hour against 
 
 The routes now reach sensor 58, which sees the most extra traffic, but they overload 134 and 78 and largely miss 135 and 77. A single scale can't fix that: it shrinks the overloaded sensors and the missed ones together.
 
-So the forecast mode isn't fit to show planners yet, and the tuned settings aren't the defaults in `forecast`. Next, in order:
-1. Access-point shares learned from the data: keep the access points' relative weights from distance, and fit how much each mode's points carry (a free share per mode) on the games before 2025. The microsimulation work found fitted destination shares swing from seed to seed at Melbourne Park, so check that these are identified and stable over three seeds before trusting them.
-2. If that still leaves 134 and 78 overloaded, look at which access points feed them and whether the routes cross the rail yards or the Bourke Street bridge where people don't walk.
+### Measured train shares (1 December 2026)
+
+The arrival shares above were guesses. Transport Victoria's train passenger counts (`docs/data_cards/train_service_passenger_counts.md`) measure them: for each game, the extra alightings at Southern Cross (metro and V/Line) and Flinders Street from 2 hours before the start to 15 minutes after, and the extra boardings from 15 minutes before the end to 90 minutes after, each against the median of usual nights. `src/simulation/train_shares.py` does the arithmetic; `python -m src.simulation.forecast_validate --shares measured` runs it (settings `forecast_validation.measured_shares`). The other city stations show about no extra riders after Marvel games, so only these two are used.
+
+- 52 of the 175 games are measured, 39 of them before 2025. The counts end in June 2025, 62 games overlap an MCG game (whose crowd uses the same stations) and a few have fewer than three usual nights; those games get the median of the measured games before 2025.
+- Measured, about 47% of the crowd arrives by train (middle half of games 39% to 53%) and 34% leaves by train (30% to 39%). Of the train riders, Southern Cross takes 63% on the way in and 79% on the way out, Flinders Street the rest.
+- The guessed share (45% by train) was about right. The station split was not: by distance, the forecast sent train walkers to Southern Cross (48%), Flagstaff, North Melbourne and Melbourne Central, and none to Flinders Street, which sits just outside the 1,500 m radius. The counts show Flagstaff, North Melbourne and Melbourne Central get about nothing.
+- Arrival and departure shares are used separately (the validation weights the routes in and out per game). The crowd not on trains splits between tram and walk as in the balanced scenario, which is still an assumption.
+
+At the tuned setting, scored on the games from 2025 on:
+
+| Run | Scale | Log MAE (scaled) | Log MAE (unscaled) | Correlation with extra traffic |
+|---|---|---|---|---|
+| Balanced guess, stations by distance | 0.022 | 0.413 | 0.563 | 0.25 |
+| Balanced train share, measured station split | 0.078 | 0.404 | 0.498 | 0.37 |
+| Median measured share and split for every game | 0.072 | 0.404 | 0.505 | 0.35 |
+| Each game's own measured share and split | 0.072 | 0.405 | 0.505 | 0.34 |
+
+Background alone: 0.422. Flow model: 0.349. On the 13 measured games after 2025 alone, each game's own shares score 0.399 against 0.410 for the balanced guess; the gain is about the same on the imputed games.
+
+What moved the result was where the train riders go, not how many there are. Sending them to Southern Cross and Flinders Street lifted the scale from 0.02 to about 0.07, raised the correlation from 0.25 to about 0.35 and took 0.06 off the unscaled error. Using each game's own share on top of that changed nothing. The scale is still far from 1, and the walkers are still in the wrong places (all 175 games, walkers unscaled):
+
+| Sensor | Observed extra | Walkers, balanced guess | Walkers, measured shares |
+|---|---|---|---|
+| 134 | 87 | 2,443 | 1,306 |
+| 78 | 36 | 1,129 | 453 |
+| 58 | 409 | 1,079 | 735 |
+| 135 | 258 | 76 | 405 |
+| 12 | 195 | 266 | 287 |
+| 77 | 204 | 76 | 82 |
+| 9, 10, 164 | 26, 36, 54 | 0 | 0 |
+
+Sensor 135 now gets about the right number, and 134 and 78 carry about half what they did, but they are still 15 and 13 times what was observed, and 77, 9, 10 and 164 are still missed. With the train side measured, what's left is routing and the tram and walk access points: which of them feed 134 and 78, and whether those routes run where people actually walk.
+
+So the forecast mode still isn't fit to show planners, and neither the tuned settings nor the measured shares are the defaults in `forecast`. Next:
+1. Trace which access points' routes cross 134 and 78 under the measured shares, and check them against the map (the rail yards, the Bourke Street bridge, the walking ring's placement).
+2. The tram and walk shares are still assumed. Tram has no count source; the walking ring is a guess at where walkers come from. If the routes look right, fit one free tram versus walk split on the games before 2025 and check it's stable over three seeds before trusting it.
 
 The flow model's own event features remain the better forecast for these sensors in the meantime.
 

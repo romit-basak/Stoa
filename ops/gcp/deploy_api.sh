@@ -120,8 +120,12 @@ out release_json "$work/dl/$release/release.json"
 say "downloading the release"
 mkdir -p "$work/dl"
 # Whole-file downloads: sliced ones of the larger tables can fail their checksum.
-CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0 \
-  g storage cp -r "$root/releases/$release" "$work/dl/" >/dev/null
+# Its per-file progress goes to a log, shown only if the download fails.
+if ! CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0 \
+  g storage cp -r "$root/releases/$release" "$work/dl/" >"$work/download.log" 2>&1; then
+  cat "$work/download.log" >&2
+  die "couldn't download $release"
+fi
 "$here/build_api_context.sh" "$work/dl/$release" "$work/ctx" >/dev/null
 tag="$IMAGE:$release-$commit"
 out tag "$tag"

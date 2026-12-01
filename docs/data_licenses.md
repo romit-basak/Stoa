@@ -24,6 +24,7 @@ Check this file before adding any dataset (CLAUDE.md rule 5). **Train** = may fe
 | Northeastern academic calendar | Facts (registrar PDF) | Train (demo) | — |
 | AFL Tables attendance | No licence, no robots.txt (facts) | Train, low risk | Credit AFL Tables; don't redistribute the pages |
 | Event listings for `configs/events.yaml` (venue sites: MCG, Marvel Stadium, AAMI Park, Melbourne Park; City of Melbourne What's On; news articles) | No licence for reuse of the pages; we record facts only (event, venue, date, published start time), never page text | Train, low risk | Each row cites its page and a Wayback Machine copy. Venues are OSM objects (ODbL) |
+| Venue capacities in `configs/events.yaml` (the MCG's ticket information page, Melbourne and Olympic Parks' history page, and OSM `capacity` tags) | Venue pages: no licence for reuse, so we record facts only (a capacity and its configuration), never page text. OSM tags: ODbL, as above | Scenario input, low risk (turns a sellout into a crowd size; not a model feature) | Each capacity cites its page, with a Wayback Machine copy where one exists. OSM-sourced values match the pinned extract |
 | USGS 3DEP (Boston) | Public domain | Train | Credit USGS |
 | NAIP (Planetary Computer) | Public domain (USDA FSA) | Train | Credit USDA FSA NAIP |
 | City of Boston buildings with roof breaks | PDDL 1.0 | Train | — |

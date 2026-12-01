@@ -12,21 +12,54 @@
 # - Venues are named by their OSM object in the pinned extract (data/raw/osm/melbourne.osm.pbf),
 #   so their location comes from the map, not from typed-in coordinates. `scope: citywide` rows
 #   (an observance like Halloween) have no venue.
+# - A venue's `capacity` is what its source says, with the configuration where the source gives
+#   one, and turns "it's a sellout" into a crowd size (src/agents/venues.py). It's null, with a
+#   `capacity_note`, when no public figure was found. Streets get no capacity. Capacity sources
+#   may have `archived: null` until someone saves a copy; event sources may not.
 #
 # Kinds: cricket, football (soccer), basketball, netball, concert, graduation, halloween.
 
 venues:
-  mcg: {name: Melbourne Cricket Ground, osm: way/210337258}
-  marvel: {name: Marvel Stadium, osm: way/22971441}
-  aami_park: {name: AAMI Park, osm: way/60116158}
-  rod_laver_arena: {name: Rod Laver Arena, osm: way/45738964}
-  john_cain_arena: {name: John Cain Arena, osm: way/7243452}
-  margaret_court_arena: {name: Margaret Court Arena, osm: way/126844336}
-  old_melbourne_gaol: {name: Old Melbourne Gaol, osm: way/26564392}
-  the_district: {name: The District Docklands, osm: way/37667836}
-  # A street, not a building: the road ways named Harbour Esplanade in the extract.
+  mcg:
+    name: Melbourne Cricket Ground
+    osm: way/210337258
+    capacity: {value: 100024, configuration: "total: 95,000 seats and about 5,000 standing room", source: mcg_ticket_information}
+  marvel:
+    name: Marvel Stadium
+    osm: way/22971441
+    capacity: null
+    capacity_note: >-
+      No public figure found. The stadium's own pages give record attendances only, and the OSM
+      way has no capacity tag.
+  aami_park:
+    name: AAMI Park
+    osm: way/60116158
+    capacity: {value: 30000, configuration: null, source: melbourne_park_history}
+  rod_laver_arena:
+    name: Rod Laver Arena
+    osm: way/45738964
+    capacity: {value: 16820, configuration: null, source: osm_rod_laver_arena}
+  john_cain_arena:
+    name: John Cain Arena
+    osm: way/7243452
+    capacity: {value: 10300, configuration: null, source: osm_john_cain_arena}
+  margaret_court_arena:
+    name: Margaret Court Arena
+    osm: way/126844336
+    # The OSM way's tag says 6000, the capacity before the Melbourne Park Redevelopment.
+    capacity: {value: 7500, configuration: after the Melbourne Park Redevelopment, source: melbourne_park_history}
+  old_melbourne_gaol:
+    name: Old Melbourne Gaol
+    osm: way/26564392
+    capacity: null
+    capacity_note: No public figure found. The venue-hire page gives no numbers.
+  the_district:
+    name: The District Docklands
+    osm: way/37667836
+    capacity: null
+    capacity_note: A shopping and entertainment precinct with no published capacity.
+  # A street, not a building: the road ways named Harbour Esplanade in the extract. No capacity.
   harbour_esplanade: {name: Harbour Esplanade, osm_name: Harbour Esplanade}
-
 sources:
   mcg_events:
     url: https://www.mcg.org.au/events
@@ -56,6 +89,28 @@ sources:
     url: https://www.melbourning.com.au/2026/10/23/a-giant-halloween-trail-made-by-kids-is-coming-to-docklands/
     archived: https://web.archive.org/web/20261025055201/https://www.melbourning.com.au/2026/10/23/a-giant-halloween-trail-made-by-kids-is-coming-to-docklands/
     retrieved: 2026-10-25
+  # Venue capacities.
+  mcg_ticket_information:
+    url: https://www.mcg.org.au/plan-a-visit/seating-and-ticket-information/ticket-information
+    archived: https://web.archive.org/web/20260905141743/https://www.mcg.org.au/plan-a-visit/seating-and-ticket-information/ticket-information
+    retrieved: 2026-12-01
+  melbourne_park_history:
+    url: https://www.melbournepark.com.au/about/our-history/
+    archived: https://web.archive.org/web/20260721221522/https://www.melbournepark.com.au/about/our-history/
+    retrieved: 2026-12-01
+    note: Melbourne and Olympic Parks' history page, covering AAMI Park and Margaret Court Arena.
+  osm_rod_laver_arena:
+    url: https://www.openstreetmap.org/way/45738964
+    archived: https://web.archive.org/web/20241127021635/https://www.openstreetmap.org/way/45738964
+    retrieved: 2026-12-01
+    note: The way's capacity tag, read from the pinned extract; the archived copy shows the same tag.
+  osm_john_cain_arena:
+    url: https://www.openstreetmap.org/way/7243452
+    archived: null
+    retrieved: 2026-12-01
+    note: >-
+      The way's capacity tag, read from the pinned extract. The archived copies (2024, 2025)
+      predate the tag, so a copy still needs saving.
 
 events:
   # --- Halloween (Saturday 31 October) ---

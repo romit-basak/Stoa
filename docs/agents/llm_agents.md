@@ -51,7 +51,7 @@ The event spec matches the shape of `configs/events.yaml`, so an event typed in 
 | `venue` | OSM object | yes | Confirmed on the map. Named venues resolve through the `venues` table in `configs/events.yaml` |
 | `date` | local date | yes | |
 | `gates_open`, `start`, `end` | local times | yes | Relative times ("90 minutes before") are resolved by code from `start`, not by the LLM |
-| `expected_crowd` | integer, or a category such as `sellout` | yes | How many walkers the forecast simulates. A category needs the venue's capacity from public data; if there is none, ask |
+| `expected_crowd` | integer, or `sellout` | yes | How many walkers the forecast simulates. A sellout becomes the venue's listed capacity from public data (see below); if the venue has none, ask |
 | `gates` | list of OSM objects or map points | yes | Confirmed on the map. Where walkers arrive and leave from |
 | `arrival_modes` | shares by mode | yes | Where walkers come from (stations, stops, parking, drop-offs). If the user doesn't know, a labelled site default with a public source (none sourced yet) |
 | `parking`, `rideshare` | map points | no | |
@@ -82,6 +82,8 @@ The adjustment multiplies the base prediction on the matching segments and hours
 - **The stored spec** (`EventSpec`, `AdjustmentSpec`). The site comes from the map, places are confirmed there, and the user's text is kept so every `user_text` value can be checked against it again.
 
 Code does the arithmetic. Relative times ("gates open 90 minutes before") and relative dates ("tomorrow", "Saturday") are stored as written and resolved by `resolve_times`. A missing end time is filled with the kind's default length from `configs/features.yaml`, labelled as a default. "Next Saturday" is ambiguous, so the agent asks. `missing()` lists the required fields still absent and the places not yet confirmed; the required list is in `configs/agents.yaml`.
+
+A sellout is read as the confirmed venue's listed capacity. `crowd_size` in `src/agents/venues.py` finds the venue by its OSM object in the `venues` table of `configs/events.yaml` and returns the capacity with `source: public_data`. The evidence names the venue, the configuration where the source gives one, and the source page. Each capacity is what its source says (the venue's own page, or the OSM `capacity` tag), never an average or an estimate. When the venue has no listed capacity (the table's `capacity_note` says why), or the place is a street, the forecast refuses a sellout and the agent asks for a number. The capacity is only an approximation of the crowd: real attendance at a sold-out event can differ from it, because of standing room and how the stage or field is set up.
 
 The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. So they're required, and the kind isn't. That needs the walkers' forecast mode (build plan, Part 1 step 4), because today they only reconstruct past nights from sensor counts.
 

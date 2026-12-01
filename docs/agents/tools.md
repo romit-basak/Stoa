@@ -46,4 +46,4 @@ The grounding check passes a narration only if every number in it matches a figu
 
 ## Runs
 
-`run_prediction` makes predictions exactly as the API does (`src/api/features.py`, then the model). With confirmed closures, the closure engine (`src/features/closures.py`, branch `romit/closure-engine`) first recomputes the network features they change. The closed segments themselves are reported as closed, not predicted. `FlowRuntime` (`src/agents/runtime.py`) is the real runtime; the tests use a fake one.
+`run_prediction` makes predictions exactly as the API does (`src/api/features.py`, then the model). With confirmed closures, the closure engine (`src/scenarios/closures.py`, branch `romit/closure-engine`) first recomputes the network features they change. The closed segments themselves are reported as closed, not predicted. `FlowRuntime` (`src/agents/runtime.py`) is the real runtime; the tests use a fake one.

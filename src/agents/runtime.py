@@ -1,5 +1,5 @@
 """The real `Runtime` behind the agent's tools: the flow model, the site's tables, and the
-closure engine (src/features/closures.py).
+closure engine (src/scenarios/closures.py).
 
 Predictions are made exactly as the API makes them (src/api/features.py build_features, then
 the model). With confirmed closures, the closure engine first recomputes the network features
@@ -66,7 +66,7 @@ class FlowRuntime:
 
         tables = self.tables
         if edits:
-            from src.features.closures import Edit, apply_edits
+            from src.scenarios.closures import Edit, apply_edits
 
             tables = apply_edits(
                 self.tables,

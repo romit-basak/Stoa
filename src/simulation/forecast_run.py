@@ -116,15 +116,16 @@ def locator(crs: Any, known: dict[str, tuple[float, float]]):
 def plan_from_spec(spec, today: dt.date, tz: str, locate, ids, tree) -> fc.EventPlan:
     """The forecast's inputs from a confirmed spec. Refuses anything unconfirmed or unknown."""
     from src.agents.event_spec import missing, resolve_times
+    from src.agents.venues import crowd_size
 
     gaps = [g for g in missing(spec) if not g.startswith(("closures", "barriers"))]
     if gaps:
         raise ValueError(f"the spec isn't ready: {gaps}")
-    crowd = spec.expected_crowd.value
-    if crowd == "sellout":
-        raise ValueError(
-            "'sellout' needs the venue's capacity from public data, not yet held"
-        )
+    # A sellout becomes the venue's listed capacity for the event's kind (configs/venues.yaml);
+    # CapacityMissing, a ValueError, when there's none: the agent asks for a number.
+    size = crowd_size(spec)
+    crowd = size.value
+    log.info("crowd %d (%s: %s)", crowd, size.source, size.evidence)
     times = resolve_times(spec, today)
 
     def node(place_v):

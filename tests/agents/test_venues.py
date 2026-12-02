@@ -112,3 +112,32 @@ def test_the_real_config_marvel_by_kind():
         crowd_size(spec(marvel, kind="concert"))
     mcg = {"label": "MCG", "osm": "way/210337258"}
     assert crowd_size(spec(mcg, kind="cricket")).value == 100024
+
+
+def test_the_forecast_plan_uses_the_capacity_and_refuses_a_concert_sellout_at_marvel():
+    import datetime as dt
+
+    from src.simulation.forecast_run import plan_from_spec
+
+    marvel = {"label": "Marvel Stadium", "osm": "way/22971441"}
+    gate = {"label": "Gate 1", "point": (144.947, -37.816)}
+    full = EventSpec.model_validate(
+        spec(marvel, kind="concert").model_dump()
+        | {
+            "date": u("2026-12-12", "12 December"),
+            "start": u("19:30", "7:30pm"),
+            "end": u("22:00", "10pm"),
+            "gates_open": u("18:00", "gates at 6pm"),
+            "gates": [u({"query": {"mention": "gates"}, "confirmed": gate}, "gates")],
+            "arrival_modes": u({"walk": 1.0}, "the ground"),
+        }
+    )
+    with pytest.raises(CapacityMissing, match="76,150"):
+        plan_from_spec(
+            full,
+            dt.date(2026, 12, 1),
+            "Australia/Melbourne",
+            None,
+            None,
+            None,
+        )

@@ -8,12 +8,12 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <style>
     :root {
-      --canvas: #EDE6F7;
-      --surface: rgba(255, 255, 255, 0.68);
-      --surface-warm: rgba(255, 255, 255, 0.76);
-      --surface-tint: rgba(235, 226, 248, 0.72);
-      --ink: #1C2430;
-      --ink-soft: #565D6D;
+      --canvas: #1D0B3B;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-warm: rgba(255, 255, 255, 0.92);
+      --surface-tint: rgba(237, 229, 250, 0.82);
+      --ink: #1C1630;
+      --ink-soft: #564D70;
       --blue: #E85D3F;
       --coral: #E85D3F;
       --coral-hover: #D44B2E;
@@ -24,11 +24,11 @@
       --emerald: #059669;
       --rose: #DC2626;
       --amber: #D97706;
-      --border: rgba(255, 255, 255, 0.86);
-      --border-soft: rgba(124, 58, 237, 0.16);
-      --hairline: rgba(124, 58, 237, 0.12);
-      --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(124, 58, 237, 0.08);
-      --shadow: 0 16px 40px rgba(68, 36, 122, 0.09), 0 2px 8px rgba(68, 36, 122, 0.05);
+      --border: rgba(255, 255, 255, 0.62);
+      --border-soft: rgba(124, 58, 237, 0.22);
+      --hairline: rgba(91, 33, 182, 0.12);
+      --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(124, 58, 237, 0.14);
+      --shadow: 0 22px 52px rgba(10, 3, 28, 0.36), 0 4px 14px rgba(10, 3, 28, 0.20);
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
@@ -38,13 +38,13 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
       color: var(--ink);
       background-color: var(--canvas);
-      /* Lively Footsteps trail motif layered over a soft-purple & warm-coral gradient canvas */
+      /* Luminous Footsteps trail motif over a dark vibrant purple gradient canvas */
       background-image:
-        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%237C3AED' fill-opacity='0.10'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E"),
-        radial-gradient(58% 50% at 10% 8%, rgba(196, 181, 253, 0.62) 0%, rgba(196, 181, 253, 0) 70%),
-        radial-gradient(52% 46% at 90% 12%, rgba(253, 186, 116, 0.45) 0%, rgba(253, 186, 116, 0) 72%),
-        radial-gradient(56% 52% at 84% 88%, rgba(216, 180, 254, 0.52) 0%, rgba(216, 180, 254, 0) 72%),
-        linear-gradient(135deg, #EFE7FA 0%, #F7F1FC 52%, #FDF2EA 100%);
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%23FFFFFF' fill-opacity='0.09'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E"),
+        radial-gradient(56% 48% at 12% 8%, rgba(147, 51, 234, 0.62) 0%, rgba(147, 51, 234, 0) 70%),
+        radial-gradient(50% 44% at 88% 12%, rgba(232, 93, 63, 0.30) 0%, rgba(232, 93, 63, 0) 70%),
+        radial-gradient(58% 54% at 82% 88%, rgba(124, 58, 237, 0.58) 0%, rgba(124, 58, 237, 0) 72%),
+        linear-gradient(135deg, #160730 0%, #34106B 48%, #531B99 100%);
       background-size: 180px 180px, auto, auto, auto, auto;
       background-attachment: fixed;
       -webkit-font-smoothing: antialiased;
@@ -56,19 +56,19 @@
     }
     .glass {
       background: var(--surface);
-      backdrop-filter: blur(24px) saturate(185%);
-      -webkit-backdrop-filter: blur(24px) saturate(185%);
+      backdrop-filter: blur(26px) saturate(190%);
+      -webkit-backdrop-filter: blur(26px) saturate(190%);
       border: 1px solid var(--border);
       border-radius: 24px;
       box-shadow: var(--shadow), var(--glass-rim);
     }
     .glass-pill {
       background: var(--surface-warm);
-      backdrop-filter: blur(18px) saturate(175%);
-      -webkit-backdrop-filter: blur(18px) saturate(175%);
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
       border: 1px solid var(--border);
       border-radius: 999px;
-      box-shadow: 0 4px 14px rgba(68, 36, 122, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      box-shadow: 0 4px 16px rgba(10, 3, 28, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.96);
     }
     header.glass {
       padding: 18px 24px; display: flex; flex-wrap: wrap; align-items: center;
@@ -339,7 +339,7 @@
       text-align: center; padding: 24px 16px; color: var(--ink-soft); font-size: 12.5px;
       border: 1px dashed rgba(124, 58, 237, 0.28); border-radius: 14px;
     }
-    footer { padding: 4px 6px; font-size: 12px; color: var(--ink-soft); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    footer { padding: 4px 6px; font-size: 12px; color: rgba(243, 232, 255, 0.86); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
     .leaflet-popup-content-wrapper {
       background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(14px);
       border-radius: 12px; box-shadow: 0 12px 28px rgba(49, 20, 96, 0.18); color: var(--ink);

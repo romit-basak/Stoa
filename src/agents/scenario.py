@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.event_spec import EventSpec
 
-ChangeKind = Literal["close", "reopen", "event_fields", "adjustment"]
+ChangeKind = Literal["close", "reopen", "add_entrance", "event_fields", "adjustment"]
 Status = Literal["pending", "confirmed", "rejected"]
 
 
@@ -27,18 +27,25 @@ class Change(BaseModel):
     summary: str = Field(description="Written by code, shown to the user to confirm")
     segment_ids: tuple[str, ...] = ()
     payload: dict[str, Any] = Field(
-        default={}, description="The validated spec for event_fields and adjustment"
+        default={},
+        description="The validated spec for event_fields and adjustment; point, label and "
+        "ref for add_entrance",
     )
     status: Status = "pending"
 
 
 class NetworkEdit(BaseModel):
-    """A confirmed close or reopen, in the order confirmed (the closure engine's Edit)."""
+    """A confirmed close, reopen or added entrance, in the order confirmed (the closure
+    engine's Edit). An entrance has the point the user confirmed on the map ([lon, lat]), its
+    label and `ref`, its link's segment id (`entrance-<n>`)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal["close", "reopen"]
-    segment_ids: tuple[str, ...]
+    kind: Literal["close", "reopen", "add_entrance"]
+    segment_ids: tuple[str, ...] = ()
+    point: tuple[float, float] | None = None
+    label: str | None = None
+    ref: str | None = None
 
 
 class Scenario(BaseModel):
@@ -69,9 +76,16 @@ class Scenario(BaseModel):
         for e in self.edits:
             if e.kind == "close":
                 out |= set(e.segment_ids)
-            else:
+            elif e.kind == "reopen":
                 out -= set(e.segment_ids)
         return out
+
+    def entrances(self) -> list[NetworkEdit]:
+        """The added entrances, in the order confirmed."""
+        return [e for e in self.edits if e.kind == "add_entrance"]
+
+    def closes_or_reopens(self) -> bool:
+        return any(e.kind in ("close", "reopen") for e in self.edits)
 
     # The UI calls these; no tool does.
     def confirm(self, change_id: str, strength: str | None = None) -> Scenario:
@@ -93,6 +107,16 @@ class Scenario(BaseModel):
             update["edits"] = [
                 *self.edits,
                 NetworkEdit(kind=c.kind, segment_ids=c.segment_ids),
+            ]
+        elif c.kind == "add_entrance":
+            update["edits"] = [
+                *self.edits,
+                NetworkEdit(
+                    kind="add_entrance",
+                    point=tuple(c.payload["point"]),
+                    label=c.payload.get("label"),
+                    ref=c.payload["ref"],
+                ),
             ]
         elif c.kind == "event_fields":
             update["event"] = EventSpec.model_validate(c.payload)
@@ -128,6 +152,30 @@ class Scenario(BaseModel):
                 "edits": [*self.edits, NetworkEdit(kind=kind, segment_ids=segment_ids)]
             }
         )
+
+    def add_entrance(
+        self, point: tuple[float, float], ref: str, label: str | None = None
+    ) -> Scenario:
+        """An entrance the user drew on the map themselves: it applies at once."""
+        edit = NetworkEdit(kind="add_entrance", point=point, label=label, ref=ref)
+        return self.model_copy(update={"edits": [*self.edits, edit]})
+
+    def remove_entrance(self, ref: str) -> Scenario:
+        """Undo an added entrance. The edit is dropped, and so are its new segments from any
+        later close or reopen; other edits keep their order."""
+        n = ref.removeprefix("entrance-")
+
+        def ours(s: str) -> bool:
+            return s == ref or s.endswith((f".e{n}a", f".e{n}b"))
+
+        edits = []
+        for e in self.edits:
+            if e.ref == ref:
+                continue
+            ids = tuple(s for s in e.segment_ids if not ours(s))
+            if e.kind == "add_entrance" or ids:
+                edits.append(e.model_copy(update={"segment_ids": ids}))
+        return self.model_copy(update={"edits": edits})
 
     def update_pending_event(self, change_id: str, payload: dict[str, Any]) -> Scenario:
         """Replace a pending event change's spec (a place confirmed before the change)."""

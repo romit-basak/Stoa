@@ -294,6 +294,14 @@ forecast_validation:
   # each route counts once per sensor.
   corridor_m: 20
   corridor_bearing_deg: 30
+  # Which segments a sensor sees. corridor: the rule above, from the matched segment's middle.
+  # screen: segments crossing a line through the sensor's surveyed position, at right angles
+  # to its segment, screen_half_width_m either side, running within corridor_bearing_deg (a
+  # counter counts people crossing a line). The corridor rule counted short footpath pieces
+  # that end near a sensor without reaching it, such as walkers turning onto the Bourke Street
+  # bridge just short of sensor 134 (1 December 2026).
+  sensor_rule: screen
+  screen_half_width_m: 20
   # Route choice can favour streets the flow model predicts are busy: a segment's cost is
   # its length x (median prediction / its prediction) ^ route_alpha, clipped to 0.25-4,
   # with predictions at this hour (a Saturday evening, event features off).
@@ -330,6 +338,14 @@ forecast_validation:
     overlap_hours: 4
     # Assumption: the crowd not on trains splits between tram and walk as in this scenario.
     rest_scenario: balanced
+  # --shares fit_split: one free split of the crowd not on trains between tram and walk,
+  # chosen on the games before split_date by the mean error over the route seeds (the noisy
+  # shortest paths take a seed; the team compares by the mean over three or more), then scored
+  # once per seed on the games after. objective: unscaled (what a planner sees) or scaled.
+  split_fit:
+    seeds: [7, 11, 23]
+    tram_shares: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    objective: unscaled
   # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
   share_scenarios:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}

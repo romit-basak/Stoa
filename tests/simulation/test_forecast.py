@@ -236,6 +236,33 @@ def test_stations_move_to_their_exit_facing_the_venue_and_busy_streets_cost_less
     assert fv.busy_factor(pred, 0.0) == {}
 
 
+def test_screen_line_counts_routes_that_cross_it_not_ones_that_end_short():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from src.simulation import forecast_validate as fv
+
+    edges = gpd.GeoDataFrame(
+        {"segment_id": ["own", "par", "stub", "cross", "far"]},
+        geometry=[
+            LineString([(0, 0), (100, 0)]),  # the sensor's segment; sensor at x = 50
+            LineString([(0, 10), (100, 10)]),  # parallel footway across the street
+            LineString(
+                [(55, 5), (90, 5)]
+            ),  # parallel piece that starts past the sensor
+            LineString([(50, -40), (50, 40)]),  # crossing the street at the sensor
+            LineString([(0, 60), (100, 60)]),  # parallel, beyond the half width
+        ],
+    )
+    sensors = pd.DataFrame({"location_id": [7], "segment_id": ["own"]})
+    seen = fv.screen_lines(edges, sensors, {7: (50.0, 2.0)}, 20, 30)[7]
+    assert seen == {"own", "par"}
+    # The corridor rule takes the stub too: it lies within 20 m of the segment's middle.
+    assert "stub" in fv.corridors(edges, sensors, 20, 30)[7]
+    # No surveyed position: the line goes through the segment's middle.
+    assert fv.screen_lines(edges, sensors, {}, 20, 30)[7] == {"own", "par"}
+
+
 def test_by_line_riders_get_off_at_their_lines_nearest_stop():
     c = cfg()
     c = {

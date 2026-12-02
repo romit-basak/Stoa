@@ -1,7 +1,8 @@
 """Check the forecast mode against past AFL games (docs/simulation/forecast.md, "Validation").
 
     python -m src.simulation.forecast_validate --model-uri <published variant folder or models:/...>
-        [--shares measured --train-counts data/raw/train_counts]
+        [--shares measured|fit_split --train-counts data/raw/train_counts]
+        [--sensor-rule screen|corridor]
 
 For every game at the venue in the configured seasons, the forecast mode simulates the crowd
 from the game's published attendance and start time, and the sensors within walking distance
@@ -11,8 +12,9 @@ are scored in the hours around the game. Per sensor-hour:
 - `background`: the flow model with the event features off;
 - `forecast`: the background plus k x the forecast mode's event walkers past the sensor.
 
-A sensor sees the walkers on its own segment and on parallel segments next to it (its
-corridor), each route counted once. The settings in `tuning` (how strongly nearer stations
+A sensor sees the walkers on its own segment and on parallel segments next to it, each route
+counted once: with `sensor_rule: screen`, the segments crossing a line through the sensor's
+surveyed position; with `corridor`, the segments near its matched segment's middle. The settings in `tuning` (how strongly nearer stations
 are preferred, when gates open, how strongly routes favour busy streets) and the factor k are
 chosen on the games before `split_date`; only the games after it are reported as the test.
 k absorbs, for example, a sensor counting one footpath while walkers fill the corridor.
@@ -24,6 +26,12 @@ With `--shares measured`, the guessed arrival scenarios give way to each game's 
 train share and station split (src/simulation/train_shares.py, from Transport Victoria's train
 passenger counts), at the setting in `chosen`, without tuning again; outputs go to
 <venue>/measured/ (scores.csv, game_shares.csv, by_sensor.csv, hours.parquet, summary.json).
+
+With `--shares fit_split`, the measured train shares stay and the rest of the crowd's split
+between tram and walk is fitted on the games before the split, over the route seeds in
+`split_fit`, and scored once per seed on the games after; outputs go to <venue>/split/
+(trials.csv, held_out.csv, by_sensor_all.csv, by_sensor_after.csv, hours.parquet,
+summary.json).
 
 Writes data/simulation/forecast_validation/<venue>/: tuning.csv (every setting on the games
 before the split), scores.csv (the chosen setting per arrival scenario, before and after),
@@ -93,6 +101,75 @@ def corridors(
             members |= set(near["segment_id"][diff <= bearing_tol])
         out[loc] = members
     return out
+
+
+def screen_lines(
+    edges,
+    sensors: pd.DataFrame,
+    points: dict[Any, tuple[float, float]],
+    half_width_m: float,
+    bearing_tol: float,
+) -> dict[Any, set[str]]:
+    """Per sensor: segments crossing its screen line and running the same way.
+
+    A counter counts people crossing a line across its footpath. The screen line runs through
+    the sensor's surveyed position, at right angles to its segment, `half_width_m` either
+    side; a segment counts if it crosses that line within `bearing_tol` degrees of the
+    sensor segment's direction. Unlike `corridors`, a short piece of footpath that ends
+    near the sensor without reaching it doesn't count, so a route that turns off at a
+    corner just short of the sensor isn't counted there. The sensor's own segment always
+    counts. Sensors with no surveyed position fall back to their segment's middle.
+    """
+    from shapely.geometry import LineString
+
+    geom = edges.set_index("segment_id").geometry
+    bear = pd.Series(bearing_deg(edges.geometry), index=edges["segment_id"].to_numpy())
+    out = {}
+    for loc, seg in zip(sensors["location_id"], sensors["segment_id"]):
+        members = {seg}
+        if seg in geom.index:
+            if loc in points:
+                px, py = points[loc]
+            else:
+                mid = geom[seg].interpolate(0.5, normalized=True)
+                px, py = mid.x, mid.y
+            b = np.radians(bear[seg])
+            dx, dy = np.cos(b) * half_width_m, -np.sin(b) * half_width_m
+            line = LineString([(px - dx, py - dy), (px + dx, py + dy)])
+            near = edges.iloc[edges.sindex.query(line, predicate="intersects")]
+            diff = np.abs(
+                (bear[near["segment_id"]].to_numpy() - bear[seg] + 90) % 180 - 90
+            )
+            members |= set(near["segment_id"][diff <= bearing_tol])
+        out[loc] = members
+    return out
+
+
+def sensor_points(crs) -> dict[Any, tuple[float, float]]:
+    """Each sensor's surveyed position in the site CRS (the City of Melbourne's table)."""
+    from src.features.sensor_match import load_sensor_locations
+    from src.ingest.common import load_config
+
+    loc = load_sensor_locations(load_config()).to_crs(crs)
+    return dict(zip(loc["location_id"], zip(loc.geometry.x, loc.geometry.y)))
+
+
+def sensor_members(edges, sensors: pd.DataFrame, vcfg: dict[str, Any], crs):
+    """The segments each sensor sees, by the rule in `sensor_rule`."""
+    rule = vcfg.get("sensor_rule", "corridor")
+    if rule == "screen":
+        return screen_lines(
+            edges,
+            sensors,
+            sensor_points(crs),
+            vcfg["screen_half_width_m"],
+            vcfg["corridor_bearing_deg"],
+        )
+    if rule == "corridor":
+        return corridors(
+            edges, sensors, vcfg["corridor_m"], vcfg["corridor_bearing_deg"]
+        )
+    raise ValueError(f"unknown sensor_rule {rule!r}: screen or corridor")
 
 
 def sensor_routes(
@@ -292,11 +369,48 @@ def busy_factor(pred: pd.Series, alpha: float) -> dict[str, float]:
     return (np.clip((p.median() / p) ** alpha, 0.25, 4.0)).to_dict()
 
 
+def split_modes(vcfg: dict[str, Any]) -> list[str]:
+    """The modes that share the crowd not on trains (the rest_scenario's other modes)."""
+    sc = vcfg["share_scenarios"][vcfg["measured_shares"]["rest_scenario"]]
+    return [m for m in sc if m != "train"]
+
+
+def rest_ratio(vcfg: dict[str, Any]) -> dict[str, float]:
+    """The rest_scenario's split of the crowd not on trains."""
+    sc = vcfg["share_scenarios"][vcfg["measured_shares"]["rest_scenario"]]
+    rest = {m: v for m, v in sc.items() if m != "train"}
+    return {m: v / sum(rest.values()) for m, v in rest.items()}
+
+
+def filled_shares(
+    g: pd.DataFrame, vcfg: dict[str, Any], tz: str, split, counts_dir
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Measured shares per game, with the median of the measured games before the split
+    filled in where a game has none. Returns (measured, filled, median, measured-before)."""
+    mcfg = vcfg["measured_shares"]
+    d = Path(counts_dir or REPO_ROOT / mcfg["train_counts"])
+    sh = measured_game_shares(g, vcfg, tz, d)
+    cols = [c for c in sh.columns if c.startswith(("train_", "split_"))]
+    pre = sh["measured"] & (g["start"] < split).to_numpy()
+    med = sh.loc[pre, cols].median()
+    filled = sh.copy()
+    filled.loc[~sh["measured"], cols] = med.to_numpy()
+    log.info(
+        "%d of %d games measured (%d before the split); median shares %s",
+        int(sh["measured"].sum()),
+        len(sh),
+        int(pre.sum()),
+        med.round(3).to_dict(),
+    )
+    return sh, filled, med, pre
+
+
 def run(
     model_uri: str,
     variant: str = "rich",
     shares_mode: str = "scenarios",
     counts_dir=None,
+    sensor_rule: str | None = None,
 ) -> dict[str, Any]:
     from src.api import model as model_mod
     from src.api.features import SiteTables, build_features
@@ -306,6 +420,8 @@ def run(
 
     s = fr.settings()
     fcfg, vcfg = s["forecast"], s["forecast_validation"]
+    if sensor_rule:
+        vcfg["sensor_rule"] = sensor_rule
     tables = SiteTables.load(None)  # the training site
     site = tables.site
     tz = load_config()["sites"][site]["timezone"]
@@ -340,9 +456,7 @@ def run(
     sensors = sm[sm["segment_id"].isin(near["segment_id"])][
         ["location_id", "segment_id"]
     ]
-    corridor = corridors(
-        edges, sensors, vcfg["corridor_m"], vcfg["corridor_bearing_deg"]
-    )
+    corridor = sensor_members(edges, sensors, vcfg, crs)
     log.info("%d sensors within %d m", len(sensors), vcfg["sensor_radius_m"])
 
     g = games(
@@ -467,22 +581,19 @@ def run(
         )
         return evaluate(routes, lambda gi: unit, lambda gi: unit, gates_open, cfg)
 
-    def score_measured(sh, decay, gates_open, alpha):
-        """Train walkers per game from its measured train share and station split; the
-        rest of the crowd by tram and on foot in the rest_scenario's ratio."""
+    def measured_parts(decay, gates_open, alpha, seed=None):
+        """Routes from the measured stations and the tram and walk access points, with each
+        route's within-mode weight, computed once per setting and route seed."""
         mcfg = vcfg["measured_shares"]
         cfg = {**fcfg, "distance_decay_m": decay}
-        rest = {
-            m: v
-            for m, v in vcfg["share_scenarios"][mcfg["rest_scenario"]].items()
-            if m != "train"
-        }
-        rest = {m: v / sum(rest.values()) for m, v in rest.items()}
+        if seed is not None:
+            cfg["seed"] = int(seed)
+        modes = split_modes(vcfg)
         t0 = g["start"].iloc[0]
         template = fc.EventPlan(
             crowd=1.0,
             gate_nodes=gate_nodes,
-            shares=rest,
+            shares=dict.fromkeys(modes, 1 / len(modes)),
             gates_open=t0 - pd.Timedelta(minutes=gates_open),
             start=t0,
             end=t0 + pd.Timedelta(hours=vcfg["game_hours"]),
@@ -509,23 +620,55 @@ def run(
         )
         f = within_destination(routes, cfg["length_beta"])
         dest = np.array([r.destination for r in routes])
-        rest_w = {p.name: p.weight for p in others}
-        base_rest = np.array([rest_w.get(d, 0.0) for d in dest]) * f
-        at = {name: f * (dest == stem) for name, stem in stems.items()}
+        # Each access point's share of its own mode (the template gave every mode 1 / n).
+        within = {p.name: (p.mode, p.weight * len(modes)) for p in others}
+        by_mode = {
+            m: np.array(
+                [
+                    within[d][1] if d in within and within[d][0] == m else 0.0
+                    for d in dest
+                ]
+            )
+            * f
+            for m in modes
+        }
+        return {
+            "routes": sensor_routes(routes, corridor),
+            "full_routes": routes,
+            "cfg": cfg,
+            "by_mode": by_mode,
+            "at": {name: f * (dest == stem) for name, stem in stems.items()},
+            "gates_open": gates_open,
+        }
+
+    def score_measured(sh, decay, gates_open, alpha, rest=None, parts=None):
+        """Train walkers per game from its measured train share and station split; the
+        rest of the crowd by tram and on foot in the ratio `rest` (mode -> share of the
+        rest), by default the rest_scenario's."""
+        mcfg = vcfg["measured_shares"]
+        parts = parts or measured_parts(decay, gates_open, alpha)
+        rest = rest or rest_ratio(vcfg)
+        base_rest = sum(rest[m] * parts["by_mode"][m] for m in rest)
+        stems = mcfg["stations"]
 
         def unit(gi, way):
             row = sh.iloc[gi]
             u = (1 - row[f"train_{way}"]) * base_rest
             for name in stems:
-                u = u + row[f"train_{way}"] * row[f"split_{way}:{name}"] * at[name]
+                u = (
+                    u
+                    + row[f"train_{way}"]
+                    * row[f"split_{way}:{name}"]
+                    * parts["at"][name]
+                )
             return u
 
         return evaluate(
-            sensor_routes(routes, corridor),
+            parts["routes"],
             lambda gi: unit(gi, "in"),
             lambda gi: unit(gi, "out"),
-            gates_open,
-            cfg,
+            parts["gates_open"],
+            parts["cfg"],
         )
 
     def metrics(t, before, part, games_mask=None):
@@ -551,6 +694,20 @@ def run(
             f"{part}_sensor_hours": int(m.sum()),
         }
 
+    if shares_mode == "fit_split":
+        return split_run(
+            g,
+            vcfg,
+            tz,
+            split,
+            counts_dir,
+            measured_parts,
+            score_measured,
+            metrics,
+            model.label,
+            len(sensors),
+            s,
+        )
     if shares_mode == "measured":
         return measured_run(
             g,
@@ -653,21 +810,8 @@ def measured_run(
     - measured: each game's own measured shares, the median where it has none.
     The medians are over measured games before the split.
     """
-    mcfg = vcfg["measured_shares"]
-    d = Path(counts_dir or REPO_ROOT / mcfg["train_counts"])
-    sh = measured_game_shares(g, vcfg, tz, d)
+    sh, filled, med, pre = filled_shares(g, vcfg, tz, split, counts_dir)
     cols = [c for c in sh.columns if c.startswith(("train_", "split_"))]
-    pre = sh["measured"] & (g["start"] < split).to_numpy()
-    med = sh.loc[pre, cols].median()
-    filled = sh.copy()
-    filled.loc[~sh["measured"], cols] = med.to_numpy()
-    log.info(
-        "%d of %d games measured (%d before the split); median shares %s",
-        int(sh["measured"].sum()),
-        len(sh),
-        int(pre.sum()),
-        med.round(3).to_dict(),
-    )
     balanced = vcfg["share_scenarios"]["balanced"]
     split_only = filled.copy()
     for way in ("in", "out"):
@@ -746,6 +890,141 @@ def measured_run(
     return summary
 
 
+def by_sensor_table(hours: dict[Any, pd.DataFrame], mask=None) -> pd.DataFrame:
+    """Per sensor: observed extra traffic over the background and walkers (unscaled), means
+    over sensor-hours, averaged over the runs in `hours`; `mask` picks rows (e.g. after
+    the split)."""
+    parts = []
+    for t in hours.values():
+        sub = t if mask is None else t[mask(t)]
+        parts.append(
+            sub.assign(uplift=sub["pedestriancount"] - sub["background"])
+            .groupby("location_id")[["uplift", "walkers"]]
+            .mean()
+        )
+    out = pd.concat(parts).groupby(level=0).mean()
+    out["ratio"] = out["walkers"] / out["uplift"].clip(lower=1.0)
+    return out.round(2)
+
+
+def split_run(
+    g,
+    vcfg,
+    tz,
+    split,
+    counts_dir,
+    measured_parts,
+    score_measured,
+    metrics,
+    label,
+    n_sensors,
+    s,
+) -> dict[str, Any]:
+    """Fit the split of the crowd not on trains between tram and walk, per route seed.
+
+    Every game gets its measured train shares (the median where unmeasured), at the setting
+    in `chosen`. For each seed in `split_fit.seeds` and each tram share in
+    `split_fit.tram_shares`, the games before the split are scored; the share with the
+    lowest mean error over the seeds (`split_fit.objective`) is chosen, and only then are
+    the games after the split scored, once per seed at that share.
+    """
+    fit = vcfg["split_fit"]
+    modes = split_modes(vcfg)
+    if sorted(modes) != ["tram", "walk"]:
+        raise ValueError(
+            f"split_fit needs tram and walk as the other modes, not {modes}"
+        )
+    _, filled, med, _ = filled_shares(g, vcfg, tz, split, counts_dir)
+    ch = vcfg["chosen"]
+    setting = (ch["distance_decay_m"], ch["gates_open_minutes"], ch["route_alpha"])
+    objective = {
+        "unscaled": "before_log_mae_forecast_unscaled",
+        "scaled": "before_log_mae_forecast",
+    }[fit["objective"]]
+
+    trials, parts_by_seed = [], {}
+    for seed in fit["seeds"]:
+        parts = parts_by_seed[seed] = measured_parts(*setting, seed=seed)
+        for p in fit["tram_shares"]:
+            t, k, before = score_measured(
+                filled, *setting, rest={"tram": p, "walk": 1 - p}, parts=parts
+            )
+            row = {"seed": seed, "tram_share": p, "scale": k}
+            row.update(metrics(t, before, "before"))
+            trials.append(row)
+            log.info(
+                "seed %s tram %.2f: scale %.4f, before %.4f scaled, %.4f unscaled",
+                seed,
+                p,
+                k,
+                row["before_log_mae_forecast"],
+                row["before_log_mae_forecast_unscaled"],
+            )
+    trials = pd.DataFrame(trials)
+    curve = trials.groupby("tram_share")[objective].mean()
+    chosen = float(curve.idxmin())
+    per_seed = trials.loc[trials.groupby("seed")[objective].idxmin()][
+        ["seed", "tram_share", "scale", objective]
+    ]
+    log.info("chosen tram share %.2f; per seed %s", chosen, per_seed.to_dict("records"))
+
+    # The games after the split, scored once per seed at the chosen share.
+    held, hours = [], {}
+    for seed, parts in parts_by_seed.items():
+        t, k, before = score_measured(
+            filled, *setting, rest={"tram": chosen, "walk": 1 - chosen}, parts=parts
+        )
+        hours[seed] = t
+        held.append(
+            {
+                "seed": seed,
+                "tram_share": chosen,
+                "scale": k,
+                **metrics(t, before, "before"),
+                **metrics(t, before, "after"),
+            }
+        )
+    held = pd.DataFrame(held)
+    sensors_all = by_sensor_table(hours)
+    sensors_after = by_sensor_table(hours, lambda t: t["hour"] >= split)
+
+    dest = REPO_ROOT / s["output_dir"] / "forecast_validation" / vcfg["venue"] / "split"
+    dest.mkdir(parents=True, exist_ok=True)
+    trials.to_csv(dest / "trials.csv", index=False)
+    held.to_csv(dest / "held_out.csv", index=False)
+    sensors_all.to_csv(dest / "by_sensor_all.csv")
+    sensors_after.to_csv(dest / "by_sensor_after.csv")
+    hours[fit["seeds"][0]].to_parquet(dest / "hours.parquet", index=False)
+    cols = [
+        "scale",
+        "after_log_mae_model",
+        "after_log_mae_background",
+        "after_log_mae_forecast",
+        "after_log_mae_forecast_unscaled",
+        "after_corr_uplift_walkers",
+    ]
+    summary = {
+        "model": label,
+        "sensors": n_sensors,
+        "games": len(g),
+        "sensor_rule": vcfg.get("sensor_rule", "corridor"),
+        "chosen_setting": ch,
+        "median_shares_before_split": med.round(4).to_dict(),
+        "objective": objective,
+        "tram_share_chosen": chosen,
+        "tram_share_per_seed": per_seed.round(4).to_dict("records"),
+        "held_out_mean": held[cols].mean().round(4).to_dict(),
+        "held_out_min": held[cols].min().round(4).to_dict(),
+        "held_out_max": held[cols].max().round(4).to_dict(),
+        "max_sensor_ratio_all": float(sensors_all["ratio"].max()),
+        "max_sensor_ratio_after": float(sensors_after["ratio"].max()),
+    }
+    (dest / "summary.json").write_text(
+        json.dumps(summary, indent=2, default=str) + "\n"
+    )
+    return summary
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
@@ -755,16 +1034,26 @@ def main() -> None:
     ap.add_argument("--variant", default="rich")
     ap.add_argument(
         "--shares",
-        choices=["scenarios", "measured"],
+        choices=["scenarios", "measured", "fit_split"],
         default="scenarios",
-        help="tune over the guessed scenarios, or use measured train shares at `chosen`",
+        help="tune over the guessed scenarios, use measured train shares at `chosen`, "
+        "or fit the tram and walk split on top of them (split_fit)",
     )
     ap.add_argument(
         "--train-counts", default=None, help="folder of train counts (Parquet)"
     )
+    ap.add_argument(
+        "--sensor-rule",
+        choices=["screen", "corridor"],
+        default=None,
+        help="override forecast_validation.sensor_rule",
+    )
     args = ap.parse_args()
-    summary = run(args.model_uri, args.variant, args.shares, args.train_counts)
-    print(json.dumps({k: summary[k] for k in ("chosen", "scores")}, indent=2))
+    summary = run(
+        args.model_uri, args.variant, args.shares, args.train_counts, args.sensor_rule
+    )
+    keys = ("chosen", "scores") if "scores" in summary else tuple(summary)
+    print(json.dumps({k: summary[k] for k in keys}, indent=2, default=str))
 
 
 if __name__ == "__main__":

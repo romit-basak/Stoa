@@ -208,8 +208,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--area", required=True, help="an area in configs/viewshed.yaml")
     ap.add_argument("--out-dir", default=None, help="default links.out_dir")
+    ap.add_argument("--config", default=None, help="default configs/viewshed.yaml")
     args = ap.parse_args()
-    meta = build_links(args.area, out_dir=Path(args.out_dir) if args.out_dir else None)
+    cfg = viewshed_config(Path(args.config)) if args.config else None
+    meta = build_links(
+        args.area, cfg, out_dir=Path(args.out_dir) if args.out_dir else None
+    )
     print(
         json.dumps(
             {k: meta[k] for k in ("surface", "eyes", "faces", "timings_s")}, indent=1

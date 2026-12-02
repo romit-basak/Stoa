@@ -330,27 +330,7 @@ def create_app(
         tables: SiteTables = state["tables"]
         st = storefront_tables_()
 
-        def predict(segment_ids: list[str], hours: list[pd.Timestamp]) -> pd.DataFrame:
-            known = [s for s in segment_ids if s in tables.segments.index]
-            if not known:
-                return pd.DataFrame(
-                    columns=["segment_id", "hour", "predicted", "lower", "upper"]
-                )
-            rows, x, _ = build_features(
-                tables, known, hours, weather_for(hours), req.variant
-            )
-            out = m.predict(x)
-            return pd.DataFrame(
-                {
-                    "segment_id": rows["segment_id"].to_numpy(),
-                    "hour": pd.to_datetime(rows["ts_local"])
-                    .dt.tz_localize(None)
-                    .to_numpy(),
-                    "predicted": out["predicted"].to_numpy(),
-                    "lower": out["lower"].to_numpy(),
-                    "upper": out["upper"].to_numpy(),
-                }
-            )
+        predict = storefronts.model_predictor(tables, m, weather_for, req.variant)
 
         st_ = tables.steepness
         try:

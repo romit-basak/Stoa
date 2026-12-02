@@ -24,6 +24,7 @@ import datetime as dt
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -96,16 +97,23 @@ class StorefrontTables:
 
     @classmethod
     def load(cls, site: str, cfg: dict[str, Any] | None = None) -> StorefrontTables:
+        """The area `serving.<site>` names, from links.out_dir."""
         from src.viewshed.surface import viewshed_config
 
         cfg = cfg or viewshed_config()
         area = cfg["serving"][site]
         base = REPO_ROOT / cfg["links"]["out_dir"]
-        d = base / area
+        return cls.from_dir(
+            site, area, base / area, base / site / "direction_splits.parquet", cfg
+        )
+
+    @classmethod
+    def from_dir(
+        cls, site: str, area: str, d: Path, splits_path: Path, cfg: dict[str, Any]
+    ) -> StorefrontTables:
         if not (d / "visibility_links.parquet").exists():
             raise FileNotFoundError(f"no visibility links for {area} in {d}")
         meta = json.loads((d / "links_meta.json").read_text())
-        splits_path = base / site / "direction_splits.parquet"
         splits = (
             pd.read_parquet(splits_path)
             if splits_path.exists()
@@ -129,6 +137,39 @@ class StorefrontTables:
 
         t = Transformer.from_crs(4326, self.crs, always_xy=True)
         return t.transform(lon, lat)
+
+
+def model_predictor(
+    tables: Any,
+    model: Any,
+    weather_for: Callable[[list[pd.Timestamp]], pd.DataFrame],
+    variant: str,
+) -> Callable[[list[str], list[pd.Timestamp]], pd.DataFrame]:
+    """predict(segment_ids, hours) with the flow model, built as /predict builds features.
+    Segments the site's tables don't hold are left out."""
+    from src.api.features import build_features
+
+    def predict(segment_ids: list[str], hours: list[pd.Timestamp]) -> pd.DataFrame:
+        known = [s for s in segment_ids if s in tables.segments.index]
+        if not known:
+            return pd.DataFrame(
+                columns=["segment_id", "hour", "predicted", "lower", "upper"]
+            )
+        rows, x, _ = build_features(tables, known, hours, weather_for(hours), variant)
+        out = model.predict(x)
+        return pd.DataFrame(
+            {
+                "segment_id": rows["segment_id"].to_numpy(),
+                "hour": pd.to_datetime(rows["ts_local"])
+                .dt.tz_localize(None)
+                .to_numpy(),
+                "predicted": out["predicted"].to_numpy(),
+                "lower": out["lower"].to_numpy(),
+                "upper": out["upper"].to_numpy(),
+            }
+        )
+
+    return predict
 
 
 def segment_labels(site: str) -> Callable[[str], str]:

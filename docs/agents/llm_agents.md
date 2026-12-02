@@ -51,7 +51,7 @@ The event spec matches the shape of `configs/events.yaml`, so an event typed in 
 | `venue` | OSM object | yes | Confirmed on the map. Named venues resolve through the `venues` table in `configs/events.yaml` |
 | `date` | local date | yes | |
 | `gates_open`, `start`, `end` | local times | yes | Relative times ("90 minutes before") are resolved by code from `start`, not by the LLM |
-| `expected_crowd` | integer, or a category such as `sellout` | yes | How many walkers the forecast simulates. A category needs the venue's capacity from public data; if there is none, ask |
+| `expected_crowd` | integer, or `sellout` | yes | How many walkers the forecast simulates. A sellout becomes the venue's listed capacity for the event's kind, from public data (see below); if there is none, ask |
 | `gates` | list of OSM objects or map points | yes | Confirmed on the map. Where walkers arrive and leave from |
 | `arrival_modes` | shares by mode | yes | Where walkers come from (stations, stops, parking, drop-offs). If the user doesn't know, a labelled site default with a public source (none sourced yet) |
 | `parking`, `rideshare` | map points | no | |
@@ -86,6 +86,10 @@ Code does the arithmetic. Relative times ("gates open 90 minutes before") and re
 The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. So they're required, and the kind isn't. That needs the walkers' forecast mode (build plan, Part 1 step 4), because today they only reconstruct past nights from sensor counts.
 
 The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is empty until it's derived from Melbourne data. Until then, applying an adjustment raises `EffectTableMissing`.
+
+### Sellout crowds
+
+A sellout is read as the confirmed venue's listed capacity for the event's kind. `crowd_size` in `src/agents/venues.py` finds the venue by its OSM object in `configs/events.yaml` and its capacities in `configs/venues.yaml`, and returns the number with `source: public_data`. The evidence names the venue, the configuration and the source page. Each capacity is what its source says, never an average or an estimate, and some apply only to some kinds: Marvel Stadium's 53,343 seats are for AFL, and its 47,000 for cricket and rectangular-field games. When no capacity fits the venue and kind, the forecast refuses the sellout and the agent asks for a number. That includes concerts at Marvel, whose record crowd of 76,150 is well above any listed capacity, and streets and open spaces, which have none. A listed capacity is still an approximation: a sold-out event's real attendance depends on standing room and how the stage or field is set up.
 
 ### Conversation flow
 

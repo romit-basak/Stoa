@@ -23,6 +23,18 @@ Everything is recomputed with the training code, on the edited graph:
 
 Closed segments keep their rows, so their ids stay valid, but they're cut from the graph. The
 caller reports them as closed instead of predicting them.
+
+Adding an entrance works the same way. The user confirms a point on the map; it joins the
+walking network by a new link, the way the pipeline joins mapped entrances
+(graph.routing_graph, configs/features.yaml `entrances`): to the nearest node within
+`node_snap_m`, else to the nearest path within `max_link_m`, which is split in two at the
+closest point. The link and the pieces get new ids (`entrance-<n>`, `<segment>.e<n>a` and
+`<segment>.e<n>b`) that can't collide with OSM ones; a split segment keeps its row, like a
+closed one, and is out of the graph. The recompute is the same: the metric kernels on the
+sources within the radius of the edit, on both graphs, and the counts on the whole edited
+graph. The new segments take the features that don't depend on the network (surroundings,
+slope, shade) from the path they join, and the link takes that path's surface and lighting;
+its other tags are a footway's.
 """
 
 from __future__ import annotations
@@ -44,10 +56,13 @@ import pandas as pd
 from numba import njit, prange
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
+from shapely import STRtree
+from shapely.geometry import LineString, Point
+from shapely.ops import substring
 
 from src.api.features import SiteTables, UnknownSegments
 from src.features.common import load_features_config, log, site_settings
-from src.features.graph import node_table
+from src.features.graph import axial_bearing, node_table
 from src.features.network_metrics import (
     _dual_chunk,
     _primal_chunk,
@@ -56,6 +71,7 @@ from src.features.network_metrics import (
     primal_csr,
 )
 from src.ingest.common import REPO_ROOT, load_config
+from src.scenarios.new_ids import ENTRANCE_ID, is_new_id, piece_ids
 
 PRIMAL = [
     "betweenness",
@@ -79,10 +95,50 @@ MIN_REACH = 10  # as primal_metrics and angular_metrics (their defaults)
 
 @dataclass(frozen=True)
 class Edit:
-    """One confirmed change to the walking network."""
+    """One confirmed change to the walking network.
 
-    kind: Literal["close", "reopen"]
-    segment_ids: tuple[str, ...]
+    `close` and `reopen` take segment ids. `add_entrance` takes the point the user confirmed
+    on the map (`point`, [lon, lat]) and `ref`, the new link's segment id (`entrance-<n>`).
+    """
+
+    kind: Literal["close", "reopen", "add_entrance"]
+    segment_ids: tuple[str, ...] = ()
+    point: tuple[float, float] | None = None
+    ref: str | None = None
+    label: str | None = None
+
+
+# The link's own tags; everything else that doesn't depend on the network comes from the path
+# it joins. Nearly every footway in the graph has sidewalk_state "no".
+LINK_TAGS: dict[str, Any] = {
+    "highway": "footway",
+    "name": None,
+    "footway": None,
+    "sidewalk": None,
+    "crossing": None,
+    "bridge": None,
+    "tunnel": None,
+    "covered": None,
+    "indoor": None,
+    "layer": None,
+    "level": None,
+    "width": None,
+    "width_m": np.nan,
+    "sidewalk_state": "no",
+    "is_steps": False,
+    "is_crossing": False,
+    "is_sidewalk": False,
+    "is_indoor": False,
+    "is_inferred": False,
+    "is_area_edge": False,
+    "is_detected": False,
+    "in_metric_graph": True,
+}
+MIN_LINK_M = 1.0  # a point on the path itself still gets a link this long
+
+
+class EntranceTooFar(ValueError):
+    """No open walkable path near enough to join an entrance to."""
 
 
 @dataclass
@@ -96,19 +152,234 @@ class EditedTables(SiteTables):
         )
     )
     notes: list[str] = field(default_factory=list)
+    # New segments (entrance links and the pieces of split segments): segment_id, kind
+    # ('link' or 'piece'), entrance, template (the stored segment whose surroundings it
+    # takes), label, geometry in the site's CRS. Each has a row in `segments`.
+    added: gpd.GeoDataFrame | None = None
+    # Segments split by an entrance -> their two pieces. A split segment keeps its row but is
+    # out of the graph, like a closed one.
+    split: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    @property
+    def removed(self) -> frozenset[str]:
+        """Segments with a row but out of the graph: closed or split."""
+        return frozenset(self.closed | set(self.split))
 
 
 def closed_after(edits: Sequence[Edit]) -> frozenset[str]:
-    """The segments closed once the edits are applied in order."""
+    """The segment ids closed once the edits are applied in order, as the user gave them
+    (a split segment's pieces are resolved by `network_after`)."""
     closed: set[str] = set()
     for e in edits:
         if e.kind == "close":
             closed |= set(e.segment_ids)
         elif e.kind == "reopen":
             closed -= set(e.segment_ids)
-        else:
+        elif e.kind != "add_entrance":
             raise ValueError(f"unknown edit kind {e.kind!r}")
     return frozenset(closed)
+
+
+# --------------------------------------------------------------------------------------------
+# The network after the edits, without features (fast: the agent's routes use it too)
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class NetworkState:
+    """Which segments the edits close or split, and the new segments and nodes."""
+
+    closed: frozenset[str]
+    split: dict[str, tuple[str, str]]
+    added: (
+        gpd.GeoDataFrame
+    )  # the stored edges' columns plus kind, entrance, template, label
+    nodes: gpd.GeoDataFrame  # new nodes: node_id, geometry
+
+    @property
+    def removed(self) -> frozenset[str]:
+        return frozenset(self.closed | set(self.split))
+
+    def in_graph(self) -> gpd.GeoDataFrame:
+        """The new segments still in the graph (not closed or split again)."""
+        return self.added[~self.added["segment_id"].isin(self.removed)]
+
+    def leaves(self, segment_id: str) -> list[str]:
+        """A segment's current pieces (itself if it wasn't split)."""
+        if segment_id in self.split:
+            return [x for p in self.split[segment_id] for x in self.leaves(p)]
+        return [segment_id]
+
+    def entrances(self) -> dict[str, str]:
+        """Each entrance's link id -> the segment it joins (a piece if it split one)."""
+        links = self.added[self.added["kind"] == "link"]
+        return dict(zip(links["segment_id"], links["joins"]))
+
+
+def entrance_settings(fcfg: dict[str, Any]) -> dict[str, float]:
+    """node_snap_m and max_link_m from configs/features.yaml `entrances` (graph.routing_graph)."""
+    e = fcfg.get("entrances", {})
+    return {
+        "node_snap_m": float(e.get("node_snap_m", 10)),
+        "max_link_m": float(e.get("max_link_m", 30)),
+    }
+
+
+def network_after(
+    edges: gpd.GeoDataFrame,
+    edits: Sequence[Edit],
+    settings: dict[str, float],
+    attachable: np.ndarray | None = None,
+    point_crs: Any = 4326,
+    tree: STRtree | None = None,
+) -> NetworkState:
+    """Apply the edits in order to the stored graph's structure.
+
+    `edges` is the stored graph (site CRS). An entrance joins only an open segment that
+    `attachable` marks (the API's segments in the metric graph, so the link is in both
+    graphs), or a piece of one. Points are [lon, lat] in `point_crs` (None: already in the
+    edges' CRS). Unknown ids raise UnknownSegments; a point too far from any open path raises
+    EntranceTooFar. `tree` is an STRtree over `edges.geometry`, to reuse between calls.
+    """
+    ids = edges["segment_id"].to_numpy()
+    pos = pd.Series(np.arange(len(ids)), index=ids)
+    att = np.ones(len(ids), dtype=bool) if attachable is None else attachable
+    tree = tree if tree is not None else STRtree(list(edges.geometry))
+    closed: set[str] = set()
+    split: dict[str, tuple[str, str]] = {}
+    new: dict[str, dict[str, Any]] = {}
+    nodes: list[tuple[int, Point]] = []
+
+    def leaves(s: str) -> list[str]:
+        if s in split:
+            return [x for p in split[s] for x in leaves(p)]
+        return [s]
+
+    def row(s: str) -> dict[str, Any]:
+        return new[s] if s in new else edges.iloc[int(pos[s])].to_dict()
+
+    for e in edits:
+        if e.kind in ("close", "reopen"):
+            unknown = [s for s in e.segment_ids if s not in pos.index and s not in new]
+            if unknown:
+                raise UnknownSegments(unknown)
+            hit = {x for s in e.segment_ids for x in leaves(s)}
+            closed = closed | hit if e.kind == "close" else closed - hit
+            continue
+        if e.kind != "add_entrance":
+            raise ValueError(f"unknown edit kind {e.kind!r}")
+        if e.point is None or e.ref is None or not ENTRANCE_ID.match(e.ref):
+            raise ValueError("add_entrance needs a point and a ref 'entrance-<n>'")
+        if e.ref in new or e.ref in pos.index:
+            raise ValueError(f"{e.ref} is already in the network")
+        p = Point(e.point)
+        if point_crs is not None:
+            p = gpd.GeoSeries([p], crs=point_crs).to_crs(edges.crs).iloc[0]
+        reach = max(settings["node_snap_m"], settings["max_link_m"])
+        cands = [
+            ids[i]
+            for i in tree.query(p.buffer(reach))
+            if att[i] and ids[i] not in closed and ids[i] not in split
+        ]
+        cands += [
+            s
+            for s, r in new.items()
+            if r["kind"] == "piece" and s not in closed and s not in split
+        ]
+        if not cands:
+            raise EntranceTooFar(
+                f"no open walkable path within {settings['max_link_m']:.0f} m of that point"
+            )
+        geoms = {s: row(s)["geometry"] for s in cands}
+        # The nearest node first, as graph.routing_graph joins entrances.
+        ends = []
+        for s in cands:
+            r, g = row(s), geoms[s]
+            ends += [(Point(g.coords[0]), r["u"], s), (Point(g.coords[-1]), r["v"], s)]
+        dists = [(p.distance(pt), str(s), int(n), pt) for pt, n, s in ends]
+        d_node, s_node, n_node, pt_node = min(dists, key=lambda t: t[:3])
+        if d_node <= settings["node_snap_m"]:
+            target, end, joins = n_node, pt_node, s_node
+        else:
+            d_seg, joins = min((geoms[s].distance(p), str(s)) for s in cands)
+            if d_seg > settings["max_link_m"]:
+                raise EntranceTooFar(
+                    f"that point is {d_seg:.0f} m from the nearest open walkable path; "
+                    f"an entrance joins one within {settings['max_link_m']:.0f} m"
+                )
+            line, parent = geoms[joins], row(joins)
+            frac = line.project(p, normalized=True)
+            if frac <= 0.0 or frac >= 1.0:
+                at_u = frac <= 0.0
+                target = int(parent["u"] if at_u else parent["v"])
+                end = Point(line.coords[0] if at_u else line.coords[-1])
+            else:
+                target = -(len(nodes) + 1)
+                end = line.interpolate(frac, normalized=True)
+                nodes.append((target, end))
+                pieces = piece_ids(joins, e.ref)
+                for k, (pid, f0, f1, a, b) in enumerate(
+                    (
+                        (pieces[0], 0.0, frac, int(parent["u"]), target),
+                        (pieces[1], frac, 1.0, target, int(parent["v"])),
+                    )
+                ):
+                    g = substring(line, f0, f1, normalized=True)
+                    new[pid] = {
+                        **parent,
+                        "segment_id": pid,
+                        "u": a,
+                        "v": b,
+                        "geometry": g,
+                        "length_m": g.length,
+                        "kind": "piece",
+                        "entrance": e.ref,
+                        "template": parent.get("template") or joins,
+                        "label": e.label,
+                        "joins": None,
+                        "part": k,
+                    }
+                split[joins] = pieces
+                joins = pieces[0]
+        entrance_node = -(len(nodes) + 1)
+        nodes.append((entrance_node, p))
+        link = LineString([p, end])
+        base = row(joins)
+        new[e.ref] = {
+            **base,
+            **LINK_TAGS,
+            "segment_id": e.ref,
+            "way_id": -1,
+            "k": 0,
+            "u": entrance_node,
+            "v": int(target),
+            "geometry": link,
+            "length_m": max(link.length, MIN_LINK_M),
+            "bearing_deg": axial_bearing(list(link.coords)) if link.length > 0 else 0.0,
+            "kind": "link",
+            "entrance": e.ref,
+            "template": base.get("template") or joins,
+            "label": e.label,
+            "joins": joins,
+            "part": None,
+        }
+    cols = [*edges.columns, "kind", "entrance", "template", "label", "joins", "part"]
+    added = gpd.GeoDataFrame(
+        [{c: r.get(c) for c in cols} for r in new.values()],
+        columns=cols,
+        geometry="geometry",
+        crs=edges.crs,
+    )
+    if len(added):
+        added["u"] = added["u"].astype("int64")
+        added["v"] = added["v"].astype("int64")
+        added["length_m"] = added["length_m"].astype("float64")
+    node_gdf = gpd.GeoDataFrame(
+        {"node_id": np.array([n for n, _ in nodes], dtype="int64")},
+        geometry=[g for _, g in nodes],
+        crs=edges.crs,
+    )
+    return NetworkState(frozenset(closed), split, added, node_gdf)
 
 
 # --------------------------------------------------------------------------------------------
@@ -182,27 +453,85 @@ def metric_updates(
     the changed rows of `stored` (index = row position) with every metric column, new values
     in place. Closed rows aren't returned.
     """
-    if not closed.any():
-        return stored.iloc[0:0]
+    return network_updates(metric_edges, closed, None, stored, radii)[0]
+
+
+_GRAPH_COLS = ["segment_id", "u", "v", "length_m", "geometry"]
+
+
+def network_updates(
+    metric_edges: gpd.GeoDataFrame,
+    removed: np.ndarray,
+    added: gpd.GeoDataFrame | None,
+    stored: pd.DataFrame,
+    radii: Sequence[int],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """New network-metric values after removing segments and adding new ones.
+
+    `metric_edges` is the metric graph as network_metrics sees it (rows 0..n-1), `removed` a
+    boolean mask over it (closed segments and segments split by an entrance), `added` the new
+    segments (segment_id, u, v, length_m, geometry; node ids may be new), `stored` the stored
+    metric columns (float64, same row order as metric_edges).
+
+    Returns the changed rows of `stored` (index = row position, removed rows left out) with
+    new values in place, and every metric column for each added segment (index = its id).
+
+    A source's search stops at the radius, so only sources within the radius of an edit can
+    change what they add: the ends of removed segments and the existing nodes the new ones
+    join. Distances are taken on both graphs (an addition can bring nodes nearer), and new
+    nodes are always sources. The kernels run on those sources on the stored graph and on the
+    edited one; the difference goes onto betweenness and choice, and the per-source measures
+    come from the edited run.
+    """
+    if added is None:
+        added = gpd.GeoDataFrame(columns=_GRAPH_COLS, geometry="geometry")
+    cols = list(stored.columns)
+    new_vals = pd.DataFrame(
+        np.nan, index=pd.Index(added["segment_id"].to_numpy()), columns=cols
+    )
+    if not removed.any() and added.empty:
+        return stored.iloc[0:0], new_vals
     nodes_b = node_table(metric_edges)[0]
-    ids = nodes_b["node_id"].to_numpy()
-    n = len(ids)
-    keep = np.flatnonzero(~closed)
-    edited = metric_edges.iloc[keep].reset_index(drop=True)
-    csr_b = primal_csr(metric_edges, ids)
-    csr_e = primal_csr(edited, ids)
+    ids_b = nodes_b["node_id"].to_numpy()
+    n = len(ids_b)
+    keep = np.flatnonzero(~removed)
+    n_keep, n_add = len(keep), len(added)
+    edited = gpd.GeoDataFrame(
+        pd.concat(
+            [metric_edges.iloc[keep][_GRAPH_COLS], added[_GRAPH_COLS]],
+            ignore_index=True,
+        ),
+        geometry="geometry",
+        crs=metric_edges.crs,
+    )
+    known = set(ids_b.tolist())
+    ends_new = pd.unique(np.concatenate([added["u"], added["v"]]).astype(np.int64))
+    new_nodes = np.array([x for x in ends_new if x not in known], dtype=ids_b.dtype)
+    ids_e = np.concatenate([ids_b, new_nodes])
+    n_e = len(ids_e)
+    csr_b = primal_csr(metric_edges, ids_b)
+    csr_e = primal_csr(edited, ids_e)
     deg_b = nodes_b["degree"].to_numpy(dtype=np.int64)
     eu, ev = csr_e[4], csr_e[5]
-    deg_e = np.bincount(np.concatenate([eu, ev]), minlength=n).astype(np.int64)
-    nw_b, nw_e = node_weights(metric_edges, ids), node_weights(edited, ids)
+    deg_e = np.bincount(np.concatenate([eu, ev]), minlength=n_e).astype(np.int64)
+    nw_b, nw_e = node_weights(metric_edges, ids_b), node_weights(edited, ids_e)
     ub, vb = csr_b[4], csr_b[5]
-    ends = np.unique(np.concatenate([ub[closed], vb[closed]]))
+    pos_b = pd.Series(np.arange(n), index=ids_b)
+    joined = pos_b.reindex(ends_new).dropna().to_numpy(dtype=np.int64)
+    ends = np.unique(np.concatenate([ub[removed], vb[removed], joined]))
     rmax = float(max(radii))
     dist = dijkstra(_scipy_graph(csr_b, n), indices=ends, min_only=True, limit=rmax)
+    if n_add:
+        dist_e = dijkstra(
+            _scipy_graph(csr_e, n_e), indices=ends, min_only=True, limit=rmax
+        )
+        dist = np.minimum(dist, dist_e[:n])
     dual_b, dual_e = dual_csr(metric_edges), dual_csr(edited)
     sw_b = metric_edges["length_m"].to_numpy(dtype=np.float64)
     sw_e = edited["length_m"].to_numpy(dtype=np.float64)
-    to_b = keep  # edited row -> stored row
+    to_b = keep  # edited row -> stored row, for the kept rows
+    new_rows = np.arange(n_keep, n_keep + n_add)
+    nu, nv = eu[new_rows], ev[new_rows]
 
     new = stored.copy()
     touched = np.zeros(len(metric_edges), dtype=bool)
@@ -217,27 +546,30 @@ def metric_updates(
             else np.array([], dtype=np.int64)
         )
         src = np.unique(np.concatenate([src, csr_b[1][idx]])).astype(np.int64)
+        src_e = np.concatenate([src, np.arange(n, n_e, dtype=np.int64)])
         t = time.perf_counter()
         bb, bwb, _ = _primal_sources(
             src, _n_chunks(len(src)), *csr_b[:4], deg_b, nw_b, len(metric_edges), rf
         )
         be, bwe, node_e = _primal_sources(
-            src, _n_chunks(len(src)), *csr_e[:4], deg_e, nw_e, len(edited), rf
+            src_e, _n_chunks(len(src_e)), *csr_e[:4], deg_e, nw_e, len(edited), rf
         )
         log.info(
-            "closure: primal r=%d, %d sources, %.1f s",
+            "network edit: primal r=%d, %d sources, %.1f s",
             r,
-            len(src),
+            len(src_e),
             time.perf_counter() - t,
         )
         d_btw = -bb.copy()
-        d_btw[to_b] += be
+        d_btw[to_b] += be[:n_keep]
         d_btw_w = -bwb.copy()
-        d_btw_w[to_b] += bwe
+        d_btw_w[to_b] += bwe[:n_keep]
         new[f"met_betweenness_{r}"] = stored[f"met_betweenness_{r}"] + d_btw / 2.0
         new[f"met_betweenness_lw_{r}"] = (
             stored[f"met_betweenness_lw_{r}"] + d_btw_w / 2.0 / 1e6
         )
+        new_vals[f"met_betweenness_{r}"] = be[new_rows] / 2.0
+        new_vals[f"met_betweenness_lw_{r}"] = bwe[new_rows] / 2.0 / 1e6
         touched |= d_btw != 0
         # Node measures: exact for every node in src, from the edited run.
         reach, reach_len, sumd, harm, junc = node_e
@@ -247,20 +579,24 @@ def metric_updates(
         in_src[src] = True
         seg = in_src[ub] & in_src[vb]
         for name, arr in (
-            ("closeness", close),
-            ("harmonic", harm),
-            ("reach", reach),
-            ("reach_len", reach_len),
+            ("met_closeness", close),
+            ("met_harmonic", harm),
+            ("met_reach", reach),
+            ("met_reach_len", reach_len),
+            ("junctions", junc),
         ):
-            new.loc[seg, f"met_{name}_{r}"] = (arr[ub[seg]] + arr[vb[seg]]) / 2.0
-        new.loc[seg, f"junctions_{r}"] = (junc[ub[seg]] + junc[vb[seg]]) / 2.0
+            new.loc[seg, f"{name}_{r}"] = (arr[ub[seg]] + arr[vb[seg]]) / 2.0
+            new_vals[f"{name}_{r}"] = (arr[nu] + arr[nv]) / 2.0
         touched |= seg
 
-        # Angular: source segments with an end within r of the closure (a least-angle route's
-        # metric length is at least the shortest one, so no other source reaches it).
+        # Angular: source segments with an end within r of an edit (a least-angle route's
+        # metric length is at least the shortest one, so no other source reaches it), and
+        # every new segment.
         ssrc = np.flatnonzero((dist[ub] <= rf) | (dist[vb] <= rf))
-        to_e = pd.Series(np.arange(len(keep)), index=keep)
-        ssrc_e = to_e.reindex(ssrc).dropna().to_numpy(dtype=np.int64)
+        to_e = np.full(len(metric_edges), -1, dtype=np.int64)
+        to_e[keep] = np.arange(n_keep)
+        ssrc_e = to_e[ssrc]
+        ssrc_e = np.concatenate([ssrc_e[ssrc_e >= 0], new_rows]).astype(np.int64)
         t = time.perf_counter()
         ab = _dual_sources(
             ssrc.astype(np.int64),
@@ -274,25 +610,25 @@ def metric_updates(
             ssrc_e, _n_chunks(len(ssrc_e)), *dual_e[0], *dual_e[1], sw_e, rf
         )
         log.info(
-            "closure: angular r=%d, %d sources, %.1f s",
+            "network edit: angular r=%d, %d sources, %.1f s",
             r,
-            len(ssrc),
+            len(ssrc_e),
             time.perf_counter() - t,
         )
         d_ch = -ab[0].copy()
-        d_ch[to_b] += ae[0]
+        d_ch[to_b] += ae[0][:n_keep]
         d_cw = -ab[1].copy()
-        d_cw[to_b] += ae[1]
+        d_cw[to_b] += ae[1][:n_keep]
         choice = stored[f"ang_choice_{r}"].to_numpy() + d_ch / 2.0
         new[f"ang_choice_{r}"] = choice
         new[f"ang_choice_lw_{r}"] = stored[f"ang_choice_lw_{r}"] + d_cw / 2.0 / 1e6
         touched |= d_ch != 0
-        src_e = ssrc_e
-        src_b = to_b[src_e]
-        nc_ = ae[3][src_e]
-        td_ = ae[4][src_e]
+        kept_src = ssrc_e[ssrc_e < n_keep]
+        src_b = to_b[kept_src]
+        nc_ = ae[3][kept_src]
+        td_ = ae[4][kept_src]
         new.iloc[src_b, new.columns.get_loc(f"ang_node_count_{r}")] = nc_
-        new.iloc[src_b, new.columns.get_loc(f"ang_reach_len_{r}")] = ae[2][src_e]
+        new.iloc[src_b, new.columns.get_loc(f"ang_reach_len_{r}")] = ae[2][kept_src]
         new.iloc[src_b, new.columns.get_loc(f"ang_total_depth_{r}")] = td_
         with np.errstate(invalid="ignore", divide="ignore"):
             nain = np.where((td_ > 0) & (nc_ >= MIN_REACH), nc_**1.2 / td_, np.nan)
@@ -301,8 +637,20 @@ def metric_updates(
         td_all = new[f"ang_total_depth_{r}"].to_numpy()
         with np.errstate(invalid="ignore", divide="ignore"):
             new[f"ang_choice_norm_{r}"] = np.log(choice + 1.0) / np.log(td_all + 3.0)
-    touched &= ~closed
-    return new.iloc[np.flatnonzero(touched)]
+        # The new segments, all sources in the edited run.
+        nch, ntd, nnc = ae[0][new_rows] / 2.0, ae[4][new_rows], ae[3][new_rows]
+        new_vals[f"ang_choice_{r}"] = nch
+        new_vals[f"ang_choice_lw_{r}"] = ae[1][new_rows] / 2.0 / 1e6
+        new_vals[f"ang_node_count_{r}"] = nnc
+        new_vals[f"ang_reach_len_{r}"] = ae[2][new_rows]
+        new_vals[f"ang_total_depth_{r}"] = ntd
+        with np.errstate(invalid="ignore", divide="ignore"):
+            new_vals[f"ang_integration_{r}"] = np.where(
+                (ntd > 0) & (nnc >= MIN_REACH), nnc**1.2 / ntd, np.nan
+            )
+            new_vals[f"ang_choice_norm_{r}"] = np.log(nch + 1.0) / np.log(ntd + 3.0)
+    touched &= ~removed
+    return new.iloc[np.flatnonzero(touched)], new_vals
 
 
 # --------------------------------------------------------------------------------------------
@@ -402,17 +750,32 @@ def _network(site_name: str) -> _Network:
 
 
 def count_features(
-    net: _Network, keep: np.ndarray
+    net: _Network,
+    keep: np.ndarray,
+    added: gpd.GeoDataFrame | None = None,
+    new_nodes: gpd.GeoDataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
-    """The counts and distances on the graph with only `keep` edges, by the training code:
-    amenity counts, transit distances, jobs and businesses within reach, degree, the main
-    connected part and venue distances. Rows are the kept edges' segment ids."""
+    """The counts and distances on the graph with only `keep` edges plus `added` ones, by the
+    training code: amenity counts, transit distances, jobs and businesses within reach,
+    degree, the main connected part and venue distances. Rows are the graph's segment ids."""
     from src.features.segment_features import amenity_features, transit_features
     from src.features.surroundings import weighted_reach
 
     fcfg = net.fcfg
     edges = net.edges.iloc[keep].reset_index(drop=True)
     nodes = net.nodes
+    if added is not None and len(added):
+        edges = gpd.GeoDataFrame(
+            pd.concat([edges, added[edges.columns]], ignore_index=True),
+            geometry="geometry",
+            crs=net.edges.crs,
+        )
+    if new_nodes is not None and len(new_nodes):
+        nodes = gpd.GeoDataFrame(
+            pd.concat([nodes, new_nodes], ignore_index=True),
+            geometry="geometry",
+            crs=net.nodes.crs,
+        )
     csr = primal_csr(edges, nodes["node_id"].to_numpy())
     amen, _, _ = amenity_features(edges, nodes, net.pois, fcfg, csr)
     out = amen.merge(
@@ -459,10 +822,14 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
     if isinstance(tables, EditedTables):
         raise TypeError("apply edits to the base tables, passing the whole edit list")
     asked = [s for e in edits for s in e.segment_ids]
-    unknown = [s for s in dict.fromkeys(asked) if s not in tables.segments.index]
+    # New ids (an entrance's link and pieces) are checked once the entrances are placed.
+    unknown = [
+        s
+        for s in dict.fromkeys(asked)
+        if s not in tables.segments.index and not is_new_id(s)
+    ]
     if unknown:
         raise UnknownSegments(unknown)
-    closed = closed_after(edits)
     base = {f.name: getattr(tables, f.name) for f in dataclasses.fields(SiteTables)}
     notes: list[str] = []
     reopened = {s for e in edits if e.kind == "reopen" for s in e.segment_ids} - {
@@ -472,40 +839,55 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         notes.append(
             f"{len(reopened)} segment(s) reopened that weren't closed: no change"
         )
-    if not closed:
-        return EditedTables(**base, closed=closed, notes=notes)
+    entrances = [e for e in edits if e.kind == "add_entrance"]
+    if not closed_after(edits) and not entrances:
+        return EditedTables(**base, closed=frozenset(), notes=notes)
 
     t0 = time.perf_counter()
     net = _network(tables.site)
+    served = net.edges["segment_id"].isin(tables.segments.index).to_numpy()
+    state = network_after(
+        net.edges,
+        edits,
+        entrance_settings(net.fcfg),
+        attachable=net.in_metric & served,
+        point_crs=4326,
+        tree=_tree(tables.site),
+    )
     sid = net.edges["segment_id"].to_numpy()
-    missing = closed - set(sid)
-    if missing:
-        raise UnknownSegments(sorted(missing))
-    is_closed = np.isin(sid, list(closed))
+    is_removed = np.isin(sid, list(state.removed))
+    in_graph = state.in_graph()
 
-    # Network metrics on the metric graph.
+    # Network metrics on the metric graph. Entrances join the metric graph only, so every
+    # new segment is in it.
     mrows = np.flatnonzero(net.in_metric)
     metric_edges = net.edges.iloc[mrows].reset_index(drop=True)
-    mclosed = is_closed[mrows]
     stored_m = (
         net.stored.iloc[mrows][net.metric_cols].astype("float64").reset_index(drop=True)
     )
-    upd = metric_updates(
-        metric_edges, mclosed, stored_m, net.fcfg["network_metrics"]["radii_m"]
+    upd, new_m = network_updates(
+        metric_edges,
+        is_removed[mrows],
+        in_graph,
+        stored_m,
+        net.fcfg["network_metrics"]["radii_m"],
     )
     upd.index = metric_edges["segment_id"].to_numpy()[upd.index]
 
     # Counts and distances on the whole edited graph.
-    counts, venue = count_features(net, np.flatnonzero(~is_closed))
+    counts, venue = count_features(
+        net, np.flatnonzero(~is_removed), in_graph, state.nodes
+    )
     counts = counts.set_index("segment_id")
 
     cols = [
         c for c in tables.segments.columns if c in counts.columns or c in upd.columns
     ]
-    before = tables.segments.loc[counts.index, cols]
+    stored_ids = counts.index[counts.index.isin(tables.segments.index)]
+    before = tables.segments.loc[stored_ids, cols]
     after = before.astype("float64")
     cc = [c for c in cols if c in counts.columns and c not in upd.columns]
-    after[cc] = counts[cc].astype("float64")
+    after[cc] = counts.loc[stored_ids, cc].astype("float64")
     mc = [c for c in cols if c in upd.columns]
     after.loc[upd.index, mc] = upd[mc].to_numpy()
     after32 = after.astype("float32")
@@ -523,6 +905,23 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
             "after": [after32.at[s, f] for s, f in hit],
         }
     )
+    steepness, shade = tables.steepness, tables.shade
+    if len(state.added):
+        new_rows = new_segment_rows(tables, state.added, counts, new_m, cols)
+        segments = pd.concat([segments, new_rows])
+        fresh = new_rows.loc[new_rows.index.isin(in_graph["segment_id"]), cols]
+        long = fresh.stack(future_stack=True).rename("after").reset_index()
+        long.columns = ["segment_id", "feature", "after"]
+        changed = pd.concat(
+            [changed, long.assign(before=np.nan)[changed.columns]], ignore_index=True
+        )
+        steepness, shade = copied_rows(tables, state.added)
+        notes.append(
+            "New segments (an entrance's link, the pieces of a path it splits) take the "
+            "features that don't depend on the network (buildings, greenery, land cover, "
+            "slope, shade) from the path they join, and the link takes its surface and "
+            "lighting; its network features are recomputed."
+        )
 
     fcfg = tables.fcfg
     if venue is not None:
@@ -534,15 +933,91 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         fcfg["processed_dir"] = str(tmp)
     else:
         notes.append("venue distances not recomputed: this site has none")
-    notes.append(
-        "Closed segments keep their stored features; they're cut from the network, not predicted."
-    )
+    if state.closed:
+        notes.append(
+            "Closed segments keep their stored features; they're cut from the network, "
+            "not predicted."
+        )
+    if state.split:
+        notes.append(
+            "A segment split by an entrance keeps its row but is out of the network; its "
+            "pieces are predicted instead."
+        )
     log.info(
-        "closure of %d segment(s): %d values changed on %d segments in %.1f s",
-        len(closed),
+        "%d closed, %d new segment(s): %d values changed on %d segments in %.1f s",
+        len(state.closed),
+        len(state.added),
         len(changed),
         changed["segment_id"].nunique(),
         time.perf_counter() - t0,
     )
-    base.update(segments=segments, fcfg=fcfg)
-    return EditedTables(**base, closed=closed, changed=changed, notes=notes)
+    base.update(segments=segments, steepness=steepness, shade=shade, fcfg=fcfg)
+    return EditedTables(
+        **base,
+        closed=state.closed,
+        changed=changed,
+        notes=notes,
+        added=state.added,
+        split=state.split,
+    )
+
+
+@lru_cache(maxsize=4)
+def _tree(site_name: str) -> STRtree:
+    return STRtree(list(_network(site_name).edges.geometry))
+
+
+def new_segment_rows(
+    tables: SiteTables,
+    added: gpd.GeoDataFrame,
+    counts: pd.DataFrame,
+    metrics: pd.DataFrame,
+    network_cols: list[str],
+) -> pd.DataFrame:
+    """Feature rows for the new segments: the template's (the stored path each one joins or
+    comes from), the tags from the training code's tag_features, and the recomputed network
+    features where the segment is in the graph. Closed or split-again ones keep the
+    template's network values; they're not predicted."""
+    from src.features.segment_features import tag_features
+
+    ids = added["segment_id"].to_numpy()
+    rows = tables.segments.loc[added["template"].to_numpy()].astype("float64")
+    rows.index = pd.Index(ids, name=tables.segments.index.name)
+    tags = tag_features(added.reset_index(drop=True)).set_index("segment_id")
+    for c in tags.columns:
+        if c in rows.columns:
+            rows[c] = tags.loc[ids, c].astype("float64").to_numpy()
+    there = [s for s in ids if s in counts.index]
+    cc = [c for c in network_cols if c in counts.columns and c not in metrics.columns]
+    rows.loc[there, cc] = counts.loc[there, cc].astype("float64").to_numpy()
+    mc = [c for c in network_cols if c in metrics.columns]
+    there_m = [s for s in there if s in metrics.index]
+    rows.loc[there_m, mc] = metrics.loc[there_m, mc].to_numpy()
+    return rows.astype("float32")
+
+
+def copied_rows(
+    tables: SiteTables, added: gpd.GeoDataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Steepness and shade for the new segments, copied from their templates."""
+    pairs = pd.DataFrame(
+        {"segment_id": added["segment_id"].to_numpy(), "template": added["template"]}
+    )
+    st = tables.steepness.reindex(pairs["template"].to_numpy())
+    st.index = pd.Index(
+        pairs["segment_id"].to_numpy(), name=tables.steepness.index.name
+    )
+    if "place_source" in st.columns:
+        st["place_source"] = [f"copied from {t}" for t in pairs["template"]]
+        steep = tables.steepness.copy()
+        steep["place_source"] = steep["place_source"].astype(str)
+        steepness = pd.concat([steep, st])
+    else:
+        steepness = pd.concat([tables.steepness, st])
+    shade = tables.shade
+    if shade is not None:
+        rows = pairs.merge(
+            shade.rename(columns={"segment_id": "template"}), on="template"
+        ).drop(columns="template")
+        shade = pd.concat([shade, rows[shade.columns]], ignore_index=True)
+    return steepness, shade

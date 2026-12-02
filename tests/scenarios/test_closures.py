@@ -93,3 +93,129 @@ def test_no_net_closure_returns_the_tables_unchanged_with_a_note():
     assert any("reopened" in n for n in out.notes)
     with pytest.raises(TypeError):
         cl.apply_edits(out, [])
+
+
+# --------------------------------------------------------------------------------------------
+# Adding an entrance
+# --------------------------------------------------------------------------------------------
+
+SETTINGS = {"node_snap_m": 10.0, "max_link_m": 30.0}
+
+
+def midpoint_off(edges, segment_id, offset):
+    """A point `offset` metres to the side of a segment's middle."""
+    line = edges.set_index("segment_id").geometry[segment_id]
+    (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
+    m = line.interpolate(0.5, normalized=True)
+    dx, dy = x1 - x0, y1 - y0
+    norm = (dx**2 + dy**2) ** 0.5
+    return (m.x - dy / norm * offset, m.y + dx / norm * offset)
+
+
+def check_against_full(edges, edits):
+    stored = full(edges).reindex(edges["segment_id"]).reset_index(drop=True)
+    state = cl.network_after(edges, edits, SETTINGS, point_crs=None)
+    removed = edges["segment_id"].isin(state.removed).to_numpy()
+    added = state.in_graph()
+    upd, new_vals = cl.network_updates(edges, removed, added, stored, RADII)
+    upd.index = edges["segment_id"].to_numpy()[upd.index]
+
+    edited = pd.concat(
+        [edges[~removed], added[edges.columns]], ignore_index=True
+    ).set_geometry("geometry")
+    expected = full(edited)
+    got = stored.set_index(edges["segment_id"]).loc[~removed]
+    got.loc[upd.index] = upd
+    got = pd.concat([got, new_vals]).rename_axis("segment_id")
+    pd.testing.assert_frame_equal(
+        got.sort_index(), expected.sort_index(), check_exact=False, rtol=1e-9, atol=1e-9
+    )
+    return state, upd
+
+
+def test_an_entrance_that_splits_a_path_matches_a_full_recompute():
+    edges = grid()
+    state, upd = check_against_full(
+        edges,
+        [
+            cl.Edit(
+                "add_entrance", point=midpoint_off(edges, "s40", 12), ref="entrance-1"
+            )
+        ],
+    )
+    assert state.split == {"s40": ("s40.e1a", "s40.e1b")}
+    assert set(state.added["segment_id"]) == {"entrance-1", "s40.e1a", "s40.e1b"}
+    link = state.added.set_index("segment_id").loc["entrance-1"]
+    assert link["length_m"] == pytest.approx(12, abs=0.5)
+    assert link["joins"] == "s40.e1a" and link["template"] == "s40"
+    assert len(upd) > 0
+
+
+def test_an_entrance_near_a_node_joins_it_without_a_split():
+    edges = grid()
+    e = edges.set_index("segment_id")
+    x, y = e.geometry["s40"].coords[0]
+    state, _ = check_against_full(
+        edges, [cl.Edit("add_entrance", point=(x + 3, y + 4), ref="entrance-2")]
+    )
+    assert state.split == {}
+    [link] = state.added.itertuples()
+    assert link.v == e.loc["s40", "u"] and link.length_m == pytest.approx(5)
+
+
+def test_closures_and_entrances_together_match_a_full_recompute():
+    edges = grid()
+    edits = [
+        cl.Edit("close", ("s41", "s100")),
+        cl.Edit("add_entrance", point=midpoint_off(edges, "s40", 9), ref="entrance-1"),
+        cl.Edit(
+            "add_entrance", point=midpoint_off(edges, "s70", -15), ref="entrance-2"
+        ),
+        # Closing a split segment closes its pieces.
+        cl.Edit("close", ("s70",)),
+    ]
+    state, _ = check_against_full(edges, edits)
+    assert {"s41", "s100", "s70.e2a", "s70.e2b"} <= state.closed
+    assert "s70" in state.split
+
+
+def test_a_second_entrance_can_split_a_piece_and_closed_paths_are_skipped():
+    edges = grid()
+    pt = midpoint_off(edges, "s40", 12)
+    state = cl.network_after(
+        edges,
+        [
+            cl.Edit("add_entrance", point=pt, ref="entrance-1"),
+            cl.Edit("add_entrance", point=(pt[0] + 0.1, pt[1] + 0.1), ref="entrance-2"),
+        ],
+        SETTINGS,
+        point_crs=None,
+    )
+    assert state.entrances()["entrance-1"] == "s40.e1a"
+    assert state.added.set_index("segment_id").loc["entrance-2", "length_m"] > 0
+    closed_first = cl.network_after(
+        edges,
+        [
+            cl.Edit("close", ("s40",)),
+            cl.Edit("add_entrance", point=pt, ref="entrance-1"),
+        ],
+        SETTINGS,
+        point_crs=None,
+    )
+    assert closed_first.entrances()["entrance-1"] != "s40"
+    with pytest.raises(cl.EntranceTooFar):
+        cl.network_after(
+            edges,
+            [cl.Edit("add_entrance", point=(-500.0, -500.0), ref="entrance-1")],
+            SETTINGS,
+            point_crs=None,
+        )
+
+
+def test_new_ids_cant_collide_with_osm_ones():
+    assert cl.piece_ids("12558458-1", "entrance-3") == (
+        "12558458-1.e3a",
+        "12558458-1.e3b",
+    )
+    assert cl.is_new_id("entrance-3") and cl.is_new_id("12558458-1.e3b")
+    assert not cl.is_new_id("12558458-1") and not cl.is_new_id("xing-1-2")

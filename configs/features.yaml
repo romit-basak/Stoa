@@ -67,7 +67,10 @@ poi_categories:
 
 # Transit, from points/polygons. Stops are matched on these tags.
 transit:
-  tram_stop: ["railway=tram_stop"]
+  # A halt is a light-rail stop at street level, like Boston's Green Line surface stops: it
+  # behaves like Melbourne's trams. Melbourne's four halts are all ~10 km or more from the
+  # graph, beyond max_distance_m, so no Melbourne feature changes.
+  tram_stop: ["railway=tram_stop", "railway=halt"]
   bus_stop: ["highway=bus_stop"]
   rail_station: ["railway=station"]
   # Stations that opened during a site's count record are listed per site (`recent_stations`

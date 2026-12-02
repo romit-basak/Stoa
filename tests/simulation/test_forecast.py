@@ -316,3 +316,33 @@ def test_one_name_on_two_streets_makes_two_places():
     assert places.loc["Stop 1", "lines"] == 2
     assert places.loc["Stop 1", "x"] == pytest.approx(10.0)
     assert places.loc["Stop 1 #2", "lines"] == 1
+
+
+def test_split_fit_helpers_read_the_rest_scenario_and_flag_overloads():
+    from src.simulation import forecast_validate as fv
+
+    vcfg = {
+        "share_scenarios": {"balanced": {"train": 0.45, "tram": 0.3, "walk": 0.25}},
+        "measured_shares": {"rest_scenario": "balanced"},
+    }
+    assert fv.split_modes(vcfg) == ["tram", "walk"]
+    assert fv.rest_ratio(vcfg) == pytest.approx(
+        {"tram": 0.3 / 0.55, "walk": 0.25 / 0.55}
+    )
+    t = pd.DataFrame(
+        {
+            "location_id": [1, 1, 2, 2],
+            "hour": [0, 1, 0, 1],
+            "pedestriancount": [150.0, 150.0, 110.0, 90.0],
+            "background": [100.0, 100.0, 100.0, 100.0],
+            "walkers": [40.0, 60.0, 300.0, 300.0],
+        }
+    )
+    other = t.assign(walkers=t["walkers"] * 2)
+    tab = fv.by_sensor_table({7: t, 11: other})
+    assert tab.loc[1, "uplift"] == 50.0 and tab.loc[1, "walkers"] == 75.0
+    assert tab.loc[1, "ratio"] == 1.5
+    # Sensor 2 sees no extra traffic on average: the ratio divides by at least 1.
+    assert tab.loc[2, "ratio"] == 450.0
+    later = fv.by_sensor_table({7: t}, lambda d: d["hour"] >= 1)
+    assert later.loc[1, "walkers"] == 60.0

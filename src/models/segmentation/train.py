@@ -8,8 +8,8 @@ path F1 on fixed validation patches, then predicts every pixel of the grid with 
 Writes the weights to data/models/segmentation/<site>/<name>.pt and the probabilities to
 data/interim/segmentation/<site>/predictions/<name>.tif (band 1 path, band 2 road, x255).
 
-Runs are logged to MLflow in a local file store (data/models/segmentation/mlruns, gitignored);
-without MLflow the metrics are still written as JSON next to the predictions.
+Runs are logged to MLflow in a local SQLite store (data/models/segmentation/mlruns/mlflow.db,
+gitignored); without MLflow the metrics are still written as JSON next to the predictions.
 """
 
 from __future__ import annotations
@@ -37,10 +37,9 @@ from src.models.segmentation.config import (
 )
 from src.models.segmentation.imagery import write_raster
 from src.models.segmentation.model import UNet, n_parameters, segmentation_loss
+from src.models.segmentation.tracking import Tracker
 
 log = logging.getLogger("stoa.segmentation")
-
-EXPERIMENT = "stoa-segmentation"
 
 
 def pick_device(name: str) -> torch.device:
@@ -121,39 +120,6 @@ def predict_grid(
             out[:, r0:r1, c0:c1] = np.round(core * 255).astype(np.uint8)
     out[:, ~r.valid] = 0
     return out
-
-
-class Tracker:
-    """MLflow in a local file store if available, else a no-op (metrics still go to JSON)."""
-
-    def __init__(self, store: Path, run_name: str, params: dict[str, Any]) -> None:
-        self.mlflow = None
-        try:
-            import mlflow
-
-            from src.models.tracking import git_state
-
-            store.mkdir(parents=True, exist_ok=True)
-            mlflow.set_tracking_uri(store.resolve().as_uri())
-            mlflow.set_experiment(EXPERIMENT)
-            mlflow.start_run(run_name=run_name)
-            mlflow.set_tags(git_state())
-            mlflow.log_params(params)
-            self.mlflow = mlflow
-        except Exception as e:  # noqa: BLE001 (tracking must never stop a training run)
-            log.warning("MLflow unavailable (%s); writing metrics JSON only", e)
-
-    def metrics(self, m: dict[str, float], step: int | None = None) -> None:
-        if self.mlflow:
-            self.mlflow.log_metrics(m, step=step)
-
-    def artifact(self, path: Path) -> None:
-        if self.mlflow:
-            self.mlflow.log_artifact(str(path))
-
-    def end(self) -> None:
-        if self.mlflow:
-            self.mlflow.end_run()
 
 
 def train(

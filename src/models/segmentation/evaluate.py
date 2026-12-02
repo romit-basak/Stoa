@@ -46,6 +46,7 @@ from src.models.segmentation.config import (
     site_paths,
 )
 from src.models.segmentation.splits import block_layout
+from src.models.segmentation.tracking import Tracker
 
 log = logging.getLogger("stoa.segmentation")
 
@@ -410,6 +411,14 @@ def main() -> None:
             json.dumps(res, indent=2)
         )
         summary[name] = {**headline(res), "regions": regions}
+        tracker = Tracker(
+            REPO_ROOT / cfg["models_dir"] / "mlruns",
+            f"eval_{name}_{args.split}",
+            {"model": name, "site": paths.site, "split": args.split},
+        )
+        tracker.metrics({k: v for k, v in headline(res).items() if v is not None})
+        tracker.artifact(paths.results / f"{name}_{args.split}.json")
+        tracker.end()
         log.info("%s: %s", name, json.dumps(summary[name]))
     summary_path.write_text(json.dumps(summary, indent=2))
     log.info("wrote %s", summary_path.relative_to(REPO_ROOT))

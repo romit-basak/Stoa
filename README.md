@@ -713,6 +713,21 @@ Other sites (what `stoa_site_build` runs):
 .venv/bin/python -m src.pipeline.validate_segments --site neu_boston   # checks on the site's segment table
 ```
 
+Path segmentation for the NEU campus (needs the `segmentation` extra: `uv pip install -e ".[dev,segmentation]"`; method and results in [docs/models/segmentation.md](docs/models/segmentation.md)):
+
+```bash
+.venv/bin/python -m src.models.segmentation.prepare --naip            # mosaic at 30 cm, OSM labels, block splits (~2 min)
+.venv/bin/python -m src.models.segmentation.baseline                  # per-pixel LightGBM baseline, own process (~27 min)
+.venv/bin/python -m src.models.segmentation.train --seed 0            # U-Net from scratch on MPS; repeat for seeds 1 and 2
+.venv/bin/python -m src.models.segmentation.evaluate --ensemble unet_mosaic_s0 unet_mosaic_s1 unet_mosaic_s2 --as unet_mosaic_mean
+.venv/bin/python -m src.models.segmentation.vectorize --model unet_mosaic_mean   # candidate paths -> detected_paths.parquet
+.venv/bin/python -m src.models.segmentation.augment                   # separate graph copy with unconfirmed candidates
+.venv/bin/python -m src.models.segmentation.audit                     # crops of the top candidates for a visual check
+.venv/bin/python -m src.models.segmentation.report --models lgbm_mosaic unet_mosaic_mean
+```
+
+The wider training area: `extra_imagery` pulls its 12 tiles, then add `--site boston_ext` to the steps above.
+
 Outputs go to `data/interim/osm/<site>/` (GeoParquet layers and the graph) and `data/processed/features/<site>/`:
 - `counts_hourly.parquet` is the hourly training table, one row per sensor and hour. [docs/features/counts_hourly.md](docs/features/counts_hourly.md) explains it, including how it handles daylight saving.
 - `sensor_osm_features.parquet` joins onto the counts on `location_id`. Columns and caveats: [docs/features/osm_features.md](docs/features/osm_features.md).
@@ -843,7 +858,7 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 - Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
 - Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 
-**Planned:** path segmentation for the NEU campus, an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
+**Planned:** an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
 
 ## Ground rules
 

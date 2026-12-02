@@ -7,9 +7,9 @@ routes the walkers around the scenario's confirmed closures; the flow model give
 background on the reported segments with the event flags off, so the event crowd isn't
 counted twice. Every number in the bundle is written by code (core rule 1).
 
-The tool is offered to the model only when `walkers.enabled` is on in configs/agents.yaml,
-which stays off while the forecast mode fails its check against past games
-(docs/simulation/forecast.md, "Validation").
+The tool is offered to the model only when `walkers.enabled` is on in configs/agents.yaml.
+It is off: the forecast mode passed its check against past games only with settings this tool
+doesn't use yet (docs/simulation/forecast.md, "Validation").
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ BACKGROUND_CAVEAT = (
     "flags off; the event's walkers are added on top of it."
 )
 UNVALIDATED_CAVEAT = (
-    "The forecast mode has not passed its check against past AFL games at Marvel Stadium "
+    "The walker forecast as run here hasn't been checked against past games "
     "(docs/simulation/forecast.md): treat walker numbers as rough guidance."
 )
 CLOSED_ROUTES_CAVEAT = (

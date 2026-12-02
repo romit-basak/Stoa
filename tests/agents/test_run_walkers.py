@@ -125,7 +125,8 @@ def walkers(s, sid, **kw):
 
 
 def test_off_by_default_neither_offered_nor_run():
-    # The forecast mode failed its validation, so the shipped config keeps the tool off.
+    # The tool's configuration hasn't passed the validation, so the shipped config keeps
+    # the tool off.
     assert fw.walkers_enabled() is False
     names = {d["name"] for d in tools.declarations()}
     assert "run_walkers" not in names and "run_prediction" in names

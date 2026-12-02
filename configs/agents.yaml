@@ -88,10 +88,11 @@ closures:
 
 # The run_walkers tool: the forecast mode (src/simulation/forecast.py) on the scenario's
 # confirmed event (src/agents/forecast_walkers.py). `enabled` decides whether the tool is
-# offered to the model and whether the dashboard's walkers route runs; it stays off while the
-# forecast mode fails its check against past AFL games at Marvel Stadium
-# (docs/simulation/forecast.md, "Validation"). `validated` drops the "rough guidance" caveat
-# and is set only by a passing check.
+# offered to the model and whether the dashboard's walkers route runs. Off: the forecast mode
+# passed its check against past AFL games at Marvel Stadium only narrowly, and with measured
+# train stations, busy-street routing and a fitted tram share that the tool doesn't use yet
+# (docs/simulation/forecast.md, "Validation", 1 December 2026). `validated` drops the "rough
+# guidance" caveat and is set only when the tool's own configuration passes.
 walkers:
   enabled: false
   validated: false

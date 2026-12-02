@@ -610,7 +610,8 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
             raise HTTPException(
                 409,
                 "The walker forecast is turned off: it hasn't passed its check against "
-                "past games yet (docs/simulation/forecast.md, Validation).",
+                "past games in the configuration it runs (docs/simulation/forecast.md, "
+                "Validation).",
             )
         ids: list[str] | None = None
         if body is not None and body.bbox is not None:

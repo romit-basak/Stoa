@@ -1,0 +1,16 @@
+# Boston Public Schools term dates, grades 1-12 (hand-maintained facts, inclusive), for the NEU
+# campus demonstration's school-term flag. Same shape as vic_school_terms.yaml: a term is a
+# stretch of school days between recesses.
+# Source: BPS SY26-27 District Calendar (reviewed 2026-03-23),
+#   https://www.bostonpublicschools.org/fs/resource-manager/view/c47a929d-df71-44c1-8c52-47f10e6202b6
+#   and https://www.bostonpublicschools.org/district-calendar. Grades 1-12 start Tuesday
+#   8 September 2026; winter recess is 24 December 2026 to 1 January 2027. The site refused
+#   automated downloads on 2026-12-02, so these dates were read from search results quoting
+#   the official calendar and agree with several third-party copies. Check them by hand.
+# Only autumn 2026 is entered (the demonstration's days); `covers` marks it, and outside it the
+# served flag is missing, not false (src/api/features.py).
+source: https://www.bostonpublicschools.org/district-calendar
+covers: [2026-07-01, 2026-12-31]
+terms:
+  2026:
+    - {start: 2026-09-08, end: 2026-12-23}

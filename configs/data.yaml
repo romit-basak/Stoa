@@ -19,6 +19,10 @@ sites:
     dem: {source: usgs_3dep, res_m: 1.0}
     # Site layers beyond OSM, DEM, land cover, weather and calendars (stoa_site_build).
     extra_ingest: [boston_buildings, imagery]
+    # No local counts: served with the portable model only (an unvalidated transfer, see
+    # docs/case_studies/neu_boston.md). The rich model needs Melbourne's own layers.
+    serve_variants: [portable]
+    segment_sources: "OpenStreetMap (ODbL), USGS 3DEP, ESA WorldCover (CC BY 4.0) and City of Boston buildings (PDDL)"
   nyc:
     # Extent of the 114 NYC DOT bi-annual count locations (transfer test only).
     bbox: [-74.170, 40.565, -73.745, 40.885]
@@ -261,6 +265,26 @@ calendars:
     neu_boston: {country: US, subdiv: MA, language: en_US}
     nyc: {country: US, subdiv: NY, language: en_US}
   years: [2007, 2027]
+  # School and university terms per site, for the school_term, uni_teaching and uni_exams flags
+  # the API serves (src/api/features.py). Training reads Melbourne's two files directly
+  # (src/features/counts_hourly.py); the entries here must name the same files. `by_year`
+  # files are keyed by year (vic_school_terms.yaml, unimelb_teaching_periods.yaml); `named`
+  # files by semester name (neu_academic_calendar.yaml), and `semesters` keeps those whose
+  # name starts with one of the prefixes. A file's `covers` range, if it has one, bounds the
+  # dates it describes. A site with no entry gets missing flags, as Melbourne's years before
+  # its calendars start.
+  terms:
+    melbourne:
+      school: {file: configs/calendars/vic_school_terms.yaml, format: by_year}
+      university: {file: configs/calendars/unimelb_teaching_periods.yaml, format: by_year}
+    neu_boston:
+      school: {file: configs/calendars/boston_public_schools.yaml, format: by_year}
+      # Fall and spring only: UniMelb's calendar, which the model learned from, has no summer
+      # term, and Northeastern's summer campus is much quieter.
+      university:
+        file: configs/calendars/neu_academic_calendar.yaml
+        format: named
+        semesters: [fall, spring]
   # Vic Government "Important Dates" (CC BY 4.0): public holidays 2019-2027, school terms 2019-2030.
   # Cross-check for the package and for configs/calendars/vic_school_terms.yaml.
   vic_important_dates: https://discover.data.vic.gov.au/dataset/a8bc540d-181b-4fb5-8110-5fe52a04f6a7/resource/caaa47de-8626-46a6-aa28-3d948c15c5d9/download/important-dates-august-2026.csv

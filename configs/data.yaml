@@ -220,6 +220,20 @@ train_counts:
     - Jolimont
     - North Melbourne
 
+mbta_gated:
+  # MBTA Gated Station Entries (CC0): faregate entries per station, line, service date and
+  # 30-minute period. Context and a rough check for the NEU Boston demonstration, never a
+  # model feature (docs/data_cards/mbta_gated_entries.md). The hosted table holds about the
+  # last two years; earlier years are yearly CSVs on the same hub page.
+  dataset_page: https://mbta-massdot.opendata.arcgis.com/datasets/001c177f07594e7c99f193dde32284c9
+  feature_layer: https://services1.arcgis.com/ceiitspzDAHrdGO1/arcgis/rest/services/GSE/FeatureServer/0
+  page_size: 2000
+  # The three gated stations nearest the campus. Northeastern University (Green Line E) is a
+  # surface stop without gates, so it has no entries.
+  stations: [Ruggles, Massachusetts Avenue, Symphony]
+  start: "2024-11-01"
+  end: "2026-10-31"
+
 nyc_open_data:
   # Cross-city transfer test only: never training data (CLAUDE.md "Generalization").
   base_url: https://data.cityofnewyork.us/resource

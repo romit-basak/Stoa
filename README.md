@@ -671,6 +671,7 @@ Every task in the DAG is a module you can run yourself. Each source is configure
 .venv/bin/python -m src.ingest.dem --site neu_boston          # USGS 3DEP 1 m clip
 .venv/bin/python -m src.ingest.boston_buildings               # footprints with heights
 .venv/bin/python -m src.ingest.imagery                        # NAIP 2023 clip + MassGIS 2025 tiles (~310 MB)
+.venv/bin/python -m src.ingest.mbta_gated                     # MBTA gated entries at Ruggles, Mass Ave, Symphony (CC0, ~0.5 MB)
 
 # NYC (cross-city transfer test only)
 .venv/bin/python -m src.ingest.nyc                            # NYC DOT counts (~150 MB)

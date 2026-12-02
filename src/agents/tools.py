@@ -463,9 +463,12 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
     hours = sorted(
         result.hourly.loc[result.hourly["segment_id"].isin(ids), "hour"].unique()
     )
+    # Walkers can use segments the flow model has no features for (e.g. inferred
+    # connectors); those are reported without a background.
+    modelled = [x for x in ids if rt.has_segment(x)]
     bg = (
-        rt.background(s.edits, ids, [pd.Timestamp(h) for h in hours])
-        if ids and hours
+        rt.background(s.edits, modelled, [pd.Timestamp(h) for h in hours])
+        if modelled and hours
         else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
     )
     parts = walker_bundle_parts(

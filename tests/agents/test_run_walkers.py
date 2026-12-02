@@ -78,7 +78,7 @@ class WalkerRuntime(FakeRuntime):
         closed = set()
         for e in edits:
             closed = closed | set(e.segment_ids) if e.kind == "close" else closed
-        base = {"a": 2000.0, "b": 500.0, "c": 50.0}
+        base = {"a": 2000.0, "b": 500.0, "c": 50.0, "x": 10.0}  # x: no features
         for s in closed:
             base["c"] += base.pop(s, 0.0)
         rows = [
@@ -270,3 +270,14 @@ def test_run_counts_against_the_turns_model_runs(on):
     assert walkers(s, sid).ok
     r = walkers(s, sid)
     assert not r.ok and "model runs are used up" in r.error
+
+
+def test_segments_without_features_get_walkers_but_no_background(on):
+    s, sid = session_with(spec())
+    s.confirm_segments(["a"])
+    s.register("x")  # e.g. from an earlier walkers result
+    r = walkers(s, sid, segment_ids=["a", "x"])
+    assert r.ok, r.error
+    keys = {f["key"] for f in r.data["figures"]}
+    assert "walkers_peak:x" in keys and "background:x" not in keys
+    assert "background:a" in keys

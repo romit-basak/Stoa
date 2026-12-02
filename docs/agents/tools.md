@@ -21,13 +21,29 @@ Every check is in `tools.call`, so the orchestrator doesn't repeat any:
 |---|---|---|
 | `get_scenario(scenario_id)` | The event, closed segments, adjustments and pending changes | No |
 | `find_places(scenario_id, query)` | Ranked candidates for a place the user mentioned (`resolve_place`). The user confirms one on the map | No |
-| `edit_graph(scenario_id, action, segment_ids)` | Proposes closing or reopening segments | Pending until confirmed |
+| `edit_graph(scenario_id, action, segment_ids, point_id)` | Proposes closing or reopening segments (`segment_ids`), or adding an entrance (`add_entrance`) at a point the user confirmed on the map (`point_id`) | Pending until confirmed |
 | `set_event_fields(scenario_id, fields)` | Proposes event details from the user's words (`EventExtraction`) | Pending until confirmed |
 | `propose_adjustment(scenario_id, adjustment)` | Drafts an adjustment (`AdjustmentExtraction`); the user picks its strength | Pending until confirmed |
 | `run_prediction(scenario_id, segment_ids, date, from_hour, to_hour)` | The flow model on the scenario's confirmed closures; returns a bundle | No |
 | `compare(before, after)` | Differences between two runs over the same hours; returns a bundle. The UI has the same as `POST /agent/sessions/{id}/compare` | No |
+| `query_graph(scenario_id, origin, destination)` | The walking route between two places the session knows, under the scenario's confirmed edits: length, walking time, the streets it uses, whether they're connected, and the route without the edits with the detour or shortcut. Returns a `route` bundle. The UI has `POST /agent/sessions/{id}/route` | No |
+| `explain(bundle_id, segment_id, hour)` | Why the model predicted what it did for one segment and hour of a run: the effect of each feature family. Returns an `explanation` bundle. The UI has `POST /agent/sessions/{id}/explain` | No |
 
-Not built yet: `run_walkers` (the forecast mode is still failing validation), `query_graph`, `explain`, and "add an entrance".
+Not built yet: `run_walkers` (the forecast mode is still failing validation).
+
+A route's ends (`origin`, `destination`) are IDs the session already knows: a segment ID, a `place_id` from `find_places` or from a place the user confirmed, or a `point_id` the user placed on the map (`Session.confirm_point`, `POST /agent/sessions/{id}/points`). An entrance takes only a `point_id` or a place the user confirmed, never a `find_places` candidate, so the model can't place one (core rule 4).
+
+### Routes
+
+`query_graph` routes on the stored walking graph (`data/interim/osm/<site>/graph/edges.parquet`) with the scenario's confirmed closures and entrances applied, shortest by distance (scipy's Dijkstra; the graph for an edit list is built once and cached). A route to or from a segment uses the segment's nearer end. A point joins at the nearest node in the network's main connected part, or on an added entrance, within `routes.max_snap_m` (150 m, `configs/agents.yaml`); farther away the call is refused. Walking time uses the forecast mode's speed, 1.3 m/s (`configs/simulation.yaml`, `forecast.speed_mps`), so the two can't drift apart. When the scenario has edits, the route without them is returned too, with the difference as a detour (longer) or shortcut (shorter). If the places aren't connected under the scenario, there are no route figures, and a caveat says so, which the narration must then include.
+
+### Explanations
+
+`explain` rebuilds the run's feature rows for that segment and hour (the run's edit list is kept with the run in `Session.run_edits`; the recomputed tables are cached per edit list, so this takes about a second) and asks LightGBM for its own Tree SHAP contributions (`pred_contrib=True`, no `shap` package). The mean model is Poisson with a log link, so the contributions are on the log scale and add up with the bias to log(prediction). A family's contribution c, the sum over its features, multiplies the model's average prediction exp(bias) by exp(c); that's what "raised the prediction about 30%" means. The families' factors multiply to the prediction. Families and their plain names are in `configs/agents.yaml` (`explain.families`), and every feature of both model variants has one (`tests/agents/test_explain.py`). The explanation is of the model's own prediction for the hour. A run with closures or entrances scales the segments near them to keep trips fixed, and the bundle says the explanation comes before that scaling.
+
+### Entrances
+
+`edit_graph` with `add_entrance` makes a pending change whose summary says where the entrance joins the network, e.g. "Add an entrance at Station gate (the point placed on the map), joined to Degraves Street (footway) by a new path of about 10 m, splitting that path in two". The user confirms it like a closure, or draws one directly (annotation kind `entrance`). The engine is in `src/scenarios/closures.py` (see docs/features/closures.md, "Adding an entrance"). A run with an entrance predicts the new link and the pieces of a split path instead of the path itself, labels them `new_segment`, and keeps trips fixed around the entrance as it does around a closure. A comparison only covers segments in both runs, so a split path's pieces and the new link appear only in the run with the entrance.
 
 ## What only the UI does
 
@@ -35,12 +51,27 @@ Not built yet: `run_walkers` (the forecast mode is still failing validation), `q
 
 ## The results bundle
 
-`run_prediction` and `compare` return a `Bundle`, which is everything a narration may say:
-- `figures`: every number, each with its `key` (`total:<segment>`, `peak:<segment>`, `peak_low`, `peak_high`, `change`, `change_pct`), `value`, `unit`, and `text`, the number as the template writes it. Counts are rounded to whole numbers under 20, tens under 1,000 and hundreds above (`bundle.round_count`), and percentages to whole percent with a sign;
-- `places`: every place the narration may name, by `label`. Closed segments are listed with kind `closed_segment` and have no figures;
+`run_prediction`, `compare`, `query_graph` and `explain` return a `Bundle` (`kind` is `prediction`, `comparison`, `route` or `explanation`), which is everything a narration may say:
+- `figures`: every number, each with its `key`, `value`, `unit` (`people per hour`, `people`, `percent`, `metres` or `minutes`), and `text`, the number as the template writes it. Counts are rounded to whole numbers under 20, tens under 1,000 and hundreds above (`bundle.round_count`), and percentages to whole percent with a sign. The keys:
+
+| Bundle | Key | Unit | Text |
+|---|---|---|---|
+| prediction | `total:<segment>`, `peak:<segment>`, `peak_low:<segment>`, `peak_high:<segment>` | people, people per hour | `1,200` |
+| comparison | `change:<segment>`, `change_pct:<segment>` | people, percent | `150`, `+50%` |
+| route | `route_m`, `walk_min` (under the scenario) | metres, minutes | `450 m`, `1.4 km`; `6 min`, `under a minute` |
+| route | `route_m:unedited`, `walk_min:unedited` (without the scenario's edits; only when it has some) | metres, minutes | as above |
+| route | `detour_m`, `detour_min`, or `shortcut_m`, `shortcut_min` (the difference, when at least 1 m) | metres, minutes | as above |
+| explanation | `prediction:<segment>` (the model's own number for the hour), `model_average` (its average prediction, exp(bias)) | people per hour | `840` |
+| explanation | `effect:<family>`, e.g. `effect:network` | percent (the change the family makes) | a phrase: `raised the prediction about 30%`, `lowered the prediction about 15%`, `multiplied the prediction by about 2.5`, `barely changed the prediction (under 1%)` |
+
+  Distances are rounded to whole metres under 10, fives under 100, tens under 1,000, and then to 0.1 km (`bundle.distance_text`); minutes to whole minutes (`bundle.minutes_text`); effects to whole percent under 10% and fives above, or a factor once it doubles (`bundle.effect_text`). An effect's `text` is a phrase, and the number in it is what the narration quotes.
+- `places`: every place the narration may name, by `label`. Kinds: `segment`; `closed_segment` (closed, no figures); `new_segment` (an entrance's link or a piece of a path it split, e.g. "new entrance link (Station gate)"); `street` (a named street a route uses, by name only, e.g. "Degraves Street"); `place` (a route's end: a confirmed or found place, or a map point);
 - `caveats`: text the narration must include. The planning caveat (core rule 7) is always there. The closure caveat is added when the scenario has closures, and notes are added when adjustments or the event's own crowd aren't included yet;
-- `labels`: kinds of content that need labelled wording, such as `closure`;
-- `model`: the model that made the numbers, e.g. `stoa-flow-rich v4`.
+- `labels`: kinds of content that need labelled wording: `closure`, `entrance`, `route`, `explanation`, `amenity`;
+- `model`: the model that made the numbers, e.g. `stoa-flow-rich v4`, or `walking network (OpenStreetMap)` for a route;
+- `detail`: structured content with nothing to narrate: a route's segment IDs (with and without the edits), its streets in order and how far each end was snapped; an explanation's families with their top features.
+
+The caveats each kind adds: an entrance adds the entrance caveat (a new link with recomputed features, no destination of its own, trips kept fixed). A route has the route caveat (shortest by distance, the walking speed, no waiting at crossings), plus one saying the places aren't connected when they aren't. An explanation has the explanation caveat (effects describe the model, not causes; relative to the model's average; they multiply). It adds the amenity caveat when a shop, café or business family moves the prediction by 1% or more (CLAUDE.md, "Destinations and amenities"), and a note when the run was scaled to keep trips fixed.
 
 The grounding check passes a narration only if every number in it matches a figure's `text` or `value`, every place matches a `label`, and every caveat is present. The template narration is built from the same bundle.
 

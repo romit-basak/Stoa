@@ -6,6 +6,9 @@ Endpoints:
 - GET  /health   200 once at least one model is loaded, 503 before;
 - GET  /model    which model version serves each variant, and its training metrics;
 - POST /predict  predicted pedestrians per segment and hour, with an 80% range;
+- POST /storefronts/compare  candidate storefronts side by side: pass-by and exposure (visible
+  impressions, not predicted customers) per hour, from the site build's visibility links
+  (src/api/storefronts.py, docs/api/storefronts.md);
 - /map/... and /agent/...  the map layers and the planning agent's sessions, for the dashboard
   (src/api/agent_routes.py, docs/api/agent_api.md). The agent's messages use Gemini on
   Vertex AI with the service's own credentials; STOA_AGENT_LLM=off turns it off, and then
@@ -37,10 +40,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes
+from src.api import agent_routes, storefronts
 from src.api import model as model_mod
 from src.api.features import BadHours, SiteTables, UnknownSegments, build_features
 from src.api.weather import ForecastWeather, WeatherUnavailable
+from src.ingest.common import REPO_ROOT
 
 log = logging.getLogger("stoa.api")
 
@@ -133,8 +137,9 @@ def create_app(
     models: dict[str, model_mod.LoadedModel | str] | None = None,
     weather: ForecastWeather | None = None,
     agent: agent_routes.AgentDeps | None = None,
+    storefront_tables: storefronts.StorefrontTables | None = None,
 ) -> FastAPI:
-    state: dict[str, Any] = {"agent": agent}
+    state: dict[str, Any] = {"agent": agent, "storefronts": storefront_tables}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -288,6 +293,82 @@ def create_app(
             predictions=preds,
             sources=sources,
         )
+
+    def storefront_tables_() -> storefronts.StorefrontTables:
+        """The site's visibility links, loaded on first use (503 if the build has none)."""
+        if state.get("storefronts") is None:
+            try:
+                state["storefronts"] = storefronts.StorefrontTables.load(
+                    state["tables"].site
+                )
+            except (FileNotFoundError, KeyError) as e:
+                raise HTTPException(
+                    503, f"no visibility links for {state['tables'].site}: {e}"
+                ) from e
+        return state["storefronts"]
+
+    def weather_for(hours: list[pd.Timestamp]) -> pd.DataFrame:
+        """The forecast when it covers the hours, else the archive (past weeks)."""
+        from src.api.features import localize
+
+        try:
+            times = localize(hours, state["tables"].timezone)
+            return state["weather"].for_hours(times["ts_utc"])
+        except (BadHours, WeatherUnavailable):
+            from src.features import counts_hourly as ch
+
+            tables = state["tables"]
+            return ch.read_weather(
+                REPO_ROOT / tables.data_cfg["raw_dir"] / "weather", tables.site
+            )
+
+    @app.post("/storefronts/compare")
+    def storefronts_compare(req: storefronts.CompareRequest) -> dict[str, Any]:
+        m = ready().get(req.variant)
+        if m is None:
+            raise HTTPException(503, f"the {req.variant} model isn't loaded")
+        tables: SiteTables = state["tables"]
+        st = storefront_tables_()
+
+        def predict(segment_ids: list[str], hours: list[pd.Timestamp]) -> pd.DataFrame:
+            known = [s for s in segment_ids if s in tables.segments.index]
+            if not known:
+                return pd.DataFrame(
+                    columns=["segment_id", "hour", "predicted", "lower", "upper"]
+                )
+            rows, x, _ = build_features(
+                tables, known, hours, weather_for(hours), req.variant
+            )
+            out = m.predict(x)
+            return pd.DataFrame(
+                {
+                    "segment_id": rows["segment_id"].to_numpy(),
+                    "hour": pd.to_datetime(rows["ts_local"])
+                    .dt.tz_localize(None)
+                    .to_numpy(),
+                    "predicted": out["predicted"].to_numpy(),
+                    "lower": out["lower"].to_numpy(),
+                    "upper": out["upper"].to_numpy(),
+                }
+            )
+
+        st_ = tables.steepness
+        try:
+            body = storefronts.compare(
+                st,
+                req,
+                predict,
+                segment_label=storefronts.segment_labels(tables.site),
+                has_sensor=lambda s: (
+                    st_ is not None
+                    and s in st_.index
+                    and st_.loc[s, "place_source"] == "sensor"
+                ),
+            )
+        except BadHours as e:
+            raise HTTPException(422, str(e)) from e
+        body["model_version"] = m.label
+        return body
 
     def agent_deps() -> agent_routes.AgentDeps:
         """The agent's runtime and map, built on first use from the loaded tables and model."""

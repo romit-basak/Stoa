@@ -7,7 +7,7 @@
 | Victorian school terms | `configs/calendars/vic_school_terms.yaml` (hand-maintained) | 2009–2026 | vic.gov.au term-dates page (CC BY 4.0) for 2013–2026; Wayback copies of the former DEECD page for 2009–2012 |
 | University of Melbourne teaching periods | `configs/calendars/unimelb_teaching_periods.yaml` (hand-maintained) | 2015–2026 | Official dates pages, read via Wayback |
 | Northeastern academic calendar | `configs/calendars/neu_academic_calendar.yaml` (hand-maintained) | Fall 2025 to Summer 2027 | Registrar PDFs for 2025-26 (posted 2026-02-19) and 2026-27 (2026-06-04) |
-| Boston Public Schools terms (grades 1-12) | `configs/calendars/boston_public_schools.yaml` (hand-maintained) | Autumn 2026 only | BPS district calendar (SY26-27); read from search results because the site refused downloads, so check by hand |
+| Boston Public Schools terms (grades 1-12) | `configs/calendars/boston_public_schools.yaml` (hand-maintained) | School year 2026-27 (July 2026 to June 2027) | BPS SY26-27 District Calendar PDF (reviewed 2026-03-23), read by hand; recesses split the terms, single days off don't |
 
 ## Verification
 

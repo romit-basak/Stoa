@@ -21,7 +21,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.agents import forecast_walkers, intake, tools
-from src.agents.bundle import PLANNING_CAVEAT
+from src.agents.adjustment_spec import AdjustmentSpec
+from src.agents.bundle import PLANNING_CAVEAT, distance_text
 from src.agents.event_spec import (
     PLACE_FIELDS,
     PLACE_LIST_FIELDS,
@@ -31,6 +32,7 @@ from src.agents.event_spec import (
 )
 from src.agents.fields import Source, Sourced
 from src.agents.places import ConfirmedPlace, Place, PlaceQuery
+from src.scenarios.new_ids import is_new_id
 
 MAX_MAP_FEATURES = 5000
 MAX_RUN_SEGMENTS = tools.MAX_SEGMENTS
@@ -131,6 +133,11 @@ class Confirm(_Body):
 class PlaceConfirm(_Body):
     field: str
     index: int = Field(0, ge=0)
+    change_id: str | None = Field(
+        None,
+        description="A pending adjustment whose place this is (field 'places'); without "
+        "it, the place is the event's",
+    )
     place_id: str | None = None
     point: tuple[float, float] | None = Field(None, description="[lon, lat]")
     segment_ids: list[str] | None = None
@@ -145,7 +152,7 @@ class PlaceConfirm(_Body):
 
 
 class Annotation(_Body):
-    kind: Literal["close", "reopen", "gate", "parking", "rideshare", "note"]
+    kind: Literal["close", "reopen", "entrance", "gate", "parking", "rideshare", "note"]
     segment_ids: list[str] | None = None
     point: tuple[float, float] | None = Field(None, description="[lon, lat]")
     label: str | None = None
@@ -155,7 +162,10 @@ class Annotation(_Body):
     def _shape(self) -> Annotation:
         if self.kind in ("close", "reopen") and not self.segment_ids:
             raise ValueError(f"{self.kind} needs segment_ids")
-        if self.kind in ("gate", "parking", "rideshare") and self.point is None:
+        if (
+            self.kind in ("entrance", "gate", "parking", "rideshare")
+            and self.point is None
+        ):
             raise ValueError(f"{self.kind} needs a point")
         if self.kind == "note" and not (
             self.text and (self.point is not None or self.segment_ids)
@@ -167,6 +177,39 @@ class Annotation(_Body):
 class CompareBody(_Body):
     before: str = Field(description="bundle_id of the first run")
     after: str = Field(description="bundle_id of the second run")
+
+
+class PointBody(_Body):
+    point: tuple[float, float] = Field(description="[lon, lat]")
+    label: str | None = None
+
+
+class Endpoint(_Body):
+    """One end of a route: exactly one of these."""
+
+    segment_id: str | None = None
+    place_id: str | None = None
+    point_id: str | None = None
+    point: tuple[float, float] | None = Field(None, description="[lon, lat]")
+    label: str | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Endpoint:
+        given = [self.segment_id, self.place_id, self.point_id, self.point]
+        if sum(x is not None for x in given) != 1:
+            raise ValueError("give one of segment_id, place_id, point_id or point")
+        return self
+
+
+class RouteBody(_Body):
+    origin: Endpoint
+    destination: Endpoint
+
+
+class ExplainBody(_Body):
+    bundle_id: str
+    segment_id: str
+    hour: dt.datetime = Field(description="Local clock hour, e.g. 2026-12-05T18:00")
 
 
 class Run(_Body):
@@ -224,7 +267,64 @@ def scenario_view(a: AgentSession) -> dict[str, Any]:
         missing(s.event) if s.event else list(agents_config()["event_spec"]["required"])
     )
     view["annotations"] = list(a.annotations.values())
+    view["pending_adjustments"] = pending_adjustments(s)
     return view
+
+
+def pending_adjustments(s: Any) -> list[dict[str, Any]]:
+    """Each pending adjustment's places, so the UI can ask the user to confirm them."""
+    out = []
+    for c in s.pending():
+        if c.kind != "adjustment":
+            continue
+        spec = AdjustmentSpec.model_validate(c.payload)
+        out.append(
+            {
+                "change_id": c.change_id,
+                "statement": spec.statement,
+                "direction": spec.direction.value,
+                "places": [
+                    {
+                        "index": i,
+                        "mention": p.value.query.mention,
+                        "segment_ids": list(p.value.confirmed.segment_ids)
+                        if p.value.confirmed
+                        else None,
+                    }
+                    for i, p in enumerate(spec.places)
+                ],
+            }
+        )
+    return out
+
+
+def confirm_adjustment_place(
+    a: AgentSession, body: PlaceConfirm, place: ConfirmedPlace
+) -> None:
+    """Record the user's segments for a place of a pending adjustment. An adjustment
+    multiplies predictions on segments, so its places are confirmed as segments."""
+    s = a.session.scenarios[a.scenario_id]
+    try:
+        c = s.change(body.change_id)
+    except KeyError as e:
+        raise HTTPException(404, f"no change {body.change_id}") from e
+    if c.kind != "adjustment" or c.status != "pending":
+        raise HTTPException(409, "only a pending adjustment's places can be confirmed")
+    if body.field != "places":
+        raise HTTPException(
+            422, "an adjustment's places are confirmed as field 'places'"
+        )
+    if not place.segment_ids:
+        raise HTTPException(
+            422, "an adjustment applies to segments: confirm its place with segment_ids"
+        )
+    spec = AdjustmentSpec.model_validate(c.payload)
+    if body.index >= len(spec.places):
+        raise HTTPException(422, f"the adjustment has {len(spec.places)} place(s)")
+    new = spec.confirm(body.index, place)
+    a.session.scenarios[a.scenario_id] = s.update_pending(
+        c.change_id, new.model_dump(mode="json")
+    )
 
 
 def pending_event(a: AgentSession) -> str | None:
@@ -419,6 +519,7 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 osm=p.get("osm"),
                 point=tuple(p["point"]) if p.get("point") else None,
             )
+            sess.confirm_place(body.place_id, place.label, place.point)
         elif body.point is not None:
             place = ConfirmedPlace(label=body.label or "map point", point=body.point)
         else:
@@ -432,6 +533,9 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 or ", ".join(sorted({deps.runtime.segment_label(x) for x in ids})),
                 segment_ids=ids,
             )
+        if body.change_id is not None:
+            confirm_adjustment_place(a, body, place)
+            return scenario_view(a)
         s = sess.scenarios[a.scenario_id]
         cid = pending_event(a)
         try:
@@ -475,6 +579,22 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 state = "already closed" if body.kind == "close" else "not closed"
                 raise HTTPException(409, f"{state}: {wrong}")
             s = s.apply_edit(body.kind, tuple(ids))
+        elif body.kind == "entrance":
+            ref = sess.new_id("entrance")
+            point = tuple(body.point or ())
+            try:
+                prev = sess.runtime.entrance_preview(s.edits, point, ref)
+            except (ValueError, LookupError) as e:
+                raise HTTPException(422, str(e)) from e
+            s = s.add_entrance(point, ref, body.label)
+            sess.register(ref)
+            record.update(
+                ref=ref,
+                joins=prev["joins"],
+                summary=f"Entrance joined to {prev['joins_label']} by a new path of "
+                f"about {distance_text(prev['link_m'])}"
+                + (", splitting that path in two" if prev["split"] else ""),
+            )
         elif body.kind in PIN_FIELDS:
             if s.event is None:
                 raise HTTPException(
@@ -512,6 +632,8 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         if rec["kind"] in ("close", "reopen"):
             undo = "reopen" if rec["kind"] == "close" else "close"
             s = s.apply_edit(undo, tuple(rec["segment_ids"]))
+        elif rec["kind"] == "entrance":
+            s = s.remove_entrance(rec["ref"])
         elif rec["kind"] in PIN_FIELDS and s.event is not None:
             name = PIN_FIELDS[rec["kind"]]
             point = tuple(rec["point"])
@@ -535,9 +657,16 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
 
     @r.get("/agent/sessions/{sid}/bundles/{bid}/geojson")
     def bundle_geojson(sid: str, bid: str) -> dict[str, Any]:
-        b = bundle(sessions().get(sid), bid)
-        segs = [p for p in b.places if p.kind in ("segment", "closed_segment")]
-        geoms = get_deps().map.geometries([p.ref for p in segs])
+        a = sessions().get(sid)
+        b = bundle(a, bid)
+        if b.kind == "route":
+            return route_geojson(a, b)
+        segs = [
+            p
+            for p in b.places
+            if p.kind in ("segment", "closed_segment", "new_segment")
+        ]
+        geoms = geometries(a, [p.ref for p in segs])
         figs: dict[str, dict[str, Any]] = {}
         for f in b.figures:
             if f.segment_id is None:
@@ -572,6 +701,131 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 for p in segs
             ],
         }
+
+    def geometries(a: AgentSession, ids: list[str]) -> dict[str, Any]:
+        """Stored segments from the map, new ones (entrances) from the runtime."""
+        geoms = get_deps().map.geometries([x for x in ids if not is_new_id(x)])
+        if any(is_new_id(x) for x in ids):
+            s = a.session.scenarios[a.scenario_id]
+            geoms.update(a.session.runtime.new_geometries(s.edits))
+        return geoms
+
+    def route_geojson(a: AgentSession, b: Any) -> dict[str, Any]:
+        d = b.detail or {}
+        here, base = d.get("segment_ids", []), d.get("segment_ids_unedited", [])
+        geoms = geometries(a, list(dict.fromkeys(here + base)))
+        on = {x: "scenario" for x in here}
+        for x in base:
+            on[x] = "both" if x in on else "unedited"
+        return {
+            "type": "FeatureCollection",
+            "bundle_id": b.bundle_id,
+            "caveats": b.caveats,
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": geoms.get(x),
+                    "properties": {
+                        "segment_id": x,
+                        "label": a.session.runtime.segment_label(x),
+                        "route": route,
+                    },
+                }
+                for x, route in on.items()
+            ],
+        }
+
+    # ---------------------------------------------------------------- graph tools
+
+    @r.post("/agent/sessions/{sid}/points")
+    def add_point(sid: str, body: PointBody) -> dict[str, Any]:
+        """A point the user placed on the map, for routes and entrances."""
+        a = sessions().get(sid)
+        pid = a.session.confirm_point(body.point, body.label)
+        return {"point_id": pid, **a.session.places[pid]}
+
+    def endpoint_id(a: AgentSession, e: Endpoint) -> str:
+        """An id the route tool knows, from what the user picked in the UI."""
+        sess = a.session
+        if e.point is not None:
+            return sess.confirm_point(e.point, e.label)
+        if e.point_id is not None:
+            if e.point_id not in sess.places:
+                raise HTTPException(404, f"no point {e.point_id}")
+            return e.point_id
+        if e.place_id is not None:
+            p = get_deps().map.place(e.place_id)
+            if p is None:
+                raise HTTPException(404, f"no place {e.place_id}")
+            sess.confirm_place(e.place_id, e.label or p["name"], p.get("point"))
+            return e.place_id
+        seg = e.segment_id or ""
+        if is_new_id(seg):
+            if seg not in sess.known_ids:
+                raise HTTPException(404, f"no segment {seg} in this session")
+            return seg
+        try:
+            sess.confirm_segments([seg])
+        except tools.ToolError as err:
+            raise HTTPException(404, str(err)) from err
+        return seg
+
+    @r.post("/agent/sessions/{sid}/route")
+    def route(sid: str, body: RouteBody) -> dict[str, Any]:
+        """The walking route between two places under the scenario's edits (no LLM)."""
+        a = sessions().get(sid)
+        o, d = endpoint_id(a, body.origin), endpoint_id(a, body.destination)
+        try:
+            return tools.query_graph(
+                a.session,
+                tools.QueryGraph(scenario_id=a.scenario_id, origin=o, destination=d),
+            )
+        except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @r.post("/agent/sessions/{sid}/explain")
+    def explain(sid: str, body: ExplainBody) -> dict[str, Any]:
+        """Why the model predicted a run's number for one segment and hour (no LLM)."""
+        a = sessions().get(sid)
+        if body.bundle_id not in a.session.bundles:
+            raise HTTPException(404, f"no result {body.bundle_id}")
+        try:
+            return tools.explain(
+                a.session,
+                tools.Explain(
+                    bundle_id=body.bundle_id, segment_id=body.segment_id, hour=body.hour
+                ),
+            )
+        except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @r.get("/agent/sessions/{sid}/entrances")
+    def entrances(sid: str) -> dict[str, Any]:
+        """The scenario's new segments (entrance links and the pieces of split paths)."""
+        a = sessions().get(sid)
+        s = a.session.scenarios[a.scenario_id]
+        if not s.entrances():
+            return {"type": "FeatureCollection", "features": []}
+        geoms = a.session.runtime.new_geometries(s.edits)
+        labels = {e.ref: e.label for e in s.entrances()}
+        features = []
+        for x, g in geoms.items():
+            link = x.startswith("entrance-")
+            ent = x if link else f"entrance-{x.rsplit('.e', 1)[1][:-1]}"
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": g,
+                    "properties": {
+                        "segment_id": x,
+                        "label": a.session.runtime.segment_label(x),
+                        "kind": "link" if link else "piece",
+                        "entrance": ent,
+                        "entrance_label": labels.get(ent),
+                    },
+                }
+            )
+        return {"type": "FeatureCollection", "features": features}
 
     @r.post("/agent/sessions/{sid}/run")
     def run(sid: str, body: Run) -> dict[str, Any]:

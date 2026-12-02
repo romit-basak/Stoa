@@ -73,7 +73,7 @@ A local-knowledge statement such as "fans avoid the underpass after dark" become
 | `strength` | `slight`, `moderate` or `strong`, chosen by the user in the UI. The LLM output has no strength field |
 | `effect` | Looked up by code from the level and a table of typical effect sizes measured in Melbourne (closures, new station entrances, event days). Not set by the LLM or the user |
 
-The adjustment multiplies the base prediction on the matching segments and hours. It's shown as a labelled assumption with a with/without comparison, and later counts at the site update it through calibration. The effect-size table still has to be derived from the data.
+The adjustment multiplies the base prediction on the matching segments and hours. It's shown as a labelled assumption with a with/without comparison, and later counts at the site update it through calibration. The effect-size table, how it was derived and the Metro Tunnel test are in [adjustments.md](adjustments.md).
 
 ### Draft schemas in code
 
@@ -85,7 +85,7 @@ Code does the arithmetic. Relative times ("gates open 90 minutes before") and re
 
 The flow model reads only the event's venue and times (`src/features/events.py`), and the kind only sets a default length. The crowd size, gates and arrival modes are what answer "how will my crowd move": they set how many walkers there are, where they start and where they go. So they're required, and the kind isn't. That needs the walkers' forecast mode (build plan, Part 1 step 4), because today they only reconstruct past nights from sensor counts.
 
-The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is empty until it's derived from Melbourne data. Until then, applying an adjustment raises `EffectTableMissing`.
+The adjustment effect table (`configs/agents.yaml`, `adjustments.effects`) is derived from Melbourne data by `src/analysis/adjustment_effects.py` ([adjustments.md](adjustments.md)). With an empty table, applying an adjustment raises `EffectTableMissing` and runs leave adjustments out with a caveat.
 
 ### Sellout crowds
 

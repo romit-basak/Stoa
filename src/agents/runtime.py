@@ -3,7 +3,8 @@ closure engine (src/scenarios/closures.py).
 
 Predictions are made exactly as the API makes them (src/api/features.py build_features, then
 the model). With confirmed closures, the closure engine first recomputes the network features
-they change; the closed segments themselves are reported as closed, not predicted.
+they change; the closed segments themselves are reported as closed, not predicted. Confirmed
+adjustments are applied last, beside the base figures (src/agents/adjust.py).
 
 Trips are conserved around a closure (configs/agents.yaml, `closures.conserve_trips`). The flow
 model predicts each segment from its surroundings and doesn't keep the number of trips fixed:
@@ -14,18 +15,29 @@ total equals the base total over the same area, closed segments included. The mo
 decides which streets gain and which lose; the scaling is a labelled assumption. Recomputed
 tables are cached per edit list, so only the first run of a scenario's closures pays for the
 recompute.
+
+The runtime also answers the graph tools: walking routes between places under a scenario's
+edits (scipy's Dijkstra on the stored graph with the edits applied, built once per edit
+list), where an entrance would join the network, and why the model predicted a number
+(LightGBM's own Tree SHAP, `pred_contrib`, on the run's feature rows, recomputed).
+Entrances are conserved like closures: an entrance changes how people spread, not how many
+come.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 
+from src.agents.adjustment_spec import AdjustmentSpec
+from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
 from src.ingest.common import REPO_ROOT
@@ -89,6 +101,9 @@ class FlowRuntime:
         return segment_id in self.tables.segments.index
 
     def segment_label(self, segment_id: str) -> str:
+        new = getattr(self, "_new_labels", {})
+        if segment_id in new:
+            return new[segment_id]
         if segment_id not in self._names.index:
             return segment_id
         row = self._names.loc[segment_id]
@@ -110,16 +125,16 @@ class FlowRuntime:
 
     def edited_tables(self, edits: Sequence[NetworkEdit]) -> Any:
         """The closure engine's tables for an edit list, cached (the recompute takes ~35 s)."""
-        from src.scenarios.closures import Edit, apply_edits
+        from src.scenarios.closures import apply_edits
 
-        key = tuple((e.kind, tuple(e.segment_ids)) for e in edits)
+        key = edits_key(edits)
         if key in self._edited:
             self._edited.move_to_end(key)
             self.cache_hits += 1
             return self._edited[key]
-        edited = apply_edits(
-            self.tables, [Edit(kind=e.kind, segment_ids=e.segment_ids) for e in edits]
-        )
+        edited = apply_edits(self.tables, engine_edits(edits))
+        if getattr(edited, "added", None) is not None and len(edited.added):
+            self._name_new(edited, edits)
         self._edited[key] = edited
         while len(self._edited) > self._cache_size:
             self._edited.popitem(last=False)
@@ -165,18 +180,67 @@ class FlowRuntime:
         edits: Sequence[NetworkEdit],
         segment_ids: list[str],
         hours: list[pd.Timestamp],
+        adjustments: Sequence[AdjustmentSpec] = (),
+        event: EventSpec | None = None,
     ) -> pd.DataFrame:
+        """The base predictions; with adjustments, also the adjusted columns beside them
+        (src/agents/adjust.py apply), applied after any trip conservation."""
+        pred = self._predict_edited(edits, segment_ids, hours)
+        if not adjustments:
+            return pred
+        from src.agents.adjust import apply
+
+        return apply(pred, self.hour_context(hours), adjustments, event)
+
+    def hour_context(self, hours: list[pd.Timestamp]) -> pd.DataFrame:
+        """Sun elevation, precipitation and temperature per hour, the values the model reads
+        for those hours (adjust.HOUR_CONTEXT), indexed by the naive local hour."""
+        from src.api.features import localize
+        from src.features import counts_hourly as ch
+
+        t = self.tables
+        cfg = t.fcfg["counts_hourly"]
+        times = localize(hours, t.timezone)
+        sun = ch.time_features(times, t.holidays, t.school, t.uni, t.center, cfg)
+        wx = ch.weather_for_counts(
+            times["ts_utc"], self._weather_for(hours), cfg["weather_interval_vars"]
+        ).reindex(columns=["wx_precipitation", "wx_temperature_2m"])
+        return pd.DataFrame(
+            {
+                "sun_elevation_deg": sun["sun_elevation_deg"].to_numpy(float),
+                "precipitation_mm": wx["wx_precipitation"].to_numpy(float),
+                "temperature_c": wx["wx_temperature_2m"].to_numpy(float),
+            },
+            index=pd.DatetimeIndex(hours),
+        )
+
+    def _predict_edited(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+        events_off: bool = False,
+    ) -> pd.DataFrame:
+        def pred(tables: Any, ids: list[str]) -> pd.DataFrame:
+            if events_off:
+                return self._predict(tables, ids, hours, events_off=True)
+            return self._predict(tables, ids, hours)
+
         if not edits:
-            return self._predict(self.tables, segment_ids, hours)
+            return pred(self.tables, segment_ids)
         edited = self.edited_tables(edits)
-        if not self.conserve_trips or not edited.closed:
-            return self._predict(edited, segment_ids, hours)
+        segment_ids = with_new_segments(edited, segment_ids)
+        new = new_in_graph(edited)
+        removed = set(getattr(edited, "removed", edited.closed))
+        if not self.conserve_trips or not (removed or new):
+            return pred(edited, segment_ids)
         return conserve(
-            lambda ids: self._predict(self.tables, ids, hours),
-            lambda ids: self._predict(edited, ids, hours),
-            set(edited.closed),
+            lambda ids: pred(self.tables, ids),
+            lambda ids: pred(edited, ids),
+            removed,
             self.near_closure(edited),
             segment_ids,
+            new=new,
         )
 
     def background(
@@ -186,19 +250,11 @@ class FlowRuntime:
         hours: list[pd.Timestamp],
     ) -> pd.DataFrame:
         """As `predict`, with every event flag off: the background the event's walkers are
-        added to (run_walkers), so the event crowd isn't counted twice."""
-        if not edits:
-            return self._predict(self.tables, segment_ids, hours, events_off=True)
-        edited = self.edited_tables(edits)
-        if not self.conserve_trips or not edited.closed:
-            return self._predict(edited, segment_ids, hours, events_off=True)
-        return conserve(
-            lambda ids: self._predict(self.tables, ids, hours, events_off=True),
-            lambda ids: self._predict(edited, ids, hours, events_off=True),
-            set(edited.closed),
-            self.near_closure(edited),
-            segment_ids,
-        )
+        added to (run_walkers), so the event crowd isn't counted twice. Edits are handled as
+        in `predict` (closures and entrances, trips conserved); only the segments asked for
+        are returned."""
+        out = self._predict_edited(edits, segment_ids, hours, events_off=True)
+        return out[out["segment_id"].isin(segment_ids)].reset_index(drop=True)
 
     def forecast_walkers(
         self, spec: Any, edits: Sequence[NetworkEdit], today: dt.date
@@ -213,8 +269,9 @@ class FlowRuntime:
         return run_forecast(self._layers, spec, edits, today, self.tables.timezone)
 
     def near_closure(self, edited: Any) -> set[str]:
-        """Segments whose features the closure changed, within conserve_radius_m of a closed
-        segment (straight line, in the site's metric CRS); all of them when it's null.
+        """Segments whose features the edits changed, within conserve_radius_m of an edit (a
+        closed or split segment, or a new one; straight line, in the site's metric CRS); all
+        of them when it's null.
 
         Betweenness shifts a little on nearly every segment within the 1,600 m metric radius,
         so the whole changed area is about 13,000 segments for one CBD closure. Scaling all of
@@ -223,13 +280,19 @@ class FlowRuntime:
         changed = set(edited.changed["segment_id"])
         if self.conserve_radius_m is None or not changed:
             return changed
+        removed = frozenset(getattr(edited, "removed", edited.closed))
+        new = frozenset(new_in_graph(edited))
         cache = getattr(self, "_near", {})
-        key = (frozenset(edited.closed), float(self.conserve_radius_m))
+        key = (removed, new, float(self.conserve_radius_m))
         if key not in cache:
             geom = self._geometry()
+            added = getattr(edited, "added", None)
+            if added is not None and len(added):
+                geom = pd.concat([geom, added.set_index("segment_id")["geometry"]])
             ids = [x for x in changed if x in geom.index]
-            closed = geom.loc[[x for x in edited.closed if x in geom.index]].union_all()
-            d = geom.loc[ids].distance(closed)
+            sites = [x for x in removed | new if x in geom.index]
+            where = geom.loc[sites].union_all()
+            d = geom.loc[ids].distance(where)
             cache[key] = set(d[d <= float(self.conserve_radius_m)].index)
             self._near = cache
         return cache[key]
@@ -241,6 +304,202 @@ class FlowRuntime:
                 columns=["segment_id", "geometry"],
             ).set_index("segment_id")["geometry"]
         return self._geom
+
+    # ---------------------------------------------------------------- the graph tools
+
+    def _graph_edges(self) -> gpd.GeoDataFrame:
+        """The stored graph with the columns new segments copy (loaded once)."""
+        if getattr(self, "_gedges", None) is None:
+            from shapely import STRtree
+
+            from src.features.common import site_settings
+
+            self._gedges = gpd.read_parquet(
+                site_settings(self.site).graph_dir / "edges.parquet"
+            )
+            self._gtree = STRtree(list(self._gedges.geometry))
+            served = self._gedges["segment_id"].isin(self.tables.segments.index)
+            in_metric = (
+                self._gedges["in_metric_graph"].to_numpy(dtype=bool)
+                if "in_metric_graph" in self._gedges
+                else np.ones(len(self._gedges), dtype=bool)
+            )
+            self._attachable = in_metric & served.to_numpy()
+            self._states: OrderedDict[tuple, Any] = OrderedDict()
+            self._routing: OrderedDict[tuple, RouteGraph] = OrderedDict()
+        return self._gedges
+
+    def network_state(self, edits: Sequence[NetworkEdit]) -> Any:
+        """The network after the edits, structure only (fast; no features recomputed)."""
+        from src.scenarios.closures import entrance_settings, network_after
+
+        edges = self._graph_edges()
+        key = edits_key(edits)
+        if key not in self._states:
+            state = network_after(
+                edges,
+                engine_edits(edits),
+                entrance_settings(self.tables.fcfg),
+                attachable=self._attachable,
+                tree=self._gtree,
+            )
+            self._name_new(state, edits)
+            self._states[key] = state
+            while len(self._states) > 16:
+                self._states.popitem(last=False)
+        self._states.move_to_end(key)
+        return self._states[key]
+
+    def _name_new(self, state: Any, edits: Sequence[NetworkEdit]) -> None:
+        labels = {e.ref: e.label or e.ref.replace("-", " ") for e in edits if e.ref}
+        names = getattr(self, "_new_labels", {})
+        for r in state.added.itertuples():
+            ent = labels.get(r.entrance, r.entrance)
+            if r.kind == "link":
+                names[r.segment_id] = f"new entrance link ({ent})"
+            else:
+                part = "first" if r.part == 0 else "second"
+                names[r.segment_id] = (
+                    f"{self.segment_label(r.template)}, {part} part, split at {ent}"
+                )
+        self._new_labels = names
+
+    def entrance_preview(
+        self, edits: Sequence[NetworkEdit], point: tuple[float, float], ref: str
+    ) -> dict[str, Any]:
+        """Where an entrance at `point` would join the network after `edits`: the segment it
+        joins, the link's length and whether it splits that segment. Raises EntranceTooFar."""
+        state = self.network_state(
+            [*edits, NetworkEdit(kind="add_entrance", point=point, ref=ref)]
+        )
+        link = state.added.set_index("segment_id").loc[ref]
+        joins = link["joins"]
+        split = bool((state.added["entrance"] == ref).sum() > 1)
+        parent = link["template"] if split else joins
+        return {
+            "joins": joins,
+            "joins_label": self.segment_label(parent),
+            "link_m": float(link["length_m"]),
+            "split": split,
+        }
+
+    def new_geometries(self, edits: Sequence[NetworkEdit]) -> dict[str, Any]:
+        """GeoJSON geometry (WGS84) of the new segments after the edits."""
+        from shapely.geometry import mapping
+
+        added = self.network_state(edits).added
+        if not len(added):
+            return {}
+        g = added.set_index("segment_id").geometry.to_crs(4326)
+        return {s: mapping(x) for s, x in g.items()}
+
+    def route_graph(self, edits: Sequence[NetworkEdit]) -> RouteGraph:
+        edges = self._graph_edges()
+        key = edits_key(edits)
+        if key not in self._routing:
+            state = self.network_state(edits)
+            kept = edges[~edges["segment_id"].isin(state.removed)]
+            g = RouteGraph.build(
+                pd.concat([kept, state.in_graph()[edges.columns]], ignore_index=True),
+                main=None if not edits else self.route_graph([]).main_nodes,
+            )
+            self._routing[key] = g
+            while len(self._routing) > 16:
+                self._routing.popitem(last=False)
+        self._routing.move_to_end(key)
+        return self._routing[key]
+
+    def route(
+        self,
+        edits: Sequence[NetworkEdit],
+        origin: dict[str, Any],
+        destination: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The shortest walk between two endpoints after the edits.
+
+        An endpoint is {"segment_id": ...} (the walk starts or ends at its nearer end) or
+        {"point": [lon, lat]} (snapped to the nearest node of the network's main part, or of
+        a new segment, within routes.max_snap_m). Returns connected, length_m, segment_ids
+        and each end's snap distance; an endpoint that isn't in this network gives
+        connected=None.
+        """
+        from src.agents.event_spec import agents_config
+
+        max_snap = float(agents_config().get("routes", {}).get("max_snap_m", 150))
+        g = self.route_graph(edits)
+        ends = []
+        for which, end in (("origin", origin), ("destination", destination)):
+            if "segment_id" in end:
+                nodes = g.segment_nodes(end["segment_id"])
+                if not nodes and edits:
+                    # Closed or split here: its ends, if they're still in this network.
+                    base = self.route_graph([])
+                    ids = base.node_ids[base.segment_nodes(end["segment_id"])]
+                    nodes = g.positions(ids)
+                ends.append((nodes, 0.0))
+            else:
+                xy = (
+                    gpd.GeoSeries(
+                        gpd.points_from_xy([end["point"][0]], [end["point"][1]]),
+                        crs=4326,
+                    )
+                    .to_crs(self._graph_edges().crs)
+                    .iloc[0]
+                )
+                node, d = g.snap((xy.x, xy.y))
+                if d > max_snap:
+                    raise PointTooFar(
+                        f"the {which} is {d:.0f} m from the nearest walkable path; "
+                        f"routes start within {max_snap:.0f} m of one"
+                    )
+                ends.append(([node], d))
+        (src, d0), (dst, d1) = ends
+        out = {"snap_m": [d0, d1], "speed_mps": walking_speed()}
+        if not src or not dst:
+            return {**out, "connected": None, "length_m": None, "segment_ids": []}
+        length, segs = g.shortest(src, dst)
+        return {
+            **out,
+            "connected": length is not None,
+            "length_m": length,
+            "segment_ids": segs,
+        }
+
+    def segment_name(self, segment_id: str) -> str | None:
+        """The street name of a stored segment, if it has one."""
+        if segment_id not in self._names.index:
+            return None
+        name = self._names.at[segment_id, "name"]
+        return name if isinstance(name, str) and name else None
+
+    def explain(
+        self, edits: Sequence[NetworkEdit], segment_id: str, hour: pd.Timestamp
+    ) -> dict[str, Any]:
+        """Tree SHAP contributions (LightGBM's `pred_contrib`) of the mean model for one
+        segment and hour, on the features the run used (the edits' tables).
+
+        The mean model is Poisson, so contributions are on the log scale: the prediction is
+        exp(bias + their sum). Returns columns, values, contributions, bias and predicted.
+        """
+        from src.api.features import build_features
+
+        mean = getattr(getattr(self.model, "predictor", None), "bundle", None)
+        mean = getattr(mean, "mean", None)
+        if mean is None or not hasattr(mean, "booster_"):
+            raise NotImplementedError("explanations need the LightGBM flow model")
+        tables = self.edited_tables(edits) if edits else self.tables
+        _, feats, _ = build_features(
+            tables, [segment_id], [hour], self._weather_for([hour]), self.variant
+        )
+        x = feats[self.model.columns].to_numpy(dtype="float32")
+        contrib = np.asarray(mean.predict(x, pred_contrib=True))[0]
+        return {
+            "columns": list(self.model.columns),
+            "values": x[0].astype(float),
+            "contributions": contrib[:-1].astype(float),
+            "bias": float(contrib[-1]),
+            "predicted": float(np.exp(contrib.sum())),
+        }
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
         from src.agents.event_spec import agents_config
@@ -264,7 +523,14 @@ class FlowRuntime:
         ]
 
 
-def conserve(base, edited, closed: set[str], changed: set[str], segment_ids: list[str]):
+def conserve(
+    base,
+    edited,
+    closed: set[str],
+    changed: set[str],
+    segment_ids: list[str],
+    new: set[str] = frozenset(),
+):
     """Edited predictions for `segment_ids`, with the affected area's total kept at its base
     total in every hour.
 
@@ -272,16 +538,19 @@ def conserve(base, edited, closed: set[str], changed: set[str], segment_ids: lis
     the closed segments plus the segments whose features changed. Each hour, the open affected
     segments' predictions (and their ranges) are scaled by base total over the whole area,
     closed segments included, divided by the edited total over the open ones. Segments outside
-    the area are predicted on the edited tables and left as they are.
+    the area are predicted on the edited tables and left as they are. `closed` also holds
+    segments split by an entrance (out of the network, like closed ones); `new` the segments
+    that exist only in the edited network (an entrance's link and pieces), which are in the
+    edited total only.
     """
-    area = sorted(closed | changed)
+    area = sorted(closed | changed | set(new))
     open_area = [s for s in area if s not in closed]
-    b = base(area).groupby("hour")["predicted"].sum()
+    b = base([s for s in area if s not in new]).groupby("hour")["predicted"].sum()
     e_area = edited(open_area)
     e = e_area.groupby("hour")["predicted"].sum()
     factor = (b / e).replace([float("inf")], 1.0).fillna(1.0)
-    inside = [s for s in segment_ids if s in changed and s not in closed]
-    outside = [s for s in segment_ids if s not in changed and s not in closed]
+    inside = [s for s in segment_ids if s in open_area]
+    outside = [s for s in segment_ids if s not in area]
     scaled = e_area[e_area["segment_id"].isin(inside)].copy()
     f = scaled["hour"].map(factor).to_numpy()
     for c in ("predicted", "lower", "upper"):
@@ -292,3 +561,176 @@ def conserve(base, edited, closed: set[str], changed: set[str], segment_ids: lis
         ["segment_id", "hour"],
         key=lambda c: c.map(order) if c.name == "segment_id" else c,
     ).reset_index(drop=True)
+
+
+# --------------------------------------------------------------------------------------------
+# Edits, new segments and routes
+# --------------------------------------------------------------------------------------------
+
+
+class PointTooFar(ValueError):
+    """A route endpoint too far from the walking network."""
+
+
+def edits_key(edits: Sequence[NetworkEdit]) -> tuple:
+    """A hashable key for an edit list (the caches)."""
+    return tuple((e.kind, tuple(e.segment_ids), e.point, e.ref) for e in edits)
+
+
+def engine_edits(edits: Sequence[NetworkEdit]) -> list[Any]:
+    from src.scenarios.closures import Edit
+
+    return [
+        Edit(
+            kind=e.kind,
+            segment_ids=tuple(e.segment_ids),
+            point=getattr(e, "point", None),
+            ref=getattr(e, "ref", None),
+            label=getattr(e, "label", None),
+        )
+        for e in edits
+    ]
+
+
+def new_in_graph(edited: Any) -> set[str]:
+    """The new segments (entrance links and pieces) in the edited network."""
+    added = getattr(edited, "added", None)
+    if added is None or not len(added):
+        return set()
+    removed = set(getattr(edited, "removed", edited.closed))
+    return {s for s in added["segment_id"] if s not in removed}
+
+
+def with_new_segments(edited: Any, segment_ids: list[str]) -> list[str]:
+    """The ids to predict: a segment an entrance split is replaced by its open pieces, and
+    every entrance link in the network is added (a run should show the new link)."""
+    split = getattr(edited, "split", {}) or {}
+    new = new_in_graph(edited)
+    if not split and not new:
+        return segment_ids
+
+    def leaves(s: str) -> list[str]:
+        if s in split:
+            return [x for p in split[s] for x in leaves(p)]
+        return [s]
+
+    out = [x for s in segment_ids for x in leaves(s) if x not in edited.closed]
+    links = [
+        s for s in edited.added["segment_id"] if s in new and s.startswith("entrance-")
+    ]
+    return list(dict.fromkeys(out + links))
+
+
+def walking_speed() -> float:
+    """The forecast mode's walking speed (configs/simulation.yaml forecast.speed_mps)."""
+    import yaml
+
+    cfg = yaml.safe_load((REPO_ROOT / "configs" / "simulation.yaml").read_text())
+    return float(cfg["forecast"]["speed_mps"])
+
+
+class RouteGraph:
+    """An undirected walking graph for shortest routes (scipy), keeping the shortest of
+    parallel segments, as the transit and venue distances do."""
+
+    def __init__(
+        self,
+        matrix: Any,
+        node_ids: np.ndarray,
+        xy: np.ndarray,
+        seg_ends: dict[str, tuple[int, int]],
+        pair_seg: dict[tuple[int, int], str],
+        main_nodes: set[int],
+        snap_nodes: np.ndarray,
+    ) -> None:
+        from scipy.spatial import cKDTree
+
+        self.matrix = matrix
+        self.node_ids = node_ids
+        self.xy = xy
+        self.seg_ends = seg_ends
+        self.pair_seg = pair_seg
+        self.main_nodes = main_nodes
+        self.snap_nodes = snap_nodes
+        self.tree = cKDTree(xy[snap_nodes])
+
+    @classmethod
+    def build(cls, edges: pd.DataFrame, main: set[int] | None = None) -> RouteGraph:
+        """From edges with u, v, length_m and geometry. Points snap to nodes in `main` (node
+        ids; default this graph's largest connected part) or on a new segment (negative
+        node ids)."""
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        u = edges["u"].to_numpy(dtype=np.int64)
+        v = edges["v"].to_numpy(dtype=np.int64)
+        node_ids, inv = np.unique(np.concatenate([u, v]), return_inverse=True)
+        ui, vi = inv[: len(u)], inv[len(u) :]
+        xy = np.zeros((len(node_ids), 2))
+        first = np.array([g.coords[0][:2] for g in edges.geometry])
+        last = np.array([g.coords[-1][:2] for g in edges.geometry])
+        xy[ui], xy[vi] = first, last
+        w = np.maximum(edges["length_m"].to_numpy(dtype=np.float64), 1e-3)
+        df = pd.DataFrame(
+            {
+                "a": np.minimum(ui, vi),
+                "b": np.maximum(ui, vi),
+                "w": w,
+                "s": edges["segment_id"].to_numpy(),
+            }
+        )
+        df = df[df["a"] != df["b"]].sort_values(["w", "s"])
+        best = df.drop_duplicates(["a", "b"])
+        n = len(node_ids)
+        rows = np.concatenate([best["a"], best["b"]])
+        cols = np.concatenate([best["b"], best["a"]])
+        matrix = csr_matrix((np.tile(best["w"].to_numpy(), 2), (rows, cols)), (n, n))
+        pair_seg = dict(zip(zip(best["a"], best["b"]), best["s"]))
+        seg_ends = dict(zip(edges["segment_id"], zip(ui.tolist(), vi.tolist())))
+        if main is None:
+            _, labels = connected_components(matrix, directed=False)
+            big = np.argmax(np.bincount(labels))
+            main = set(node_ids[labels == big].tolist())
+        snap = np.flatnonzero(np.isin(node_ids, list(main)) | (node_ids < 0))
+        return cls(matrix, node_ids, xy, seg_ends, pair_seg, set(main), snap)
+
+    def segment_nodes(self, segment_id: str) -> list[int]:
+        return list(self.seg_ends.get(segment_id, ()))
+
+    def positions(self, node_ids: np.ndarray) -> list[int]:
+        """Positions of the node ids that are in this graph."""
+        i = np.searchsorted(self.node_ids, node_ids)
+        ok = (i < len(self.node_ids)) & (
+            self.node_ids[np.minimum(i, len(self.node_ids) - 1)] == node_ids
+        )
+        return i[ok].tolist()
+
+    def snap(self, xy: tuple[float, float]) -> tuple[int, float]:
+        d, i = self.tree.query(xy)
+        return int(self.snap_nodes[i]), float(d)
+
+    def shortest(
+        self, src: list[int], dst: list[int]
+    ) -> tuple[float | None, list[str]]:
+        """Length and segments of the shortest walk from any of `src` to any of `dst`
+        (node positions); (None, []) when they aren't connected."""
+        from scipy.sparse.csgraph import dijkstra
+
+        dist, pred, _ = dijkstra(
+            self.matrix,
+            directed=False,
+            indices=list(dict.fromkeys(src)),
+            min_only=True,
+            return_predecessors=True,
+        )
+        best = min(dst, key=lambda j: dist[j])
+        if not np.isfinite(dist[best]):
+            return None, []
+        path = [best]
+        while pred[path[-1]] >= 0:
+            path.append(int(pred[path[-1]]))
+        path.reverse()
+        segs = [
+            self.pair_seg[(min(a, b), max(a, b))] for a, b in itertools.pairwise(path)
+        ]
+        return float(dist[best]), segs

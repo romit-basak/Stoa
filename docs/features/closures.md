@@ -1,0 +1,68 @@
+# Closures: what-if edits to the walking network
+
+`src/scenarios/closures.py` closes or reopens segments in a scenario and recomputes every segment feature that depends on how the network connects, so the flow model can predict the what-if ("close this path"). The agent tools and the API call it; the scenario's edits come from the user's confirmation on the map, never from the language model.
+
+```python
+from src.api.features import SiteTables, build_features
+from src.scenarios.closures import Edit, apply_edits
+
+tables = SiteTables.load("melbourne")
+edited = apply_edits(tables, [Edit("close", ("12558458-1",))])
+rows, feats, sources = build_features(edited, segment_ids, hours, weather)
+```
+
+`apply_edits` always starts from the stored network and applies the whole edit list in order, so a scenario keeps its list and reapplies it. The result is a `SiteTables` with three more fields: `closed` (the segments closed after the edits), `changed` (every feature value that moved: segment, feature, before, after) and `notes` (caveats). Closed segments keep their rows, so their ids stay valid, but they're cut from the network; callers report them as closed instead of predicting them. Unknown ids raise `UnknownSegments`.
+
+The code sits in `src/scenarios/`, not `src/features/`. Every file in `src/features/` is part of the OSM stages' fingerprint and DVC dependencies (`src/features/osm.py`, `dvc.yaml`), so a new module there would make every OSM stage stale, shade included.
+
+## What is recomputed
+
+A closure changes every feature measured along the network:
+- the network metrics: metric betweenness, closeness, harmonic closeness, reach and junctions, and angular choice, node count, depth and integration, at 400, 800 and 1,600 m;
+- amenity counts within 100, 200 and 400 m of walking;
+- jobs within 400 and 800 m and businesses within 200 and 400 m;
+- walking distance to the nearest tram stop, bus stop and station;
+- junction degree, and whether a segment is in the main connected part;
+- walking distance to each event venue, which the event features use.
+
+Features of the segment itself (tags, width, lighting, built form, land cover, slope, shade) don't depend on the network and stay as stored.
+
+Everything is recomputed by the training code itself, never a copy.
+
+**Network metrics** are the slow part: about two and a half minutes for the whole city. A closure only changes what the sources within the radius of the closed segment add, because every source's search stops at the radius. So the training kernels (`_primal_chunk` and `_dual_chunk` in `network_metrics.py`) run on just those sources, once on the stored network and once on the edited one. The difference is added to the stored betweenness and choice. The per-source measures (closeness, reach, junctions, angular node count, depth and integration) are replaced with the edited run's values, for both ends of every segment that touches those sources. Every other source's contribution is the same in both runs and cancels. For angular measures, a least-angle route is never shorter in metres than the shortest route, so no source farther than the radius in metres can reach the closure either.
+
+This is exact, not an approximation inside a zone: on synthetic grids, one and three closures give the same values as recomputing the whole network (`tests/scenarios/test_closures.py`), and on Melbourne three CBD closures give the same values as a whole-city recompute (below).
+
+**Counts and distances** are cheap, about 7 seconds for the whole city, so they're rerun on the whole edited graph. Rerun on the unedited graph, all 44 of these columns and all 318,087 venue distances match the stored tables exactly.
+
+**Venue distances** reach the event features through `training_frame.event_columns`, which reads them from `fcfg["processed_dir"]`. The edited tables point that at a temporary folder holding the edited distance table, so serving picks them up with no change to the training code.
+
+## Checks on Melbourne
+
+Checked on 1 December 2026, on the pinned extract the stored feature table was built from (same extract hash and config hash), on a laptop.
+
+- **Timing.** One closure in the CBD (a segment of Degraves Street) takes about 35 to 38 seconds. Three closures across the CBD (Degraves Street, Hardware Lane and Block Place) take 45 seconds, since their sources overlap. A whole-city recompute of the network metrics alone takes 88 seconds. Most of a closure is angular analysis at 1,600 m (about 20 seconds for about 12,900 sources, run twice); the metric graph at 1,600 m takes 5 seconds, the 400 and 800 m radii 2 seconds, and the counts and distances on the whole graph about 7 seconds. A scenario's edits change rarely, so caching the edited tables per edit list makes every later prediction in the scenario as fast as an unedited one.
+- **Against a whole-city recompute.** For the three closures, the metrics of all 106,431 open segments in the metric graph (4.47 million values) match a whole-city recompute of the edited network, except 10 values: angular choice on three segments of one pedestrian area (OSM area 17216522), each off by exactly half a path. The same 10 values differ between the stored table and a whole-city recompute of the unedited network, so they come from the stored table (a near-tie among equal turns that the current kernel counts once more), not from the closure method.
+- **Extent.** One closure changed 187,174 values on about 13,000 segments, nearly all of them the 1,600 m measures, which reach that far by design.
+
+## Sanity scenario
+
+CLAUDE.md asks that closing a path lowers its predicted flow and raises flow on the alternatives. The test closes the pedestrian block of Degraves Street (segments 12558458-0, 12558458-1, 12558460-0 and 12558460-1, about 98 m) and predicts every segment within 300 m for 08:00 to 19:00 on Tuesday 17 November 2026, with the rich model v4:
+
+```
+python -m src.scenarios.closure_sanity --model-uri <release>/rich \
+    --close 12558458-0 12558458-1 12558460-0 12558460-1
+```
+
+- The closed block's predicted 36,151 walkers that day are removed.
+- The nearby alternatives rise: Mill Place by 44% (5,931 to 8,537), two segments of Little Collins Street by 15% and 13%, the Degraves Street Subway by 22%, and three footways and a flight of steps by about a third. In all, 95 segments rise by more than 1%, adding 30,418.
+- The segments the closure cuts off fall more: the rest of Degraves Street drops 80% (9,972 to 1,976), Degraves Place 70%, and the Campbell Arcade entrance 72%. In all, 296 segments fall by more than 1%, losing 188,640.
+- Across the 1,551 segments within 300 m, predicted flow falls by 158,284 (1.2%), more than four times what the closed block carried.
+
+So the first half of the check passes and the second half passes only in part. Flow does move to the alternatives, but the model doesn't hold the number of walks fixed: it treats a less connected network as a less walked one, so the area as a whole loses more than the closed path carried. That's a reasonable reading for a permanent change, where some trips stop or go elsewhere, and a poor one for a short closure, where nearly everyone still has to get through. Results shown to planners should say so, and redistribution for an event closure belongs to the walkers, which keep the crowd fixed.
+
+## Limits
+
+- Adding an entrance or a new link isn't built yet: only closing and reopening existing segments.
+- The engine needs the site's graph, POIs, transit stops, jobs and business points and the venue outlines, from the same build as the feature table. The serving release ships only the feature tables today, so it has to carry these too before the API can use closures. The base must match exactly: the v4 release's feature table differs from the one this was checked on in 428 of about 15 million values (drinking-water counts, land cover, slope), so a release would need its own graph.
+- A closure changes features, and the flow model decides how much flow responds. The model learned how flow relates to network position across the city; it hasn't seen closures, so the redistribution it predicts is a model estimate, not a measured effect.

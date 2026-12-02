@@ -123,7 +123,7 @@ The baseline was trained on NEU only and scored only on NEU blocks, so it has no
 
 ### Recall by path type
 
-(NEU test blocks, `unet_mosaic_off_mean` against the baseline): sidewalk 0.90 / 0.68, crossing 0.90 / 0.72, cycleway 0.90 / 0.89, footway (off-street) 0.57 / 0.71, path 0.61 / 0.63, steps 0.30 / 0.61, pedestrian street 0.22 / 0.30. The baseline's higher recall on footways and steps comes with marking far more of the image as path (pixel precision 0.30 against 0.59).
+On the NEU test blocks, `unet_mosaic_off_mean` against the baseline: sidewalk 0.90 / 0.68, crossing 0.90 / 0.72, cycleway 0.90 / 0.89, footway (off-street) 0.57 / 0.71, path 0.61 / 0.63, steps 0.30 / 0.61, pedestrian street 0.22 / 0.30. The baseline's higher recall on footways and steps comes with marking far more of the image as path (pixel precision 0.30 against 0.59).
 
 ### The criterion against the threshold
 
@@ -141,7 +141,7 @@ On the NEU test blocks the U-Net's expected calibration error is 0.03-0.04 (the 
 
 ### Error by land cover
 
-(ESA WorldCover 2021, 10 m; NEU test blocks; pixel F1 of `unet_mosaic_off_mean` / baseline): trees 0.62 / 0.44, grass and open 0.55 / 0.44, built-up 0.60 / 0.27. WorldCover's tree class at 10 m mostly marks tree-lined streets, so it says little about paths under a canopy.
+Pixel F1 of `unet_mosaic_off_mean` against the baseline on the NEU test blocks, by ESA WorldCover 2021 class (10 m): trees 0.62 / 0.44, grass and open 0.55 / 0.44, built-up 0.60 / 0.27. WorldCover's tree class at 10 m mostly marks tree-lined streets, so it says little about paths under a canopy.
 
 ### Spread across blocks
 

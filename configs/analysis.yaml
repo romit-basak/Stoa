@@ -16,3 +16,40 @@ new_openings:
   min_year_completeness: 0.8    # share of hours present in the before and after years
   # Years with unusual counts: flagged, not dropped.
   covid_years: [2020, 2021]
+
+adjustment_effects:
+  # The adjustment effect table (configs/agents.yaml, adjustments.effects), from the flow
+  # model's out-of-fold predictions; method in docs/agents/adjustments.md.
+  site: melbourne
+  variant: rich             # the variant run_prediction serves by default
+  # Training output folders (src.models.flow.train --output-dir), one per seed, each with
+  # <variant>/oof.parquet, selected.json and candidates.json. These are the buffered runs of
+  # 15 November 2026 (seeds 7, 8 and 9; docs/models/accuracy_target.md).
+  oof_dirs: [data/models/buffer/s7, data/models/buffer/s8, data/models/buffer/s9]
+  min_hours: 2000           # a sensor needs about 12 weeks of hours before the opening
+  min_condition_hours: 200  # per sensor and condition value, for the condition deviations
+  event_radius_m: 500       # event phases count within this walk of the venue
+  bootstrap: {n: 1000, seed: 7, level: 0.9}
+  output_dir: data/analysis/adjustment_effects
+
+metro_tunnel_test:
+  # CLAUDE.md, "Knowledge adjustments": the Metro Tunnel opening (configs/features.yaml
+  # counts_hourly.metro_tunnel_opened) entered as a planner's statement.
+  adjusted_radius_m: 150    # walking distance to a Metro Tunnel station (recent_station_dist_m)
+  control_radius_m: 400     # nearby sensors left unadjusted
+  holdout_precincts: [unimelb_edge]   # sensors 42-44 on Swanston St, also adjusted
+  calibration_days: 364     # per-sensor scale from the 52 weeks before the opening
+  min_cal_hours: 2000       # a sensor needs this many hours in the calibration window
+  test_days: 364            # scored from the opening for up to 52 weeks
+  release: data/serving/release   # champion models for the holdout sensors (--release)
+  output_dir: data/analysis/metro_tunnel_test
+  # The planner's statement, and what the intake model would extract from it: each place's
+  # mention (its evidence) and the word that gives the direction. The test confirms place 1 on
+  # the station sensors' segments and place 2 on the UniMelb-edge sensors' segments.
+  statement: >-
+    Since the Metro Tunnel opened, the streets around the new State Library and Town Hall
+    stations are busier, and so is Swanston Street by the university.
+  places:
+    - {mention: "the streets around the new State Library and Town Hall stations", kind: street}
+    - {mention: "Swanston Street by the university", kind: street}
+  direction_evidence: busier

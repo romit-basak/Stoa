@@ -124,4 +124,7 @@ def bundle_predictor(bundle: Any) -> Any:
         def predict(self, features: pd.DataFrame) -> pd.DataFrame:
             return bundle.predict(None, features)
 
-    return _Predictor()
+    p = _Predictor()
+    # The bundle's own models, for explanations (src/agents/runtime.py FlowRuntime.explain).
+    p.bundle = bundle
+    return p

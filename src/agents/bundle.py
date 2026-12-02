@@ -14,12 +14,13 @@ narration falls back to the same numbers.
 
 from __future__ import annotations
 
-from typing import Literal
+import math
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Unit = Literal["people per hour", "people", "percent"]
-BundleKind = Literal["prediction", "comparison"]
+Unit = Literal["people per hour", "people", "percent", "metres", "minutes"]
+BundleKind = Literal["prediction", "comparison", "route", "explanation"]
 
 PLANNING_CAVEAT = (
     "Planning guidance: predicted passersby, not a crowd-safety assessment."
@@ -53,6 +54,32 @@ def adjustment_not_applied(statement: str, reason: str) -> str:
     return f'Your statement "{statement}" isn\'t applied to these numbers: {reason}.'
 
 
+ENTRANCE_CAVEAT = (
+    "An added entrance is a new walking link from the point confirmed on the map to the "
+    "nearest path. Its features and the network features around it are recomputed; it adds "
+    "no destination of its own (the model doesn't know what's behind it). The number of trips "
+    "in the area it affects is kept fixed (an assumption): it changes how people spread, not "
+    "how many come. Treat the changes as estimates."
+)
+EXPLAIN_CAVEAT = (
+    "These effects describe how the model arrived at its number, not what makes people walk "
+    "there. Each is relative to the model's average prediction, and they multiply: the "
+    "average times every effect gives the model's prediction for this hour."
+)
+AMENITY_CAVEAT = (
+    "Shops, cafés and businesses locate where foot traffic already is, so their effect partly "
+    "reflects the traffic rather than causing it."
+)
+
+
+def route_caveat(speed_mps: float) -> str:
+    return (
+        "Walking routes follow the mapped walking network, shortest by distance, under the "
+        f"scenario's confirmed edits. Times assume {speed_mps:g} m/s and no waiting at "
+        "crossings."
+    )
+
+
 def round_count(x: float) -> int:
     """The template's rounding for counts: whole numbers under 20, then tens, then hundreds."""
     if abs(x) < 20:
@@ -68,6 +95,57 @@ def count_text(x: float) -> str:
 
 def percent_text(x: float) -> str:
     return f"{x:+.0f}%"
+
+
+def round_distance(m: float) -> float:
+    """Metres as the template says them: whole under 10, fives under 100, tens under 1,000,
+    then hundreds (said in km)."""
+    a = abs(m)
+    if a < 10:
+        return float(round(m))
+    if a < 100:
+        return 5.0 * round(m / 5)
+    if a < 1000:
+        return 10.0 * round(m / 10)
+    return 100.0 * round(m / 100)
+
+
+def distance_text(m: float) -> str:
+    """'8 m', '45 m', '120 m', '1.4 km'."""
+    r = round_distance(m)
+    if abs(r) < 1000:
+        return f"{r:.0f} m"
+    return f"{r / 1000:.1f} km"
+
+
+def minutes_text(minutes: float) -> str:
+    """'under a minute', '1 min', '9 min', '1 h 20 min'."""
+    if abs(minutes) < 0.5:
+        return "under a minute"
+    m = round(abs(minutes))
+    sign = "-" if minutes < 0 else ""
+    if m < 60:
+        return f"{sign}{m} min"
+    return f"{sign}{m // 60} h {m % 60} min" if m % 60 else f"{sign}{m // 60} h"
+
+
+def effect_text(log_contribution: float) -> str:
+    """A contribution on the model's log scale as words: 'raised the prediction about 30%'.
+
+    The flow model's mean is Poisson (log link): the prediction is exp(average + the sum of
+    the contributions), so a contribution c multiplies the prediction by exp(c).
+    """
+    factor = math.exp(log_contribution)
+    pct = 100.0 * (factor - 1.0)
+    if abs(pct) < 1:
+        return "barely changed the prediction (under 1%)"
+    if factor >= 2:
+        x = f"{factor:.1f}" if factor < 10 else f"{factor:.0f}"
+        return f"multiplied the prediction by about {x}"
+    a = abs(pct)
+    r = round(a) if a < 10 else 5 * round(a / 5)
+    verb = "raised" if pct > 0 else "lowered"
+    return f"{verb} the prediction about {r:.0f}%"
 
 
 class Figure(BaseModel):
@@ -93,7 +171,7 @@ class PlaceRef(BaseModel):
 
     ref: str = Field(description="segment_id, or the confirmed place's id")
     label: str
-    kind: Literal["segment", "closed_segment", "place"]
+    kind: Literal["segment", "closed_segment", "new_segment", "place", "street"]
 
 
 class Bundle(BaseModel):
@@ -116,6 +194,11 @@ class Bundle(BaseModel):
     )
     compared: tuple[str, str] | None = Field(
         None, description="For a comparison, the two bundles compared (a, b)"
+    )
+    detail: dict[str, Any] | None = Field(
+        None,
+        description="Structured content with no numbers to narrate: a route's segments, an "
+        "explanation's features",
     )
 
     def figure(self, key: str) -> Figure:

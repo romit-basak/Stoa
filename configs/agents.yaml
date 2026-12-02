@@ -148,3 +148,32 @@ closures:
   conserve_radius_m: 400
   # Recomputed tables kept per edit list, so repeated runs of a scenario are fast.
   cache_size: 8
+
+# Walking routes for the query_graph tool (src/agents/runtime.py). The walking speed is the
+# forecast mode's (configs/simulation.yaml forecast.speed_mps), not set again here.
+routes:
+  # A place's point joins the network at the nearest node of its main connected part, or of
+  # an added entrance, within this distance; farther away the tool refuses.
+  max_snap_m: 150
+
+# Explaining a prediction (the explain tool, src/agents/explain.py): the model's features in
+# families with plain names. A feature goes to the first family that lists its name or a
+# prefix of it. `amenity` families carry the amenity caveat (CLAUDE.md, "Destinations and
+# amenities"). Every feature of both variants must land in a family
+# (tests/agents/test_explain.py).
+explain:
+  families:
+    - {key: time, name: "the hour and day of the week", match: [hour_local, weekday, is_weekend]}
+    - {key: calendar, name: "public holidays and school or university terms", match: [is_public_holiday, school_term, uni_teaching, uni_exams]}
+    - {key: periods, name: "the COVID and Metro Tunnel periods", match: [covid_period, post_metro_tunnel]}
+    - {key: daylight, name: "daylight and sunshine", match: [sun_elevation_deg, wx_is_day, wx_shortwave_radiation, wx_cloud_cover]}
+    - {key: weather, name: "the weather", match: [wx_]}
+    - {key: events, name: "events at nearby venues", match: [event_]}
+    - {key: network, name: "the segment's place in the walking network", match: [met_, ang_, junctions_, degree_, in_main_component]}
+    - {key: amenities, name: "shops, cafés and other amenities within walking distance", match: [poi_], amenity: true}
+    - {key: jobs_businesses, name: "jobs and businesses within walking distance", match: [clue_jobs_, businesses_], amenity: true}
+    - {key: transit, name: "walking distance to public transport", match: [tram_stop_dist_m, bus_stop_dist_m, rail_station_dist_m, recent_station_dist_m]}
+    - {key: path, name: "the kind of path (type, surface, lighting, width)", match: [hw_, is_, sidewalk_, surface_, lit, width_]}
+    - {key: surroundings, name: "the buildings, parks and greenery around it", match: [building_, green_, ped_area_dist_m, wc_, canopy_cover]}
+    - {key: slope, name: "slope and elevation", match: [slope_, elevation_m, dem_]}
+    - {key: shade, name: "building shade", match: [shade_]}

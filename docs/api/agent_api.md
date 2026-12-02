@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py` and `tests/api/test_agent_graph_routes.py`). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -142,6 +142,7 @@ Edits the user draws themselves. They're the user's own input (source `map`), so
 | `kind` | Body | Draw it as |
 |---|---|---|
 | `close` / `reopen` | `segment_ids` | Pick segments on the map |
+| `entrance` | `point`, optional `label` | A pin where the new entrance is. It joins the nearest walkable path within 30 m with a new link (see "Entrances") |
 | `gate` / `parking` / `rideshare` | `point`, optional `label` | A pin |
 | `note` | `segment_ids` or `point`, plus `text` | A pin with the user's words. It will go to the agent as a local-knowledge statement to turn into an adjustment, which the user then confirms with a strength. For now it is stored and listed in the scenario's `annotations` |
 
@@ -198,6 +199,110 @@ A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-1
 ### `POST /agent/sessions/{session_id}/compare`
 `{"before": "<bundle_id>", "after": "<bundle_id>"}`, two runs over the same hours, gives a comparison bundle (`change` and `change_pct` per segment), as the agent's `compare` does. Typically: run, draw a closure, run again, compare. Built.
 
+## Routes, points, explanations and entrances
+
+### `POST /agent/sessions/{session_id}/points`
+A point the user placed on the map, so the agent can use it (`point_id`) for a route or an entrance. The agent never places one itself.
+
+```json
+{"point": [144.9658, -37.8171], "label": "new arcade entrance"}
+```
+
+```json
+{"point_id": "pt-7", "label": "new arcade entrance", "point": [144.9658, -37.8171], "kind": "point", "confirmed": true}
+```
+
+### `POST /agent/sessions/{session_id}/route`
+The walking route between two places under the scenario's confirmed closures and entrances, with no LLM (the agent's `query_graph`). Each end is exactly one of `segment_id`, `place_id` (from `/map/places`), `point_id` (from `/points`), or `point` with an optional `label` (a spot the user clicked).
+
+```json
+{"origin": {"point": [144.9671, -37.8183], "label": "Flinders Street Station"},
+ "destination": {"segment_id": "1533378154-0"}}
+```
+
+It returns a bundle of kind `route`. With closures or entrances in the scenario, it also has the route without them and the difference (`detour_m` and `detour_min` when the edits make the walk longer, `shortcut_m` and `shortcut_min` when shorter). From the v4 release, with the pedestrian block of Degraves Street closed (trimmed):
+
+```json
+{
+  "bundle_id": "res-9", "kind": "route", "model": "walking network (OpenStreetMap)", "hours": [],
+  "figures": [
+    {"key": "route_m", "value": 401.2, "unit": "metres", "text": "400 m"},
+    {"key": "walk_min", "value": 5.14, "unit": "minutes", "text": "5 min"},
+    {"key": "route_m:unedited", "value": 381.9, "unit": "metres", "text": "380 m"},
+    {"key": "walk_min:unedited", "value": 4.9, "unit": "minutes", "text": "5 min"},
+    {"key": "detour_m", "value": 19.3, "unit": "metres", "text": "20 m"},
+    {"key": "detour_min", "value": 0.25, "unit": "minutes", "text": "under a minute"}
+  ],
+  "places": [
+    {"ref": "pt-2", "label": "Flinders Street Station", "kind": "place"},
+    {"ref": "1533378154-0", "label": "Centre Place (pedestrian)", "kind": "segment"},
+    {"ref": "…", "label": "Flinders Lane", "kind": "street"},
+    {"ref": "…", "label": "Degraves Street", "kind": "street"},
+    {"ref": "12558458-1", "label": "Degraves Street (pedestrian)", "kind": "closed_segment"}
+  ],
+  "caveats": ["Walking routes follow the mapped walking network, shortest by distance, under the scenario's confirmed edits. Times assume 1.3 m/s and no waiting at crossings."],
+  "labels": ["route", "closure"],
+  "detail": {"connected": true, "connected_unedited": true,
+             "segment_ids": ["…"], "segment_ids_unedited": ["…"],
+             "streets": ["Flinders Street entrance", "Entrance/Exit 2 - Swanson Street", "Scott Alley", "Royston Place", "Flinders Lane", "Flinders Way", "Centre Place"],
+             "streets_unedited": ["Degraves Street", "Centre Place"],
+             "origin": {"ref": "pt-2", "label": "Flinders Street Station", "kind": "place", "snap_m": 21.0},
+             "destination": {"ref": "1533378154-0", "label": "Centre Place (pedestrian)", "kind": "segment", "snap_m": 0.0},
+             "speed_mps": 1.3}
+}
+```
+
+When the two places aren't connected under the scenario, `detail.connected` is `false`, there's no `route_m`, and a caveat says so. A point more than 150 m from a walkable path is refused with 422. `GET .../bundles/{bundle_id}/geojson` on a route bundle gives one feature per segment, with `route`: `"scenario"`, `"unedited"` or `"both"`, so the two routes can be drawn in different styles.
+
+### `POST /agent/sessions/{session_id}/explain`
+Why the model predicted what it did for one segment and hour of a run (the agent's `explain`). `hour` must be one of the run's hours, and the segment one it predicted.
+
+```json
+{"bundle_id": "res-4", "segment_id": "12558458-1", "hour": "2026-11-17T12:00"}
+```
+
+```json
+{
+  "bundle_id": "res-11", "kind": "explanation", "model": "stoa-flow-rich v4", "hours": ["2026-11-17T12:00:00"],
+  "figures": [
+    {"key": "prediction:12558458-1", "value": 1243.8, "unit": "people per hour", "text": "1,200", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00"},
+    {"key": "model_average", "value": 185.9, "unit": "people per hour", "text": "190"},
+    {"key": "effect:time", "value": 208.0, "unit": "percent", "text": "multiplied the prediction by about 3.1", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00"},
+    {"key": "effect:network", "value": 41.0, "unit": "percent", "text": "raised the prediction about 40%", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00"},
+    {"key": "effect:surroundings", "value": -26.4, "unit": "percent", "text": "lowered the prediction about 25%", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00"},
+    {"key": "effect:calendar", "value": -0.9, "unit": "percent", "text": "barely changed the prediction (under 1%)", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00"}
+  ],
+  "places": [{"ref": "12558458-1", "label": "Degraves Street (pedestrian)", "kind": "segment"}],
+  "caveats": ["These effects describe how the model arrived at its number, not what makes people walk there. …",
+              "Shops, cafés and businesses locate where foot traffic already is, …"],
+  "labels": ["explanation", "amenity"],
+  "detail": {"explains": "res-4", "segment_id": "12558458-1", "hour": "2026-11-17T12:00:00",
+             "families": [{"key": "time", "name": "the hour and day of the week", "amenity": false, "effect_pct": 208.0,
+                           "features": [{"feature": "hour_local", "value": 12.0, "contribution": 1.11}]}]}
+}
+```
+
+(trimmed: the real bundle has an effect for each of the 14 families.) Each family has one `effect:<key>` figure, largest first in `detail.families`, whose `name` is the plain name to show. Show the effect's `text` as it is: effects are relative to `model_average` and multiply, so they don't add up to the prediction.
+
+### Entrances
+An entrance is a new walking link from a point the user placed to the nearest walkable path: the nearest node within 10 m, else the nearest path within 30 m, which is split in two (the same rule the pipeline uses for mapped entrances). Farther away it's refused with 422. The user draws one as an annotation (`{"kind": "entrance", "point": [lon, lat], "label": "..."}`), which applies at once; its record has `ref` (the link's segment ID, e.g. `"entrance-5"`), `joins` and a `summary`. Or the agent proposes one at a `point_id`, as a pending change of kind `add_entrance` that the user confirms. The scenario lists them under `entrances`: `[{"ref": "entrance-5", "label": "new arcade entrance", "point": [144.9658, -37.8171]}]`. Deleting the annotation removes the entrance.
+
+The first run after adding an entrance recomputes the network features: 79 s through the API on a busy laptop, about as long as a closure, and 2 s for a repeat. Runs then predict the new link and the two pieces of a split path in place of the path (place kind `new_segment`, IDs like `"entrance-5"`, `"12558458-1.e5a"`, `"12558458-1.e5b"`), with the entrance caveat and label `entrance`. `GET .../bundles/{bundle_id}/geojson` includes their geometry.
+
+### `GET /agent/sessions/{session_id}/entrances`
+The scenario's new segments as GeoJSON, for drawing the links:
+
+```json
+{"type": "FeatureCollection", "features": [
+  {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[144.96578, -37.81706], [144.96569, -37.81713]]},
+   "properties": {"segment_id": "entrance-5", "label": "new entrance link (new arcade entrance)", "kind": "link",
+                  "entrance": "entrance-5", "entrance_label": "new arcade entrance"}},
+  {"type": "Feature", "geometry": {"type": "LineString", "coordinates": ["..."]},
+   "properties": {"segment_id": "12558458-1.e5a", "label": "Degraves Street (pedestrian), first part, split at new arcade entrance",
+                  "kind": "piece", "entrance": "entrance-5", "entrance_label": "new arcade entrance"}}
+]}
+```
+
 ## Rules for the UI
 
 These come from the project's core rules, and the API depends on the UI keeping them:
@@ -207,3 +312,5 @@ These come from the project's core rules, and the API depends on the UI keeping 
 4. **Show sources.** A default or public-data value is labelled as such, never shown as if the user said it.
 5. **Ambiguous places go to the map.** If the user types a place, the agent asks; the dashboard never picks the first search result silently.
 6. **Show numbers as `figure.text`,** not recomputed or re-rounded, so they match the narration.
+7. **Entrances go where the user puts them.** Send the user's own click (`point` or `point_id`); never place an entrance from a search result without the user confirming the spot on the map.
+8. **Explanations describe the model.** Show the explanation caveat with them and don't word an effect as a cause ("the shops bring people here").

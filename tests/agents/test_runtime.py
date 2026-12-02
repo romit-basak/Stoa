@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -144,6 +145,81 @@ def test_only_changed_segments_near_the_closure_are_scaled():
     assert rt.near_closure(edited) == {"a"}
     rt.conserve_radius_m = None
     assert rt.near_closure(edited) == {"a", "b"}
+
+
+def test_an_entrances_new_segments_count_in_the_edited_total_only():
+    base = {**BASE}
+    edited = {"a": 40.0, "b": 40.0, "far": 30.0, "entrance-1": 20.0, "x.e1a": 5.0}
+    out = runtime.conserve(
+        predictor(base),
+        predictor(edited),
+        closed={"x"},  # split by the entrance: out of the network, like a closed one
+        changed={"a", "b"},
+        segment_ids=["a", "entrance-1", "x.e1a", "far"],
+        new={"entrance-1", "x.e1a"},
+    )
+    hour = out[out["hour"] == HOURS[0]].set_index("segment_id")["predicted"]
+    factor = (100 + 50 + 50) / (40 + 40 + 20 + 5)
+    assert hour["entrance-1"] == pytest.approx(20 * factor)
+    assert hour["a"] == pytest.approx(40 * factor)
+    assert hour["far"] == pytest.approx(30.0)
+
+
+class FakeAdded:
+    def __init__(self):
+        import geopandas as gpd
+
+        self.closed = frozenset({"p.e1b"})
+        self.split = {"p": ("p.e1a", "p.e1b")}
+        self.added = gpd.GeoDataFrame(
+            {"segment_id": ["p.e1a", "p.e1b", "entrance-1"]}, geometry=[None] * 3
+        )
+        self.removed = frozenset(self.closed | set(self.split))
+        self.changed = pd.DataFrame({"segment_id": []})
+
+
+def test_runs_show_a_split_segments_open_pieces_and_every_entrance_link():
+    ids = runtime.with_new_segments(FakeAdded(), ["q", "p"])
+    assert ids == ["q", "p.e1a", "entrance-1"]
+    assert runtime.new_in_graph(FakeAdded()) == {"p.e1a", "entrance-1"}
+
+
+def test_route_graph_finds_the_shortest_walk_and_says_when_theres_none():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    pts = {
+        1: (0, 0),
+        2: (100, 0),
+        3: (200, 0),
+        4: (100, 150),
+        5: (900, 900),
+        6: (950, 900),
+    }
+    links = [("s12", 1, 2), ("s23", 2, 3), ("s14", 1, 4), ("s43", 4, 3), ("s56", 5, 6)]
+    edges = gpd.GeoDataFrame(
+        {
+            "segment_id": [s for s, _, _ in links],
+            "u": [u for _, u, _ in links],
+            "v": [v for _, _, v in links],
+        },
+        geometry=[LineString([pts[u], pts[v]]) for _, u, v in links],
+    )
+    edges["length_m"] = edges.length
+    g = runtime.RouteGraph.build(edges)
+    length, segs = g.shortest(g.segment_nodes("s12")[:1], g.segment_nodes("s23")[1:])
+    assert length == pytest.approx(200) and segs == ["s12", "s23"]
+    without = runtime.RouteGraph.build(
+        edges[edges["segment_id"] != "s23"], g.main_nodes
+    )
+    length, segs = without.shortest([0], without.positions(np.array([3]))[:1])
+    assert segs == ["s14", "s43"] and length == pytest.approx(
+        2 * (100**2 + 150**2) ** 0.5
+    )
+    assert g.shortest([0], g.segment_nodes("s56")) == (None, [])
+    # Points snap only to the main part, so a point by the island still reaches the network.
+    node, _ = g.snap((930, 900))
+    assert g.node_ids[node] in {1, 2, 3, 4}
 
 
 def test_adjustments_are_applied_beside_the_base_predictions(monkeypatch):

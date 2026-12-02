@@ -24,18 +24,22 @@ tools can be tested with a fake one; src/agents/runtime.py has the real one.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from src.agents.adjust import effects_table, not_applicable
 from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
 from src.agents.bundle import (
     ADJUSTMENTS_NOT_DERIVED,
+    AMENITY_CAVEAT,
     CLOSURE_CAVEAT,
+    ENTRANCE_CAVEAT,
+    EXPLAIN_CAVEAT,
     PLANNING_CAVEAT,
     Bundle,
     Figure,
@@ -43,12 +47,17 @@ from src.agents.bundle import (
     adjustment_caveat,
     adjustment_not_applied,
     count_text,
+    distance_text,
+    effect_text,
+    minutes_text,
     percent_text,
+    route_caveat,
 )
 from src.agents.event_spec import EventExtraction, EventSpec, with_defaults
 from src.agents.fields import text_only_schema
 from src.agents.places import PlaceQuery
 from src.agents.scenario import Change, NetworkEdit, Scenario
+from src.scenarios.new_ids import is_new_id
 
 MAX_SEGMENTS = 200
 
@@ -86,6 +95,32 @@ class Runtime(Protocol):
         """Ranked candidates: place_id, name, kind, reason (src.agents.resolve_place)."""
         ...
 
+    # The graph tools (query_graph, explain, edit_graph's add_entrance).
+    def route(
+        self,
+        edits: Sequence[NetworkEdit],
+        origin: dict[str, Any],
+        destination: dict[str, Any],
+    ) -> dict[str, Any]:
+        """connected, length_m, segment_ids, snap_m, speed_mps (FlowRuntime.route)."""
+        ...
+
+    def entrance_preview(
+        self, edits: Sequence[NetworkEdit], point: tuple[float, float], ref: str
+    ) -> dict[str, Any]:
+        """joins, joins_label, link_m, split; raises EntranceTooFar."""
+        ...
+
+    def explain(
+        self, edits: Sequence[NetworkEdit], segment_id: str, hour: pd.Timestamp
+    ) -> dict[str, Any]:
+        """columns, values, contributions (log scale), bias, predicted."""
+        ...
+
+    def segment_name(self, segment_id: str) -> str | None:
+        """The segment's street name, if it has one."""
+        ...
+
 
 @dataclass
 class Session:
@@ -99,6 +134,11 @@ class Session:
     calls: int = 0
     runs: int = 0
     log: list[dict[str, Any]] = field(default_factory=list)
+    # Places the session knows, by id: find_places candidates (confirmed False) and places
+    # and points the user confirmed on the map (confirmed True). label, point [lon, lat].
+    places: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The edits each run used, so explain can rebuild its features.
+    run_edits: dict[str, list[NetworkEdit]] = field(default_factory=dict)
     _next: int = 0
 
     def new_id(self, prefix: str) -> str:
@@ -136,7 +176,36 @@ class Session:
     ) -> Scenario:
         s = self.scenarios[scenario_id].confirm(change_id, strength)
         self.scenarios[scenario_id] = s
+        c = s.change(change_id)
+        if c.kind == "add_entrance":
+            self.register(c.payload["ref"])
         return s
+
+    def confirm_point(
+        self, point: tuple[float, float], label: str | None = None
+    ) -> str:
+        """A point the user placed or confirmed on the map; its id for the tools."""
+        pid = self.new_id("pt")
+        self.places[pid] = {
+            "label": label or "map point",
+            "point": tuple(point),
+            "kind": "point",
+            "confirmed": True,
+        }
+        self.register(pid)
+        return pid
+
+    def confirm_place(
+        self, place_id: str, label: str, point: tuple[float, float] | None
+    ) -> None:
+        """A named place the user confirmed on the map (a gazetteer id)."""
+        self.places[place_id] = {
+            **self.places.get(place_id, {}),
+            "label": label,
+            "point": tuple(point) if point else None,
+            "confirmed": True,
+        }
+        self.register(place_id)
 
     def reject(self, scenario_id: str, change_id: str) -> Scenario:
         s = self.scenarios[scenario_id].reject(change_id)
@@ -173,8 +242,28 @@ class FindPlaces(_Args):
 
 class EditGraph(_Args):
     scenario_id: str
-    action: Literal["close", "reopen"]
-    segment_ids: list[str] = Field(min_length=1, max_length=MAX_SEGMENTS)
+    action: Literal["close", "reopen", "add_entrance"]
+    segment_ids: list[str] = Field(
+        default=[],
+        max_length=MAX_SEGMENTS,
+        description="Segments to close or reopen; empty for add_entrance",
+    )
+    point_id: str | None = Field(
+        None,
+        description="add_entrance only: a point the user confirmed on the map (pt-...)",
+    )
+
+    @model_validator(mode="after")
+    def _shape(self) -> EditGraph:
+        if self.action == "add_entrance":
+            if self.point_id is None or self.segment_ids:
+                raise ValueError(
+                    "add_entrance takes point_id (a point the user confirmed on the map) "
+                    "and no segment_ids"
+                )
+        elif not self.segment_ids or self.point_id is not None:
+            raise ValueError(f"{self.action} takes segment_ids and no point_id")
+        return self
 
 
 class SetEventFields(_Args):
@@ -218,6 +307,10 @@ def get_scenario(session: Session, a: GetScenario) -> dict[str, Any]:
         "site": s.site,
         "event": s.event.model_dump(mode="json", exclude={"text"}) if s.event else None,
         "closed_segments": sorted(s.closed()),
+        "entrances": [
+            {"ref": e.ref, "label": e.label, "point": list(e.point or ())}
+            for e in s.entrances()
+        ],
         "adjustments": [
             {
                 "statement": x.statement,
@@ -235,6 +328,16 @@ def get_scenario(session: Session, a: GetScenario) -> dict[str, Any]:
 
 def find_places(session: Session, a: FindPlaces) -> dict[str, Any]:
     cands = session.runtime.find_places(a.query)
+    for c in cands:
+        # Known for query_graph; still unconfirmed, so never an entrance or an event place.
+        if c["place_id"] not in session.places:
+            session.places[c["place_id"]] = {
+                "label": c["name"],
+                "point": tuple(c["point"]) if c.get("point") else None,
+                "kind": c.get("kind"),
+                "confirmed": False,
+            }
+        session.register(c["place_id"])
     return {
         "candidates": cands,
         "note": "The user confirms one on the map; nothing is applied until then.",
@@ -243,6 +346,8 @@ def find_places(session: Session, a: FindPlaces) -> dict[str, Any]:
 
 def edit_graph(session: Session, a: EditGraph) -> dict[str, Any]:
     s = _scenario(session, a.scenario_id)
+    if a.action == "add_entrance":
+        return add_entrance(session, s, a.point_id or "")
     closed = s.closed()
     if a.action == "close":
         already = [x for x in a.segment_ids if x in closed]
@@ -387,7 +492,13 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
             ),
             *adjusted_figures(seg, g),
         ]
-        places.append(PlaceRef(ref=seg, label=rt.segment_label(seg), kind="segment"))
+        places.append(
+            PlaceRef(
+                ref=seg,
+                label=rt.segment_label(seg),
+                kind="new_segment" if is_new_id(seg) else "segment",
+            )
+        )
     places += [
         PlaceRef(ref=x, label=rt.segment_label(x), kind="closed_segment")
         for x in a.segment_ids
@@ -395,9 +506,12 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     ]
     caveats = [PLANNING_CAVEAT]
     labels = []
-    if s.edits:
+    if s.closed():
         caveats.append(CLOSURE_CAVEAT)
         labels.append("closure")
+    if s.entrances():
+        caveats.append(ENTRANCE_CAVEAT)
+        labels.append("entrance")
     if s.adjustments:
         notes, effects = adjustment_notes(use, pred)
         caveats += adj_notes + notes
@@ -418,6 +532,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
         labels=labels,
     )
     session.bundles[bundle.bundle_id] = bundle
+    session.run_edits[bundle.bundle_id] = list(s.edits)
     session.register(bundle.bundle_id, *(p.ref for p in places))
     return bundle.model_dump(mode="json")
 
@@ -569,6 +684,294 @@ def compare(session: Session, a: Compare) -> dict[str, Any]:
     return bundle.model_dump(mode="json")
 
 
+# --------------------------------------------------------------------------------------------
+# Graph tools: routes, entrances and explanations
+# --------------------------------------------------------------------------------------------
+
+
+class QueryGraph(_Args):
+    scenario_id: str
+    origin: str = Field(
+        description="A segment_id, a place_id from find_places or a confirmed place, or a "
+        "point_id the user placed on the map"
+    )
+    destination: str = Field(description="As origin")
+
+
+class Explain(_Args):
+    bundle_id: str = Field(description="bundle_id of a run_prediction result")
+    segment_id: str = Field(description="A segment with figures in that run")
+    hour: dt.datetime = Field(
+        description="One of the run's hours, local clock, e.g. 2026-12-05T18:00"
+    )
+
+
+def add_entrance(session: Session, s: Scenario, point_id: str) -> dict[str, Any]:
+    """edit_graph's add_entrance: a pending entrance at a point the user confirmed."""
+    p = session.places.get(point_id)
+    if p is None or not p.get("confirmed") or p.get("point") is None:
+        raise ToolError(
+            f"{point_id} isn't a point the user confirmed on the map. An entrance goes only "
+            "where the user places it: ask them to put it on the map, then use its point_id."
+        )
+    ref = session.new_id("entrance")
+    try:
+        prev = session.runtime.entrance_preview(s.edits, tuple(p["point"]), ref)
+    except (ValueError, LookupError) as e:
+        raise ToolError(
+            f"{e}. Ask the user to place the entrance nearer a walkable path."
+        ) from None
+    summary = (
+        f"Add an entrance at {p['label']} (the point placed on the map), joined to "
+        f"{prev['joins_label']} by a new path of about {distance_text(prev['link_m'])}"
+        + (", splitting that path in two" if prev["split"] else "")
+    )
+    change = Change(
+        change_id=session.new_id("chg"),
+        kind="add_entrance",
+        summary=summary,
+        payload={"point": list(p["point"]), "label": p["label"], "ref": ref},
+    )
+    return _proposed(session, s, change)
+
+
+def _endpoint(session: Session, ref: str) -> tuple[dict[str, Any], PlaceRef]:
+    """A route endpoint for the runtime, and how a bundle names it."""
+    if ref in session.places:
+        p = session.places[ref]
+        if p.get("point") is None:
+            raise ToolError(
+                f"{ref} has no point on the map; ask the user to confirm where it is"
+            )
+        return {"point": tuple(p["point"])}, PlaceRef(
+            ref=ref, label=p["label"], kind="place"
+        )
+    kind = "new_segment" if is_new_id(ref) else "segment"
+    if kind == "segment" and not session.runtime.has_segment(ref):
+        raise ToolError(f"{ref} isn't a segment or a place this session knows")
+    label = session.runtime.segment_label(ref)
+    return {"segment_id": ref}, PlaceRef(ref=ref, label=label, kind=kind)
+
+
+def _streets(rt: Runtime, segment_ids: list[str]) -> list[tuple[str, str]]:
+    """(name, first segment id) of the named streets along a route, in order, each once."""
+    out: dict[str, str] = {}
+    for seg in segment_ids:
+        name = rt.segment_name(seg)
+        if name and name not in out:
+            out[name] = seg
+    return list(out.items())
+
+
+def _route_figures(r: dict[str, Any], suffix: str = "") -> list[Figure]:
+    m, speed = r["length_m"], r["speed_mps"]
+    return [
+        Figure(key=f"route_m{suffix}", value=m, unit="metres", text=distance_text(m)),
+        Figure(
+            key=f"walk_min{suffix}",
+            value=m / speed / 60.0,
+            unit="minutes",
+            text=minutes_text(m / speed / 60.0),
+        ),
+    ]
+
+
+def query_graph(session: Session, a: QueryGraph) -> dict[str, Any]:
+    s = _scenario(session, a.scenario_id)
+    if a.origin == a.destination:
+        raise ToolError("the origin and destination are the same; give two places")
+    o, o_ref = _endpoint(session, a.origin)
+    d, d_ref = _endpoint(session, a.destination)
+    rt = session.runtime
+    try:
+        here = rt.route(s.edits, o, d)
+        base = rt.route([], o, d) if s.edits else None
+    except (ValueError, LookupError) as e:
+        raise ToolError(str(e)) from None
+    speed = here["speed_mps"]
+    figures: list[Figure] = []
+    caveats = [route_caveat(speed)]
+    if here["connected"]:
+        figures += _route_figures(here)
+    elif here["connected"] is False:
+        caveats.append(
+            f"There is no walking route between {o_ref.label} and {d_ref.label} on the "
+            "mapped network under this scenario."
+        )
+    else:
+        caveats.append(
+            "One of the two places isn't on this scenario's walking network (a closed "
+            "segment with no open path left at its ends)."
+        )
+    if base is not None and base["connected"]:
+        figures += _route_figures(base, ":unedited")
+        if here["connected"]:
+            diff = here["length_m"] - base["length_m"]
+            if abs(diff) >= 1.0:
+                name = "detour" if diff > 0 else "shortcut"
+                figures += [
+                    Figure(
+                        key=f"{name}_m",
+                        value=abs(diff),
+                        unit="metres",
+                        text=distance_text(abs(diff)),
+                    ),
+                    Figure(
+                        key=f"{name}_min",
+                        value=abs(diff) / speed / 60.0,
+                        unit="minutes",
+                        text=minutes_text(abs(diff) / speed / 60.0),
+                    ),
+                ]
+    segs = here["segment_ids"]
+    segs_base = base["segment_ids"] if base is not None else []
+    places = {o_ref.ref: o_ref, d_ref.ref: d_ref}
+    for name, seg in _streets(rt, segs) + _streets(rt, segs_base):
+        places.setdefault(
+            f"street:{name}", PlaceRef(ref=seg, label=name, kind="street")
+        )
+    closed = s.closed()
+    for seg in segs_base:
+        if seg in closed and seg not in places:
+            places[seg] = PlaceRef(
+                ref=seg, label=rt.segment_label(seg), kind="closed_segment"
+            )
+    for seg in segs:
+        if is_new_id(seg) and seg not in places:
+            places[seg] = PlaceRef(
+                ref=seg, label=rt.segment_label(seg), kind="new_segment"
+            )
+    labels = ["route"]
+    if s.closed():
+        labels.append("closure")
+    if s.entrances():
+        labels.append("entrance")
+    bundle = Bundle(
+        bundle_id=session.new_id("res"),
+        kind="route",
+        scenario_id=s.scenario_id,
+        model="walking network (OpenStreetMap)",
+        hours=[],
+        figures=figures,
+        places=list(places.values()),
+        caveats=caveats,
+        labels=labels,
+        detail={
+            "connected": here["connected"],
+            "connected_unedited": base["connected"] if base is not None else None,
+            "origin": {**o_ref.model_dump(), "snap_m": here["snap_m"][0]},
+            "destination": {**d_ref.model_dump(), "snap_m": here["snap_m"][1]},
+            "segment_ids": segs,
+            "segment_ids_unedited": segs_base,
+            "streets": [n for n, _ in _streets(rt, segs)],
+            "streets_unedited": [n for n, _ in _streets(rt, segs_base)],
+            "speed_mps": speed,
+        },
+    )
+    session.bundles[bundle.bundle_id] = bundle
+    session.register(bundle.bundle_id, *segs, *segs_base)
+    return bundle.model_dump(mode="json")
+
+
+def explain(session: Session, a: Explain) -> dict[str, Any]:
+    from src.agents import explain as ex
+
+    b = session.bundles[a.bundle_id]
+    if b.kind != "prediction":
+        raise ToolError(
+            "explain takes a run_prediction result; comparisons and routes aren't model runs"
+        )
+    hour = pd.Timestamp(a.hour).tz_localize(None).floor("h")
+    if hour not in {pd.Timestamp(h) for h in b.hours}:
+        raise ToolError(
+            f"{hour.isoformat()} isn't one of the run's hours ({b.hours[0]} to "
+            f"{b.hours[-1]}); pick one of them"
+        )
+    if a.segment_id not in {f.segment_id for f in b.figures if f.segment_id}:
+        raise ToolError(
+            f"{a.segment_id} has no prediction in {b.bundle_id} (closed, or not in that run)"
+        )
+    edits = session.run_edits.get(b.bundle_id)
+    if edits is None:
+        raise ToolError(f"{b.bundle_id} can't be explained: its inputs weren't kept")
+    rt = session.runtime
+    try:
+        x = rt.explain(edits, a.segment_id, hour)
+    except NotImplementedError as e:
+        raise ToolError(str(e)) from None
+    groups = ex.group(x["columns"], x["contributions"], x["values"])
+    seg, h = a.segment_id, hour.isoformat()
+    average = math.exp(x["bias"])
+    figures = [
+        Figure(
+            key=f"prediction:{seg}",
+            value=x["predicted"],
+            unit="people per hour",
+            text=count_text(x["predicted"]),
+            segment_id=seg,
+            hour=h,
+        ),
+        Figure(
+            key="model_average",
+            value=average,
+            unit="people per hour",
+            text=count_text(average),
+        ),
+        *(
+            Figure(
+                key=f"effect:{g['key']}",
+                value=g["effect_pct"],
+                unit="percent",
+                text=effect_text(g["log"]),
+                segment_id=seg,
+                hour=h,
+            )
+            for g in groups
+        ),
+    ]
+    caveats = [EXPLAIN_CAVEAT]
+    labels = ["explanation"]
+    if any(g["amenity"] and abs(g["effect_pct"]) >= 1 for g in groups):
+        caveats.append(AMENITY_CAVEAT)
+        labels.append("amenity")
+    if edits:
+        caveats.append(
+            "The run keeps the number of trips fixed around the scenario's edits by scaling "
+            "the segments near them; this explains the model's own prediction for the hour, "
+            "before that scaling."
+        )
+    kind = "new_segment" if is_new_id(seg) else "segment"
+    bundle = Bundle(
+        bundle_id=session.new_id("res"),
+        kind="explanation",
+        scenario_id=b.scenario_id,
+        model=b.model,
+        hours=[h],
+        figures=figures,
+        places=[PlaceRef(ref=seg, label=rt.segment_label(seg), kind=kind)],
+        caveats=caveats,
+        labels=labels,
+        detail={
+            "explains": b.bundle_id,
+            "segment_id": seg,
+            "hour": h,
+            "families": [
+                {
+                    "key": g["key"],
+                    "name": g["name"],
+                    "amenity": g["amenity"],
+                    "effect_pct": g["effect_pct"],
+                    "features": g["features"],
+                }
+                for g in groups
+            ],
+        },
+    )
+    session.bundles[bundle.bundle_id] = bundle
+    session.register(bundle.bundle_id)
+    return bundle.model_dump(mode="json")
+
+
 @dataclass(frozen=True)
 class Tool:
     fn: Callable[[Session, Any], dict[str, Any]]
@@ -592,8 +995,10 @@ TOOLS: dict[str, Tool] = {
     "edit_graph": Tool(
         edit_graph,
         EditGraph,
-        "Propose closing or reopening segments. Use only segment IDs from earlier results "
-        "or the user's map picks. The user confirms before anything changes.",
+        "Propose closing or reopening segments, or adding an entrance (a new walking link) "
+        "at a point the user confirmed on the map (point_id). Use only IDs from earlier "
+        "results or the user's map picks; never place an entrance yourself. The user "
+        "confirms before anything changes.",
     ),
     "set_event_fields": Tool(
         set_event_fields,
@@ -617,12 +1022,40 @@ TOOLS: dict[str, Tool] = {
         Compare,
         "Differences between two run_prediction results for the same hours.",
     ),
+    "query_graph": Tool(
+        query_graph,
+        QueryGraph,
+        "The walking route between two places this session knows (segment IDs, "
+        "find_places results, confirmed places or map points) under the scenario's "
+        "confirmed closures and entrances: length, walking time, the streets it uses, "
+        "whether they're connected, and the detour the edits cause. Say route numbers and "
+        "network facts only from its figures.",
+    ),
+    "explain": Tool(
+        explain,
+        Explain,
+        "Why the model predicted what it did for one segment and hour of a run_prediction "
+        "result: each feature family's effect, as figure text. The effects describe the "
+        "model, not causes.",
+    ),
 }
+
+
+ID_FIELDS = (
+    "scenario_id",
+    "before",
+    "after",
+    "bundle_id",
+    "segment_id",
+    "point_id",
+    "origin",
+    "destination",
+)
 
 
 def ids_in(name: str, a: _Args) -> list[str]:
     """Every ID in a call's arguments, for the known-ID check."""
-    out = [v for k in ("scenario_id", "before", "after") if (v := getattr(a, k, None))]
+    out = [v for k in ID_FIELDS if (v := getattr(a, k, None))]
     return out + list(getattr(a, "segment_ids", []) or [])
 
 

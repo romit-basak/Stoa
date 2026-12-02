@@ -1,0 +1,170 @@
+# Fall Fest 2026 on the NEU Boston campus: the facts and assumptions behind the event walkers
+# (src/simulation/campus_event.py, docs/case_studies/neu_boston.md). Facts carry their source;
+# everything else is an assumption and is labelled as one. Planning guidance only: never a
+# crowd-safety or capacity assessment (CLAUDE.md core rule 7), outdoor areas only.
+site: neu_boston
+name: fall_fest_2026
+
+event:
+  # "Tuesday, Sept. 8 from 12:30 to 4:30 p.m.", 584 tables in 12 areas.
+  # Source: https://news.northeastern.edu/2026/09/04/boston-fall-fest-guide-2026/
+  date: "2026-09-08"
+  start: "12:30"
+  end: "16:30"
+  official_tables: 584
+  official_areas: 12
+  source: https://news.northeastern.edu/2026/09/04/boston-fall-fest-guide-2026/
+  # No attendance headcount has been published for any year. The grid below brackets it.
+
+# Tables per zone, counted from the organisers' live table list ("2026 Fall Fest Live Table
+# Map - Table Placements by Location", kept locally and not committed: it names clubs and a
+# contact). 564 rows in 11 zones, table numbers 1 to 565 (31 unused). The official count is
+# 584 tables in 12 areas: the list merges Cabot Quad and Cabot Pathway, calls the O'Bryant
+# Institute area "JDOAAI Quad", and lists only organisations that had completed the tabling
+# requirements, so 20 tables are missing from it.
+# The list gives each table's zone and number, not its spot. Where tables stand inside a zone
+# is an assumption (spread along the zone's paths; `zones` below).
+tables:
+  source: organisers' live table list (local copy, 564 rows), read 2026-12-02
+  rows: 564
+  zones:
+    Robinson Quad: {tables: 47, numbers: [1, 48]}
+    Sculpture Park: {tables: 11, numbers: [49, 59]}
+    Library Quad: {tables: 47, numbers: [60, 106]}
+    World Series Way: {tables: 45, numbers: [107, 151]}
+    Cabot Pathway and Quad: {tables: 52, numbers: [152, 203]}
+    Krentzman Quad: {tables: 46, numbers: [204, 249]}
+    Egan Pathway: {tables: 29, numbers: [250, 278]}
+    Centennial Common: {tables: 52, numbers: [279, 330]}
+    JDOAAI Quad: {tables: 43, numbers: [331, 373]}
+    West Village Quad: {tables: 87, numbers: [374, 460]}
+    West Campus: {tables: 105, numbers: [461, 565]}
+
+# Where each zone is, from the pinned OSM extract. A zone's table paths are the walkable
+# segments in its area that tables can stand on: footways, paths and pedestrian ways, not
+# road carriageways, sidewalks along roads, crossings, steps or indoor corridors (plus the
+# extra highway types a zone lists), and none whose middle is within `road_clearance_m` of a
+# road carriageway (an untagged sidewalk). Zones are taken in this order and a segment
+# belongs to the first zone that claims it.
+road_clearance_m: 10
+zones:
+  Krentzman Quad: {polygon: way/546932354, buffer_m: 8}           # "Krentzman Quadrangle"
+  Centennial Common: {polygon: relation/2916010, buffer_m: 8}
+  West Village Quad: {polygon: way/475558501, buffer_m: 8}        # "West Village Quadrangle"
+  Sculpture Park: {polygon: way/220484728, buffer_m: 8}
+  # A named service way, pedestrian in practice.
+  World Series Way: {way_name: World Series Way, buffer_m: 8, allow_highway: [service]}
+  Robinson Quad: {building: way/29804783, radius_m: 40}           # Robinson Hall
+  # Egan Research Center; "Maureen and Richard J. Egan Engineering and Science Research
+  # Center". Before Library Quad, so Snell Library's larger reach doesn't take its path.
+  Egan Pathway: {building: way/88147649, radius_m: 30}
+  Library Quad: {building: way/29566437, radius_m: 30}            # Snell Library
+  Cabot Pathway and Quad: {building: way/29572600, radius_m: 30}  # Cabot Physical Education Center
+  # Not in OSM. The John D. O'Bryant African-American Institute is at 40 Leon Street, in West
+  # Village F (https://jdoaai.sites.northeastern.edu/contact-us/), which OSM maps as way
+  # 240326472 (40A Leon Street). Placed on the paths around that building.
+  JDOAAI Quad: {building: way/240326472, radius_m: 35}
+  # Not in OSM, and the source doesn't say where it is. Placed by hand on the walkways
+  # around the outer West Village halls (A North, A South and C on Parker Street): "West
+  # Campus" is the name the West Village complex went by (Huntington News,
+  # https://huntnewsnu.com/5030/campus/ceremony-for-building-f-completes-west-village/), the
+  # table list keeps it apart from West Village Quad, and its numbers continue straight on
+  # from the quad's. Uncertain: `alternatives` tries it at the first-year halls instead.
+  West Campus:
+    buildings: [relation/11777451, relation/11777452, way/29621703]
+    radius_m: 60
+
+# Other placements tried for a zone, as a sensitivity run (src/simulation/campus_event.py).
+alternatives:
+  west_campus_first_year_halls:
+    # Speare Hall and Stetson East and West, around Speare Place: the first-year halls north
+    # of Huntington Avenue (Northeastern housing pages list them together).
+    West Campus:
+      buildings: [way/181033637, way/152566866, way/29809231]
+      radius_m: 60
+      allow_highway: [pedestrian]
+
+# Where attendees come from.
+origins:
+  # T stations: the access point is the station's mapped entrance nearest the campus centre
+  # (Ruggles and Massachusetts Avenue have one each, Symphony six); the Northeastern stop
+  # (Green Line E, railway=halt) is its platform node.
+  stations:
+    Ruggles: {osm: way/29803203, gated: Ruggles}
+    Massachusetts Avenue: {osm: way/29600101, gated: Massachusetts Avenue}
+    Symphony: {osm: node/69493115, gated: Symphony}
+    Northeastern: {osm: node/7762578821, weight_like: Symphony}
+  exit_radius_m: 150
+  # Residence halls: OSM building=dormitory inside the campus box (the data card's campus
+  # extent), run by Northeastern or with no operator tag, weighted by beds.
+  campus_box: [-71.095, 42.333, -71.082, 42.345]
+  # Beds per building, Northeastern IMP Notification Form, December 2012, Table 3-1:
+  # https://bpb-us-e1.wpmucdn.com/sites.northeastern.edu/dist/3/787/files/2023/12/Northeastern-IMP-2013-2023-2012-12-21-1.pdf
+  # 2012 figures. West Village A is mapped as two halves (North and South) and its beds are
+  # split by footprint area. International Village isn't mapped as a building, only as its
+  # dining hall (node 6233466006), which locates it. Davenport Commons A is tagged
+  # building=yes, so it is added by its id. Halls without an IMP figure get beds in
+  # proportion to footprint area, at the IMP halls' median beds per square metre of
+  # footprint (an assumption).
+  beds_2012:
+    relation/11777451+relation/11777452: 599   # West Village A (South + North)
+    way/29842451: 225                          # West Village B
+    way/29621703: 236                          # West Village C
+    way/29611936: 295                          # West Village E
+    way/240326472: 251                         # West Village F
+    way/87905237: 325                          # West Village G ("West Villlage G" in OSM)
+    way/87905235: 219                          # West Village H
+    node/6233466006: 1200                      # International Village (dining hall POI)
+    relation/63926: 383                        # Davenport Commons A
+    way/29714352: 227                          # Davenport Commons B
+  # Everyone else not on campus or on the T walks in from the surrounding streets: graph
+  # nodes this far along the network from the campus centre (an assumption).
+  campus_centre: [-71.0892, 42.3398]
+  walk_ring_m: [800, 1000]
+
+# Configurations. Attendance bounds (no headcount exists):
+#   2,820 first-years in Boston, fall 2026
+#     (https://news.northeastern.edu/2026/10/07/northeastern-enrollment-financial-aid-2026-27/);
+#   9,473 full-time undergraduates in on-campus housing plus 897 in university-managed
+#     housing, fall 2024 (City of Boston, Student Housing Trends 2025, Table 6:
+#     https://www.boston.gov/sites/default/files/file/2025/06/Boston%20Housing%20Report%202025%20-%20Final%20Draft.pdf);
+#   Convocation 2024 drew "nearly 5,000 students"
+#     (https://huntnewsnu.com/79150/campus/welcome-to-your-next-chapter-northeastern-celebrates-126th-incoming-class-at-matthews-arena-convocation/).
+grid:
+  attendance: [3000, 6000, 10000, 15000]
+  on_campus_share: [0.4, 0.6, 0.8]
+  # Of those not living on campus, this share comes by T and the rest walk in (assumption).
+  t_share_of_rest: 0.5
+  # even: a quarter per station. gated: in proportion to gated entries at each station
+  # (MBTA, CC0) on September-October weekdays from 12:00 to 18:00; Symphony's from
+  # September 2025 (its data stop on 1 June 2026); Northeastern, which has no gates, gets
+  # Symphony's weight (an assumption). Labelled as an estimate in every output.
+  t_split: [even, gated]
+  seeds: [1, 2, 3]
+
+# How attendees move (assumptions, except where a source is given).
+behaviour:
+  # "Most students wander around for about an hour or two" (Huntington News, 25 Aug 2025,
+  # https://huntnewsnu.com/87714/lifestyle/culture/column-a-guide-to-a-stress-free-fall-fest/):
+  # dwell uniform between these minutes, cut off at the end of the event.
+  dwell_minutes: [60, 120]
+  # Arrival times: beta(a, b) over the first `arrival_window_minutes` of the event.
+  arrival_shape: [1.6, 2.4]
+  arrival_window_minutes: 180
+  # Zones visited per attendee: equal chance of each count; zones drawn by table count,
+  # without repeats, visited in nearest-next order.
+  zones_visited: [2, 3, 4, 5]
+  speed_mps: 1.2
+  # Noisy shortest paths for route variety, as the forecast mode uses.
+  route_draws: 6
+  route_noise: 0.6
+  block_minutes: 5
+
+# Hotspots: a segment is hot in a run when it is in the top `top_n` by peak people present
+# per 100 m of path in any block; it is robust when hot in at least `robust_share` of runs.
+hotspots:
+  top_n: 25
+  robust_share: 0.9
+  # Segments shorter than this are left out of the ranking: a 2 m connector would otherwise
+  # top any per-metre measure.
+  min_length_m: 10

@@ -269,14 +269,18 @@ def site_paths(site: str) -> dict[str, Path]:
     }
 
 
-def opening(fcfg: dict[str, Any] | None = None) -> pd.Timestamp:
+def timezone(site: str) -> str:
+    return load_config()["sites"][site]["timezone"]
+
+
+def opening(site: str, fcfg: dict[str, Any] | None = None) -> pd.Timestamp:
     """The Metro Tunnel opening, as the first local midnight it was open (UTC)."""
     fcfg = fcfg or features_config()
     day = pd.Timestamp(fcfg["counts_hourly"]["metro_tunnel_opened"])
-    return day.tz_localize("Australia/Melbourne").tz_convert("UTC")
+    return day.tz_localize(timezone(site)).tz_convert("UTC")
 
 
-def sensor_table(site: str = "melbourne") -> pd.DataFrame:
+def sensor_table(site: str) -> pd.DataFrame:
     """Per sensor: description, matched segment, distance to a Metro Tunnel station, spatial
     group, fold and holdout precinct."""
     p = site_paths(site)
@@ -417,7 +421,7 @@ def derive(
     site = cfg["site"]
     sensors = sensor_table(site)
     test = tunnel_sensors(sensors, tcfg)
-    opened = opening()
+    opened = opening(site)
     ccfg = agents_config()["adjustments"]["conditions"]
     quantiles = level_quantiles()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -519,7 +523,7 @@ def derive(
         ],
         "data": "each run's oof.parquet (the training frame's eligible rows; the run's "
         "MLflow tags give its data version), hours before "
-        f"{opened.tz_convert('Australia/Melbourne').date().isoformat()} only",
+        f"{opened.tz_convert(timezone(site)).date().isoformat()} only",
         "excluded_sensors": test["excluded"],
         "excluded_because": "the Metro Tunnel test's sensors (adjusted and control, "
         "configs/analysis.yaml metro_tunnel_test) and every hour from the opening on",

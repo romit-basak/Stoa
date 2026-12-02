@@ -54,7 +54,11 @@ from src.ingest.common import REPO_ROOT, setup_logging
 log = logging.getLogger(__name__)
 
 STRENGTHS = ("none", "slight", "moderate", "strong")
-SITE = "melbourne"
+
+
+def site() -> str:
+    """The training site, from configs/analysis.yaml (adjustment_effects.site)."""
+    return load_analysis_config()["adjustment_effects"]["site"]
 
 
 # --------------------------------------------------------------------------------------------
@@ -84,7 +88,7 @@ def statement_spec(tcfg: dict[str, Any], segments: list[list[str]]):
         "direction": u("more", tcfg["direction_evidence"]),
     }
     ex = AdjustmentExtraction.model_validate(raw, context={"text": text})
-    spec = AdjustmentSpec.from_extraction(ex, SITE, text)
+    spec = AdjustmentSpec.from_extraction(ex, site(), text)
     for i, (p, segs) in enumerate(zip(tcfg["places"], segments)):
         spec = spec.confirm(
             i, ConfirmedPlace(label=p["mention"], segment_ids=tuple(segs))
@@ -187,7 +191,7 @@ def score_window(
 def hourly_info(sensors: list[int]) -> pd.DataFrame:
     """ts_local, segment and the hour context columns for the sensors' rows."""
     return pd.read_parquet(
-        site_paths(SITE)["features"] / "counts_hourly.parquet",
+        site_paths(site())["features"] / "counts_hourly.parquet",
         columns=[
             "location_id",
             "ts_utc",
@@ -243,14 +247,14 @@ def champion_predictions(
         "sun_azimuth_deg",
     ]
     hourly = pd.read_parquet(
-        site_paths(SITE)["features"] / "counts_hourly.parquet",
+        site_paths(site())["features"] / "counts_hourly.parquet",
         columns=list(dict.fromkeys(keep + row_cols)),
         filters=[("location_id", "in", sensors)],
     )
     hourly = hourly.iloc[tf.eligible(hourly)].reset_index(drop=True)
-    hourly = tf.add_derived(hourly, SITE, data_cfg, fcfg)
+    hourly = tf.add_derived(hourly, site(), data_cfg, fcfg)
     osm = tf.sensor_features(
-        pd.read_parquet(site_paths(SITE)["features"] / "sensor_osm_features.parquet"),
+        pd.read_parquet(site_paths(site())["features"] / "sensor_osm_features.parquet"),
         variant,
     )
     frame = tf.Frame(
@@ -292,7 +296,7 @@ def run(
             "configs/agents.yaml has no effect table: run "
             "python -m src.analysis.adjustment_effects --write-config first"
         )
-    sensors = sensor_table(SITE)
+    sensors = sensor_table(site())
     test = tunnel_sensors(sensors, tcfg)
     holdout = [
         x for x in test["adjusted"] if str(sensors.loc[x, "holdout"]) not in ("", "nan")
@@ -311,7 +315,7 @@ def run(
     info = hourly_info(sorted(group))
     ctx = hour_context(info)
     keys = info[["location_id", "ts_utc", "ts_local", "segment_id"]]
-    opened = opening()
+    opened = opening(site())
     anchors = {
         "opening": opened,
         "placebo_year_before": opened - pd.Timedelta(days=tcfg["test_days"]),

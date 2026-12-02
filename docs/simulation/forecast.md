@@ -30,7 +30,7 @@ The access-point weights, catchment radii, walking ring, speed, and the arrival 
 .venv/bin/python -m src.simulation.forecast_run --spec spec.json [--model-uri models:/stoa-flow-rich@champion]
 ```
 
-`spec.json` is a stored `EventSpec` with the venue and gates confirmed. Outputs go to `data/simulation/forecast/<spec name>/`:
+`spec.json` is a stored `EventSpec` with the venue and gates confirmed. The walkers route on the spec's site's own graph (`forecast.routing_edges`). Outputs go to `data/simulation/forecast/<spec name>/`:
 - `blocks.parquet`: walkers per segment and 5-minute block, to and from the venue;
 - `hourly.parquet`: event walkers per segment and hour, plus the background and its 80% range;
 - `routes.parquet`: each route's access point, length and walkers;

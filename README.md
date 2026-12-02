@@ -714,6 +714,13 @@ Other sites (what `stoa_site_build` runs):
 .venv/bin/python -m src.pipeline.validate_segments --site neu_boston   # checks on the site's segment table
 ```
 
+The NEU Boston case study ([docs/case_studies/neu_boston.md](docs/case_studies/neu_boston.md)), on the portable model, an unvalidated transfer:
+
+```bash
+.venv/bin/python -m src.analysis.site_day --site neu_boston --model-uri <portable model>       # normal-day maps and checks
+.venv/bin/python -m src.simulation.campus_event --config fall_fest_2026 --model-uri <portable model>   # Fall Fest walkers over the grid (~20 s)
+```
+
 Outputs go to `data/interim/osm/<site>/` (GeoParquet layers and the graph) and `data/processed/features/<site>/`:
 - `counts_hourly.parquet` is the hourly training table, one row per sensor and hour. [docs/features/counts_hourly.md](docs/features/counts_hourly.md) explains it, including how it handles daylight saving.
 - `sensor_osm_features.parquet` joins onto the counts on `location_id`. Columns and caveats: [docs/features/osm_features.md](docs/features/osm_features.md).
@@ -760,14 +767,14 @@ src/features/            feature building (osm.py runs extract -> graph -> featu
                          schema.py declares every column; training_frame.py builds what models see)
 src/pipeline/            validation (validate, validate_segments, minute_checks), DVC versioning, osm_watch
 src/bias/                bias slices, representation report, per-slice errors, per-minute coverage
-src/analysis/            one-off analyses (new_openings: before/after study feasibility)
+src/analysis/            one-off analyses (new_openings: before/after study feasibility; site_day: normal-day predictions for a served site)
 src/models/              model code (tracking.py: MLflow runs with code and data versions)
 src/models/flow/         the flow model: data, baselines, candidates, tune, train, evaluate, select,
                          mitigate, bundle, registry, report
 src/api/                 FastAPI inference service (POST /predict, GET /health, GET /model, GET /locations)
 src/serving/             champion release bundle export and loading for Cloud Run serving
 src/dashboard/           interactive live forecasting & hourly playback web dashboard (build.py, serve.py, template.html)
-src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress)
+src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress, campus_event)
 tests/                   mirrors src/; tests/dags/ checks the DAG (run in the Airflow image)
 ops/gcp/                 Cloud Run deployment scripts for stoa-api, stoa-dashboard, and stoa-minute-feed
 ops/hpc/                 the cluster job that polls the per-minute feed
@@ -781,6 +788,7 @@ docs/bias/               bias analysis and figures
 docs/models/             the flow model, experiment tracking, the accuracy target, training periods;
                          figures/ holds the selection charts
 docs/analysis/           write-ups of one-off analyses
+docs/case_studies/       the case studies (NEU Boston: normal day and Fall Fest)
 docs/data_licenses.md    license register; check it before adding a dataset
 docs/PROJECT_CONTEXT.md  the reasoning behind decisions, scope tiers, validation plan
 docs/scoping/            project scoping document (LaTeX source)

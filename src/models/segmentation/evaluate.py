@@ -21,6 +21,7 @@ Writes results/<model>.json and results/summary.json.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -429,8 +430,20 @@ def ensemble(paths, names: list[str], dest_name: str) -> str:
     imagery.write_raster(
         paths.predictions / f"{dest_name}.tif", mean, paths.grid(), mask=mask
     )
+    # Each member's metadata (and so its weights path) goes in, so the ensemble's version hash
+    # (vectorize.model_version_of) changes when any member changes.
+    members = {}
+    for n in names:
+        meta = paths.predictions / f"{n}.json"
+        members[n] = json.loads(meta.read_text()) if meta.exists() else {}
+        weights = members[n].get("weights")
+        if weights and (REPO_ROOT / weights).exists():
+            members[n]["weights_sha256"] = hashlib.sha256(
+                (REPO_ROOT / weights).read_bytes()
+            ).hexdigest()
+        members[n].pop("history", None)
     (paths.predictions / f"{dest_name}.json").write_text(
-        json.dumps({"model": dest_name, "members": names}, indent=2)
+        json.dumps({"model": dest_name, "members": members}, indent=2)
     )
     return dest_name
 

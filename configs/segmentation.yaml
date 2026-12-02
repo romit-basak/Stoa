@@ -127,8 +127,8 @@ patches:
   per_epoch: 2400
   # Sidewalks and crossings are most of the path labels. This share of each epoch's patches is
   # drawn from patches containing an off-street path (these types, or a known informal path).
-  # 0 turns it off.
-  offstreet_share: 0.0
+  # 0 turns it off. The final model uses 0.6 (docs/models/segmentation.md, "Results").
+  offstreet_share: 0.6
   offstreet_types: [footway, path, track, bridleway, steps, pedestrian]
 
 baseline:

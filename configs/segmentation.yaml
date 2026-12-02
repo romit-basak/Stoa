@@ -1,0 +1,185 @@
+# Campus path segmentation (src/models/segmentation/, docs/models/segmentation.md).
+#
+# Detects walkable paths in aerial imagery with a small U-Net trained from scratch on weak
+# labels rasterized from OSM. Detections become candidate graph edges that a planner confirms;
+# they never enter the default graph that serving uses.
+
+site: neu_boston
+# The wider area pulled with src.models.segmentation.extra_imagery (only if the site alone is
+# too small to train or to test informal paths on).
+extra_area: boston_ext
+
+sites:
+  neu_boston:
+    # MassGIS 2025 leaf-off orthos (15 cm, RGBN, EPSG:6348): every zip matching these globs.
+    imagery_globs: [data/raw/imagery/oq25_*.zip]
+    imagery_date: "2025-03-18/2025-04-23"
+    imagery_name: massgis_2025_leafoff
+    # NAIP 2023 leaf-on (0.3 m), the portable comparison. Covers the OSM site bbox only.
+    naip: data/raw/imagery/neu_boston_naip_2023.tif
+    naip_date: "2023-07-07"
+    pbf: data/raw/osm/neu_boston.osm.pbf
+    graph_dir: data/interim/osm/neu_boston/graph
+    worldcover: data/raw/worldcover/neu_boston_worldcover_2021.tif
+    # Campus core (lon_min, lat_min, lon_max, lat_max). Every block touching it goes to test.
+    test_core_bbox: [-71.0935, 42.3370, -71.0855, 42.3420]
+  boston_ext:
+    # The NEU tiles plus 12 MassGIS 2025 tiles south and west of them (same dataset): Boston
+    # University, the Riverway, Olmsted Park, Jamaica Pond, the Arnold Arboretum and Franklin
+    # Park, which have most of the unpaved paths mapped in OSM nearby. One contiguous 6 x 7.5 km
+    # grid. Blocks are assigned by absolute position, so the NEU blocks keep their splits.
+    imagery_globs: [data/raw/imagery/oq25_*.zip, data/raw/imagery_extra/oq25_*.zip]
+    extra_dir: data/raw/imagery_extra
+    tile_index: data/raw/imagery/massgis_coq2025_index.zip
+    extra_tiles: [19TCG255905, 19TCG240905, 19TCG240890, 19TCG240875, 19TCG240860, 19TCG240845,
+                  19TCG255860, 19TCG255845, 19TCG270860, 19TCG270845, 19TCG285860, 19TCG285845]
+    imagery_date: "2025-03-18/2025-04-23"
+    imagery_name: massgis_2025_leafoff
+    pbf: data/raw/osm/neu_boston.osm.pbf  # the extract covers -71.3 to -70.82, 42.18 to 42.59
+    graph_dir: data/interim/osm/neu_boston/graph
+    worldcover: data/raw/worldcover/neu_boston_worldcover_2021.tif
+    test_core_bbox: [-71.0935, 42.3370, -71.0855, 42.3420]
+
+# All rasters share one grid in the imagery CRS, snapped to multiples of res_m.
+crs: 6348  # NAD83(2011) / UTM 19N, the MassGIS CRS; OSM is reprojected to it
+res_m: 0.30
+interim_dir: data/interim/segmentation
+models_dir: data/models/segmentation
+processed_dir: data/processed/features
+
+labels:
+  # Classes: 0 background, 1 walkable path, 2 road; 255 = ignored by loss and metrics.
+  # Line widths in metres (full width). A parseable `width` tag within width_range_m wins.
+  path_width_m:
+    sidewalk: 1.8
+    crossing: 3.0
+    traffic_island: 2.0
+    footway: 2.0
+    path: 1.5
+    pedestrian: 4.0
+    steps: 2.0
+    track: 3.0
+    bridleway: 2.0
+    cycleway: 2.0
+    living_street: 4.0
+  road_width_m:
+    motorway: 14.0
+    motorway_link: 7.0
+    trunk: 12.0
+    trunk_link: 7.0
+    primary: 12.0
+    primary_link: 7.0
+    secondary: 10.0
+    secondary_link: 7.0
+    tertiary: 9.0
+    tertiary_link: 6.0
+    residential: 7.0
+    unclassified: 7.0
+    busway: 7.0
+    service: 4.0
+    road: 7.0
+  width_range_m: [0.8, 25.0]
+  # Pixels within this distance beyond a labelled line's edge are ignored: OSM lines are often
+  # a metre or two off the imagery, so the true edge is uncertain.
+  ignore_edge_m: 1.2
+  # Roads without separately mapped sidewalks often have unmapped ones beside them. Ignore a
+  # strip this wide outside each road edge (a mapped path drawn there still counts as path).
+  road_side_ignore_m: 3.5
+  # Cycleways count as paths when foot access is tagged with one of these; others are ignored.
+  cycleway_foot_values: ["yes", designated, permissive]
+  # Ways that can't be seen from above are ignored, not labelled.
+  hidden:
+    tunnel_values_visible: ["no"]
+    covered_values_visible: ["no"]
+    indoor_values_visible: ["no"]
+    exclude_highway: [corridor, elevator, proposed, construction, abandoned, razed, planned,
+                      platform, bus_stop, raceway]
+  # Pedestrian areas (plazas) are walkable but not paths: ignored rather than labelled.
+  ignore_pedestrian_areas: true
+  # Known informal paths for the recall criterion (>= 0.7, PROJECT_CONTEXT section 10).
+  informal:
+    highway: [path, footway, track, bridleway]
+    surfaces: [dirt, ground, grass, earth, unpaved, compacted, gravel, fine_gravel, mud, sand,
+               woodchips]
+
+split:
+  block_m: 300
+  # Gap between blocks of different splits: pixels within buffer_m / 2 of such a boundary are
+  # left out of every split, so no training patch touches a val or test block.
+  buffer_m: 40
+  val_frac: 0.12
+  test_frac: 0.18
+  seed: 7
+  # Blocks with less valid imagery than this share are dropped.
+  min_valid_frac: 0.5
+
+patches:
+  size_px: 256
+  # Random patches per training epoch; each lies fully inside the training region.
+  per_epoch: 2400
+  min_labelled_frac: 0.02
+
+baseline:
+  # Per-pixel LightGBM on band values, NDVI and texture. Runs in its own process.
+  sample_per_class: 300000
+  texture_windows_px: [5, 15, 41]
+  n_estimators: 400
+  learning_rate: 0.05
+  num_leaves: 63
+  min_child_samples: 200
+  n_jobs: 4
+
+unet:
+  base_channels: 24
+  depth: 4
+  epochs: 40
+  batch_size: 12
+  lr: 0.002
+  weight_decay: 0.0001
+  # Cross-entropy class weights (background, path, road) plus a soft Dice term on the path class.
+  class_weights: [1.0, 3.0, 1.0]
+  dice_weight: 0.5
+  brightness_jitter: 0.15
+  seeds: [0, 1, 2]
+  device: mps
+  num_workers: 0
+  # Full-mosaic inference: tiles of tile_px with overlap_px on each side.
+  infer_tile_px: 1024
+  infer_overlap_px: 64
+
+evaluate:
+  # Recall of known paths: share of OSM path length within tolerance_m of a predicted path pixel.
+  tolerance_m: 1.5
+  sample_step_m: 1.0
+  reliability_bins: 10
+  # The probability threshold for binary metrics is chosen on the validation blocks (best F1).
+  thresholds: [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7]
+  # ESA WorldCover 2021 classes used for error by land cover.
+  land_cover:
+    trees: [10]
+    grass_open: [30, 20, 40, 60]
+    built_hardscape: [50]
+
+vectorize:
+  # Candidates: threshold, morphological clean-up, skeleton, simplify, then drop what is mapped.
+  threshold: null  # null = the validation-chosen threshold of the model
+  open_radius_px: 1
+  close_radius_px: 2
+  min_area_px: 150
+  simplify_m: 0.6
+  # Pieces within this distance of an existing graph edge (along most of their length) are mapped.
+  existing_buffer_m: 4.0
+  existing_overlap_max: 0.3
+  min_length_m: 12.0
+  snap_m: 6.0
+  # Also drop pieces running inside a road polygon (road class rasterized from OSM).
+  max_road_overlap: 0.3
+
+augment:
+  # Detected paths enter an augmented copy of the graph, never the default one.
+  id_prefix: seg
+  default_min_probability: 0.0
+
+audit:
+  top_n: 40
+  crop_m: 60

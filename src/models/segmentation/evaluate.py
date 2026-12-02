@@ -132,6 +132,20 @@ def hits_at(
     return hit
 
 
+def max_near(
+    prob: np.ndarray, rows: np.ndarray, cols: np.ndarray, radius: int
+) -> np.ndarray:
+    """The highest value of `prob` within `radius` px of each (row, col)."""
+    h, w = prob.shape
+    out = np.zeros(len(rows), dtype=prob.dtype)
+    dy, dx = np.nonzero(disk(radius))
+    for oy, ox in zip(dy - radius, dx - radius):
+        rr, cc = rows + oy, cols + ox
+        ok = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
+        out[ok] = np.maximum(out[ok], prob[rr[ok], cc[ok]])
+    return out
+
+
 def path_recall(
     samples,
     binary: np.ndarray,
@@ -140,6 +154,8 @@ def path_recall(
     grid: Grid,
     radius: int,
     region: np.ndarray | None = None,
+    prob: np.ndarray | None = None,
+    thresholds: list[float] | None = None,
 ) -> dict[str, Any]:
     """Length-weighted recall of OSM paths in one split, overall, by type and for informal ones.
 
@@ -154,6 +170,21 @@ def path_recall(
     s, rows, cols = s[keep], rows[keep], cols[keep]
     s["hit"] = hits_at(binary, rows, cols, radius)
     out: dict[str, Any] = {}
+    if prob is not None and thresholds:
+        # Recall at every threshold, to show how the criterion moves with the operating point.
+        near = max_near(prob, rows, cols, radius)
+        w = s.length_m.to_numpy()
+        inf = s.is_informal.to_numpy()
+        out["by_threshold"] = {
+            str(t): {
+                "all": float((w * (near >= round(t * 255))).sum() / max(w.sum(), 1e-9)),
+                "informal": float(
+                    (w[inf] * (near[inf] >= round(t * 255))).sum()
+                    / max(w[inf].sum(), 1e-9)
+                ),
+            }
+            for t in thresholds
+        }
 
     def summary(d) -> dict[str, Any]:
         if d.empty:
@@ -299,7 +330,17 @@ def evaluate_model(
     rp = relaxed_p[0] / max(relaxed_p[1], 1)
     rr = relaxed_r[0] / max(relaxed_r[1], 1)
     area = pmask if m_reg is None else pmask & m_reg
-    recall = path_recall(ctx["samples"], binary, split, code, grid, radius, area)
+    recall = path_recall(
+        ctx["samples"],
+        binary,
+        split,
+        code,
+        grid,
+        radius,
+        area,
+        prob=np.where(pmask, p_path, 0).astype(np.uint8),
+        thresholds=thresholds,
+    )
     lc_scores = {
         g: {**scores(c), "path_px": int(c[0] + c[2])} for g, c in by_lc.items()
     }

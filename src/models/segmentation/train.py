@@ -347,11 +347,17 @@ def main() -> None:
     ap.add_argument(
         "--predict-with", type=Path, help="only predict, with these weights"
     )
+    ap.add_argument(
+        "--offstreet-share", type=float, help="override patches.offstreet_share"
+    )
     args = ap.parse_args()
+    cfg = load_config()
+    if args.offstreet_share is not None:
+        cfg["patches"]["offstreet_share"] = args.offstreet_share
     if args.predict_with:
-        predict_only(load_config(), args.site, args.predict_with.resolve(), args.name)
+        predict_only(cfg, args.site, args.predict_with.resolve(), args.name)
         return
-    train(load_config(), args.site, args.seed, args.image, args.epochs, args.name)
+    train(cfg, args.site, args.seed, args.image, args.epochs, args.name)
 
 
 if __name__ == "__main__":

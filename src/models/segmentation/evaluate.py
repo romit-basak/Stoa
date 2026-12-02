@@ -207,10 +207,22 @@ def path_recall(
 
 
 def region_masks(scfg: dict[str, Any], grid: Grid, paths=None) -> dict[str, np.ndarray]:
-    """Boolean masks of the evaluation regions: the grid covered by a list of tile globs, or
-    "naip" for the footprint of the NAIP clip put on the grid by prepare --naip."""
+    """Boolean masks of the evaluation regions: the grid covered by a list of tile globs,
+    "naip" for the footprint of the NAIP clip put on the grid by prepare --naip, or "core" for
+    the campus-core blocks."""
     out = {}
     for name, spec in (scfg.get("eval_regions") or {}).items():
+        if spec == "core":
+            blocks = gpd.read_parquet(paths.blocks)
+            side_m = blocks.geometry.iloc[0].length / 4  # blocks are squares
+            bpx = round(side_m / grid.res)
+            m = np.zeros(grid.shape, dtype=bool)
+            for b in blocks[blocks.in_core].itertuples():
+                m[
+                    b.brow * bpx : (b.brow + 1) * bpx, b.bcol * bpx : (b.bcol + 1) * bpx
+                ] = True
+            out[name] = m
+            continue
         if spec == "naip":
             if paths is not None and paths.naip.exists():
                 out[name] = imagery.read_raster(paths.naip)[1]

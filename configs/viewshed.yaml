@@ -73,3 +73,8 @@ exposure:
   # only filled from November 2022).
   split_from: "2022-11-01"
   split_min_hours: 200    # fewer counted hours than this: the default split
+
+# The area whose links the API serves per site (POST /storefronts/compare). The API image
+# needs <links.out_dir>/<area>/ and <links.out_dir>/<site>/direction_splits.parquet.
+serving:
+  melbourne: melbourne_cbd

@@ -124,39 +124,36 @@ def face_exposure(
     """Exposure per (face_point_id, hour) from per-segment pass-by.
 
     `links` are segment links (segment_links) for the faces wanted; `passby` has segment_id,
-    hour, predicted, lower, upper; `split` is the share walking each segment's drawn
-    direction (a Series by segment_id, else one number). Without `directional`, w_any is
-    used and direction is ignored.
+    hour, predicted, lower, upper, and optionally `split`, the share walking the segment's
+    drawn direction in that hour. Without that column, `split` gives it (a Series by
+    segment_id, else one number). Without `directional`, w_any is used and direction is
+    ignored.
     """
     if links.empty or passby.empty:
         return pd.DataFrame(
             columns=["face_point_id", "hour", "exposure", "lower", "upper"]
         )
-    if isinstance(split, pd.Series):
-        s = split.reindex(links["segment_id"]).fillna(0.5).to_numpy()
-    else:
-        s = np.full(len(links), float(split))
-    if directional:
-        w = s * links["w_fwd"].to_numpy() + (1 - s) * links["w_bwd"].to_numpy()
-    else:
-        w = links["w_any"].to_numpy()
-    lw = pd.DataFrame(
-        {
-            "segment_id": links["segment_id"].to_numpy(),
-            "face_point_id": links["face_point_id"].to_numpy(),
-            "w": w,
-        }
+    m = links[["segment_id", "face_point_id", "w_fwd", "w_bwd", "w_any"]].merge(
+        passby, on="segment_id", how="inner"
     )
-    m = lw.merge(passby, on="segment_id", how="inner")
+    if "split" in m:
+        s = m["split"].fillna(0.5).to_numpy()
+    elif isinstance(split, pd.Series):
+        s = split.reindex(m["segment_id"]).fillna(0.5).to_numpy()
+    else:
+        s = np.full(len(m), float(split))
+    if directional:
+        w = s * m["w_fwd"].to_numpy() + (1 - s) * m["w_bwd"].to_numpy()
+    else:
+        w = m["w_any"].to_numpy()
     for c in ("predicted", "lower", "upper"):
-        m[c] = m[c] * m["w"]
-    out = (
+        m[c] = m[c].to_numpy() * w
+    return (
         m.groupby(["face_point_id", "hour"], sort=True)[["predicted", "lower", "upper"]]
         .sum()
         .reset_index()
         .rename(columns={"predicted": "exposure"})
     )
-    return out
 
 
 def snap(

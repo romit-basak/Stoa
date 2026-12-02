@@ -49,6 +49,7 @@ def test_has_every_stage(dag):
         "osm_sensor_match",
         "sensor_steepness",
         "segment_steepness",
+        "gazetteer",
         "join_all",
         "bias_slices",
         "bias_errors",
@@ -115,7 +116,9 @@ def test_wiring(dag):
         "bias_errors",
         "minute_coverage",
         "segment_steepness",
+        "gazetteer",
     }
+    assert upstream("gazetteer") == {"osm_graph"}
     assert upstream("run_simulation") == {"dvc_push"}
     assert upstream("build_dashboard") == {"run_simulation"}
     # The decay check is last and only runs on data that passed validate.

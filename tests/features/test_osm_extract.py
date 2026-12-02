@@ -67,5 +67,6 @@ def test_pois_get_categories_and_hours(osm_file, fcfg):
 def test_transit_modes_and_recent_stations(osm_file, fcfg):
     points = _read_layer(osm_file, "points", BBOX)
     transit = build_transit(points, points.iloc[0:0], fcfg, CRS)
-    assert transit.set_index("osm_id").loc[13, "mode"] == "tram_stop"
+    # 13 is a tram stop, 14 a light-rail halt.
+    assert transit.set_index("osm_id").loc[[13, 14], "mode"].eq("tram_stop").all()
     assert transit["opened"].isna().all()

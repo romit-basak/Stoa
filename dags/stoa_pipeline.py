@@ -194,6 +194,11 @@ def stoa_pipeline():
         # The same slope and elevation for every segment, for the prediction API (src/api).
         return f"{STOA} src.features.segment_steepness"
 
+    @task.bash
+    def gazetteer():
+        # The places a planner can name, for the intake agent (src/agents/gazetteer.py).
+        return f"{STOA} src.agents.gazetteer --site melbourne"
+
     # --- Join, validate, then version ---
 
     @task.bash
@@ -317,6 +322,9 @@ def stoa_pipeline():
     # Per segment for serving: the segments, the sensor match and the sensors' values.
     seg_steepness = segment_steepness()
     [sensors, steepness] >> seg_steepness
+    # Rebuilt with the graph so place IDs and streets match the extract it was built from.
+    places = gazetteer()
+    built >> places
 
     joined = join_all()
     [sensors, steepness, counts, pull_weather(), pull_calendars()] >> joined
@@ -344,7 +352,7 @@ def stoa_pipeline():
     covered = minute_coverage()
     [profiles, slices] >> covered
     pushed = dvc_push()
-    [checked, errors, covered, seg_steepness] >> pushed
+    [checked, errors, covered, seg_steepness, places] >> pushed
     dashboard = build_dashboard()
     pushed >> run_simulation() >> dashboard
     decay = check_decay()

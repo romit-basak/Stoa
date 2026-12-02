@@ -33,6 +33,10 @@
     <tag k="railway" v="tram_stop"/>
     <tag k="name" v="Test Stop"/>
   </node>
+  <node id="14" lat="-37.80998" lon="144.96023">
+    <tag k="railway" v="halt"/>
+    <tag k="name" v="Test Halt"/>
+  </node>
   <way id="100">
     <nd ref="1"/><nd ref="2"/><nd ref="3"/>
     <tag k="highway" v="footway"/>

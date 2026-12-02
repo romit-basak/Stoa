@@ -9,7 +9,7 @@
 # - A capacity can apply to some event kinds only (`kinds`, from configs/features.yaml
 #   events.default_hours). One without `kinds` applies to any kind. A sellout whose kind
 #   matches no capacity isn't guessed: the agent asks for a number, and `note` says why.
-# - Every source has a URL, and a Wayback Machine copy once someone saves one.
+# - Every source has a URL and a Wayback Machine copy.
 # - Facts only, never page text (docs/data_licenses.md).
 
 venues:
@@ -70,8 +70,6 @@ sources:
     note: The way's capacity tag, read from the pinned extract; the archived copy shows the same tag.
   osm_john_cain_arena:
     url: https://www.openstreetmap.org/way/7243452
-    archived: null
+    archived: https://web.archive.org/web/20261202011643/https://www.openstreetmap.org/way/7243452
     retrieved: 2026-12-01
-    note: >-
-      The way's capacity tag, read from the pinned extract. The archived copies (2024, 2025)
-      predate the tag, so a copy still needs saving.
+    note: The way's capacity tag, read from the pinned extract; the archived copy shows the same tag.

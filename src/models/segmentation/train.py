@@ -2,6 +2,7 @@
 
 Usage: python -m src.models.segmentation.train [--site neu_boston] [--seed 0] [--image mosaic|naip]
                                                [--epochs N] [--name NAME]
+       python -m src.models.segmentation.train --site S --predict-with WEIGHTS.pt --name NAME
 
 Trains on random patches lying wholly inside the training blocks, keeps the epoch with the best
 path F1 on fixed validation patches, then predicts every pixel of the grid with that state.
@@ -286,6 +287,37 @@ def train(
     return weights_path
 
 
+def predict_only(
+    cfg: dict[str, Any], site: str | None, weights: Path, name: str
+) -> Path:
+    """Predict a site's grid with saved weights (e.g. a model trained on another area)."""
+    ucfg = cfg["unet"]
+    paths = site_paths(cfg, site)
+    ckpt = torch.load(weights, map_location="cpu", weights_only=False)
+    image_path = paths.mosaic if ckpt["image"] == "mosaic" else paths.naip
+    r = data.load_rasters(paths, image_path)
+    device = pick_device(ucfg["device"])
+    model = UNet(**ckpt["arch"]).to(device)
+    model.load_state_dict(ckpt["state_dict"])
+    probs = predict_grid(
+        model,
+        r,
+        ckpt["band_stats"],
+        device,
+        ucfg["infer_tile_px"],
+        ucfg["infer_overlap_px"],
+        2 ** ckpt["arch"]["depth"],
+    )
+    dest = paths.predictions / f"{name}.tif"
+    write_raster(dest, probs, r.grid, mask=r.valid)
+    (paths.predictions / f"{name}.json").write_text(
+        json.dumps(
+            {"model": name, "weights": str(weights.relative_to(REPO_ROOT))}, indent=2
+        )
+    )
+    return dest
+
+
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser()
@@ -294,7 +326,13 @@ def main() -> None:
     ap.add_argument("--image", default="mosaic", choices=["mosaic", "naip"])
     ap.add_argument("--epochs", type=int)
     ap.add_argument("--name")
+    ap.add_argument(
+        "--predict-with", type=Path, help="only predict, with these weights"
+    )
     args = ap.parse_args()
+    if args.predict_with:
+        predict_only(load_config(), args.site, args.predict_with.resolve(), args.name)
+        return
     train(load_config(), args.site, args.seed, args.image, args.epochs, args.name)
 
 

@@ -136,9 +136,10 @@ baseline:
   n_jobs: 4
 
 unet:
-  base_channels: 24
+  # 16 (1.9M parameters) rather than 24: a step takes ~0.3 s on MPS instead of ~0.6 s.
+  base_channels: 16
   depth: 4
-  epochs: 40
+  epochs: 30
   batch_size: 12
   lr: 0.002
   weight_decay: 0.0001

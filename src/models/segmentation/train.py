@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import geopandas as gpd
 import numpy as np
 import torch
 
@@ -147,6 +148,15 @@ def train(
 
     stats = data.band_stats(r.image, r.split == TRAIN)
     train_o = data.patch_origins(r.split, TRAIN, size)
+    off_o = train_o[:0]
+    if pcfg["offstreet_share"] > 0:
+        ways = gpd.read_parquet(paths.ways)
+        sel = (ways.label_class == "path") & (ways.geom_kind == "line")
+        sel &= ways.ptype.isin(pcfg["offstreet_types"]) | ways.is_informal
+        off_o = train_o[
+            data.origins_touching(ways[sel].geometry, r.grid, train_o, size)
+        ]
+        log.info("%d of the train patch origins contain an off-street path", len(off_o))
     val_o = data.patch_origins(r.split, VAL, size)
     vrng = np.random.default_rng(1000)
     val_o = val_o[vrng.choice(len(val_o), min(240, len(val_o)), replace=False)]
@@ -179,7 +189,15 @@ def train(
     t0 = time.time()
     for epoch in range(epochs):
         model.train()
-        pick = train_o[rng.choice(len(train_o), steps_per_epoch * ucfg["batch_size"])]
+        n = steps_per_epoch * ucfg["batch_size"]
+        n_off = round(pcfg["offstreet_share"] * n) if len(off_o) else 0
+        pick = np.concatenate(
+            [
+                off_o[rng.choice(len(off_o), n_off)] if n_off else off_o[:0],
+                train_o[rng.choice(len(train_o), n - n_off)],
+            ]
+        )
+        rng.shuffle(pick)
         losses = []
         for b in range(steps_per_epoch):
             o = pick[b * ucfg["batch_size"] : (b + 1) * ucfg["batch_size"]]

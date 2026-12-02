@@ -65,6 +65,34 @@ def patch_origins(split: np.ndarray, code: int, size: int, cell: int = 8) -> np.
     return np.stack([rows * cell, cols * cell], axis=1).astype(np.int64)
 
 
+def origins_touching(
+    lines, grid: Grid, origins: np.ndarray, size: int, cell: int = 8
+) -> np.ndarray:
+    """True for each patch origin whose patch contains any of `lines` (map geometries)."""
+    from rasterio.features import rasterize
+
+    coarse = Grid(
+        grid.x0,
+        grid.y0,
+        grid.res * cell,
+        grid.width // cell,
+        grid.height // cell,
+        grid.crs,
+    )
+    m = np.zeros(coarse.shape, dtype=np.uint8)
+    geoms = [g for g in lines if g is not None and not g.is_empty]
+    if geoms:
+        rasterize(
+            ((g, 1) for g in geoms), out=m, transform=coarse.transform, all_touched=True
+        )
+    k = size // cell
+    sat = np.pad(m.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    r = np.minimum(origins[:, 0] // cell, coarse.height - k)
+    c = np.minimum(origins[:, 1] // cell, coarse.width - k)
+    total = sat[r + k, c + k] - sat[r, c + k] - sat[r + k, c] + sat[r, c]
+    return total > 0
+
+
 def sample_patch(
     r: Rasters, origin: np.ndarray, size: int, code: int = TRAIN
 ) -> tuple[np.ndarray, np.ndarray]:

@@ -134,3 +134,13 @@ def test_predict_grid_covers_valid_pixels():
         assert (out[0].astype(int) + out[1] <= 256).all()
         """
     )
+
+
+def test_origins_touching_finds_patches_with_lines():
+    from shapely.geometry import LineString
+
+    g = Grid(x0=0.0, y0=64.0, res=1.0, width=64, height=64, crs=6348)
+    origins = np.array([[0, 0], [0, 32], [32, 0], [32, 32]])
+    line = LineString([(40, 60), (60, 60)])  # top-right patch only
+    hit = data.origins_touching([line], g, origins, 32, cell=8)
+    assert hit.tolist() == [False, True, False, False]

@@ -123,7 +123,11 @@ patches:
   size_px: 256
   # Random patches per training epoch; each lies fully inside the training region.
   per_epoch: 2400
-  min_labelled_frac: 0.02
+  # Sidewalks and crossings are most of the path labels. This share of each epoch's patches is
+  # drawn from patches containing an off-street path (these types, or a known informal path).
+  # 0 turns it off.
+  offstreet_share: 0.0
+  offstreet_types: [footway, path, track, bridleway, steps, pedestrian]
 
 baseline:
   # Per-pixel LightGBM on band values, NDVI and texture. Runs in its own process.

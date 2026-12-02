@@ -38,7 +38,7 @@ Weekend days are a little busier than weekdays on the two main-street frontages 
 
 ![Hourly pass-by and exposure for the six candidates, weekdays and weekend](figures/store_siting_curves.png)
 
-The ranges are wide. The model's 80% interval on one segment-hour is already wide (the week's pass-by range runs from about a third of the central value to between 2.6 and 6.4 times it), and the exposure range adds up every linked segment's interval as if their errors moved together. Comparing candidates on their central values is reasonable because the same model error affects them all in a similar way, but no single number here is precise.
+The ranges are wide. The model's 80% interval on one segment-hour is already wide (the week's pass-by range runs from about a third of the central value to between 2.6 and 6.4 times it), and the exposure range adds up every linked segment's interval as if their errors moved together. Read the ranking from the central values, and treat close pairs (the mall and Swanston St, the arcade and Degraves St) as near ties.
 
 ## Sensitivity
 
@@ -61,8 +61,8 @@ The weekly exposure and its rank (in brackets), with one setting changed at a ti
 
 - **The levels move a lot; the order mostly doesn't.** Totals move by up to about five times either way from the base, so an exposure number means something only next to others computed with the same settings. The ranking keeps the same top two, the same middle group and the same bottom in every row.
 - **The top two swap** when side and rear views count (a 90° cone, or no direction weight) or when distance doesn't matter. Swanston St is seen by more walkers who have it beside or behind them, the mall by more who face it. The gap between them is under 20% in every setting except a 10 m half distance (39%), so the two are a close call.
-- **Arcade and Degraves swap at a 40 m cutoff.** Degraves is seen only from close by, so a short cutoff costs it little and costs the arcade, seen across Collins St, half its exposure.
-- **Face height between 2 and 5 m changes nothing for these six.** The buildings around them are all taller than 5 m, so whatever hides a point at 2 m also hides it at 5 m. Across the whole CBD the change is small: 822,390 visible eye-face pairs at 2 m, 833,558 at 3 m and 854,808 at 5 m. It matters where sight lines cross low buildings.
+- **Arcade and Degraves swap at a 40 m cutoff.** Degraves is seen mostly from close by, so a 40 m cutoff costs it 5% of its exposure and costs the arcade, seen along Collins St, 45%.
+- **Face height between 2 and 5 m changes nothing for these six.** They keep exactly the same links at 2, 3 and 5 m, so whatever blocks their sight lines is taller than 5 m. Across the whole CBD the change is small: 822,390 visible eye-face pairs at 2 m, 833,558 at 3 m and 854,808 at 5 m. It matters where sight lines cross low buildings.
 - **The measured direction split barely matters here.** Of the 58 segments that see the mall frontage, 3 have a sensor with a measured split. The mall sensor's split is close to even (median 0.50 by hour); Swanston St's sensor leans 0.38 to 0.62, but with an even split everywhere that frontage's exposure moves by under 1%.
 
 ## Sensor check

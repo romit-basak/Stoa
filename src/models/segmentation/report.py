@@ -78,7 +78,9 @@ def block_map(cfg: dict[str, Any], site: str | None) -> str:
     return str(dest.relative_to(REPO_ROOT))
 
 
-def reliability(cfg: dict[str, Any], site: str | None, models: list[str]) -> str:
+def reliability(
+    cfg: dict[str, Any], site: str | None, models: list[str], region: str | None = None
+) -> str:
     plt = pyplot()
     paths = site_paths(cfg, site)
     fig, ax = plt.subplots(figsize=(4.5, 4.5))
@@ -88,6 +90,8 @@ def reliability(cfg: dict[str, Any], site: str | None, models: list[str]) -> str
         if not f.exists():
             continue
         res = json.loads(f.read_text())
+        if region:
+            res = res[f"region_{region}"]
         pts = [
             (b["mean_predicted"], b["observed_path_share"])
             for b in res["reliability"]
@@ -104,10 +108,17 @@ def reliability(cfg: dict[str, Any], site: str | None, models: list[str]) -> str
     return str(dest.relative_to(REPO_ROOT))
 
 
-def table(cfg: dict[str, Any], site: str | None, models: list[str] | None) -> str:
+def table(
+    cfg: dict[str, Any],
+    site: str | None,
+    models: list[str] | None,
+    region: str | None = None,
+) -> str:
     paths = site_paths(cfg, site)
     summary = json.loads((paths.results / "summary_test.json").read_text())
     models = models or list(summary)
+    if region:
+        summary = {m: summary[m]["regions"][region] for m in models}
     head = (
         "| Model | Threshold | Pixel F1 | Pixel IoU | Relaxed F1 | Known-path recall | "
         "Informal recall (ways) | ECE |\n|---|---|---|---|---|---|---|---|"
@@ -124,11 +135,15 @@ def table(cfg: dict[str, Any], site: str | None, models: list[str] | None) -> st
     return "\n".join([head, *rows])
 
 
-def seed_summary(cfg: dict[str, Any], site: str | None, prefix: str) -> dict[str, Any]:
+def seed_summary(
+    cfg: dict[str, Any], site: str | None, prefix: str, region: str | None = None
+) -> dict[str, Any]:
     """Mean, min and max over seeds for every headline metric of models named <prefix>_s<k>."""
     paths = site_paths(cfg, site)
     summary = json.loads((paths.results / "summary_test.json").read_text())
     seeds = {k: v for k, v in summary.items() if k.startswith(f"{prefix}_s")}
+    if region:
+        seeds = {k: v["regions"][region] for k, v in seeds.items()}
     out = {"seeds": sorted(seeds)}
     keys = [
         k for k, v in next(iter(seeds.values())).items() if isinstance(v, (int, float))
@@ -145,14 +160,15 @@ def main() -> None:
     ap.add_argument("--site")
     ap.add_argument("--models", nargs="*")
     ap.add_argument("--seeds-prefix", nargs="*", default=[])
+    ap.add_argument("--region", help="report this evaluation region only")
     args = ap.parse_args()
     cfg = load_config()
     print(block_map(cfg, args.site))
     if args.models:
-        print(reliability(cfg, args.site, args.models))
-    print(table(cfg, args.site, args.models))
+        print(reliability(cfg, args.site, args.models, args.region))
+    print(table(cfg, args.site, args.models, args.region))
     for p in args.seeds_prefix:
-        print(p, json.dumps(seed_summary(cfg, args.site, p), indent=1))
+        print(p, json.dumps(seed_summary(cfg, args.site, p, args.region), indent=1))
 
 
 if __name__ == "__main__":

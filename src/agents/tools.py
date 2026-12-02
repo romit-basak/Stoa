@@ -488,9 +488,15 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
         **parts,
     )
     session.bundles[bundle.bundle_id] = bundle
+    # Only segments the flow model and closure engine know become usable IDs, so a later
+    # edit_graph or run_prediction can't name one they would fail on.
     session.register(
         bundle.bundle_id,
-        *(p.ref for p in bundle.places if p.kind in ("segment", "closed_segment")),
+        *(
+            p.ref
+            for p in bundle.places
+            if p.kind in ("segment", "closed_segment") and rt.has_segment(p.ref)
+        ),
     )
     return bundle.model_dump(mode="json")
 

@@ -281,3 +281,17 @@ def test_segments_without_features_get_walkers_but_no_background(on):
     keys = {f["key"] for f in r.data["figures"]}
     assert "walkers_peak:x" in keys and "background:x" not in keys
     assert "background:a" in keys
+
+
+def test_only_segments_with_features_become_usable_ids(on, monkeypatch):
+    monkeypatch.setattr(
+        fw, "walkers_config", lambda: {"enabled": True, "report_segments": 4}
+    )
+    s, sid = session_with(spec())
+    r = walkers(s, sid)
+    assert r.ok and "x" in {p["ref"] for p in r.data["places"]}
+    assert "a" in s.known_ids and "x" not in s.known_ids
+    r = tools.call(
+        s, "edit_graph", {"scenario_id": sid, "action": "close", "segment_ids": ["x"]}
+    )
+    assert not r.ok and "unknown IDs" in r.error

@@ -180,8 +180,7 @@ def test_multi_city_dashboard_discovery_and_build(tmp_path: Path) -> None:
     assert "Direct Forecast (No LLM)" in html
     assert "Footsteps" in html
     assert "composer-box" in html
-    assert "radial-gradient" not in html
-    assert "linear-gradient" not in html
+    assert "backdrop-filter" in html
     assert "fitBounds" in html
 
 

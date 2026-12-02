@@ -38,9 +38,14 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
       color: var(--ink);
       background-color: var(--canvas);
-      /* Lively repeating Footsteps trail motif on flat solid soft-purple canvas (zero gradients) */
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%237C3AED' fill-opacity='0.10'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E");
-      background-size: 180px 180px;
+      /* Lively Footsteps trail motif layered over a soft-purple & warm-coral gradient canvas */
+      background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%237C3AED' fill-opacity='0.10'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E"),
+        radial-gradient(58% 50% at 10% 8%, rgba(196, 181, 253, 0.62) 0%, rgba(196, 181, 253, 0) 70%),
+        radial-gradient(52% 46% at 90% 12%, rgba(253, 186, 116, 0.45) 0%, rgba(253, 186, 116, 0) 72%),
+        radial-gradient(56% 52% at 84% 88%, rgba(216, 180, 254, 0.52) 0%, rgba(216, 180, 254, 0) 72%),
+        linear-gradient(135deg, #EFE7FA 0%, #F7F1FC 52%, #FDF2EA 100%);
+      background-size: 180px 180px, auto, auto, auto, auto;
       background-attachment: fixed;
       -webkit-font-smoothing: antialiased;
       line-height: 1.5;

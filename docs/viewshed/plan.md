@@ -47,7 +47,7 @@ The engine runs once per site, in the pipeline image, beside shade and the netwo
 - **Scenarios that change geometry.** A new building or a removed wall doesn't change visibility until the site build reruns. The UI labels visibility as unchanged in those scenarios.
 - **A placed sign.** The question 3 overlay needs one viewshed from that point, which the precomputed links can't give. Either run a small on-demand job with the engine (about one viewshed per click) or approximate it from the nearest face points in the links table. Decide this when the app needs it.
 
-**Direction of travel.** People mostly see what's ahead of them. Melbourne's counts give each sensor's direction split from 4 October 2024 (`direction_1`, `direction_2`), and the walkers give a heading per segment traversal. Until the walkers exist, an even split between the two directions is a labelled default.
+**Direction of travel.** People mostly see what's ahead of them. Melbourne's counts give each sensor's direction split from 1 November 2022 (`direction_1`, `direction_2`), and the walkers give a heading per segment traversal. Exposure uses the measured split at 64 sensor segments and an even split elsewhere, a labelled default.
 
 ## What to take from the engine
 
@@ -67,7 +67,7 @@ Leave the rest: the mesh and aperture scene, the dome overlay, the volume output
 **Clean-up while porting.**
 - **Configuration.** Take paths and arrays as arguments instead of reading the source project's data-path file, and put the eye height (1.6 m), ray step and radii in `configs/viewshed.yaml`.
 - **Names.** Strip site names from docstrings and comments.
-- **Licence.** The public repository has no licence file. Add one (MIT or Apache-2.0) before any code is copied into Stoa.
+- **Licence.** The public repository now carries an MIT licence, and `src/viewshed/engine.py` keeps its notice in the header.
 
 ## Steps
 
@@ -87,6 +87,23 @@ Leave the rest: the mesh and aperture scene, the dome overlay, the volume output
 9. **Tier 2.** Sign size, viewing angle and readability at distance (`docs/PROJECT_CONTEXT.md` 6.8), and walk views along routes.
 
 **Tests.** Port the engine's self-checks to pytest on synthetic scenes: flat ground is fully visible, a wall hides what's behind it, and an open disc's visible area is πr². Exposure tests use a hand-made links table with known sums. Torch becomes an optional extra, `viewshed`; the engine tests use `pytest.importorskip`, and CI installs the CPU wheel for them.
+
+## Status (December 2026)
+
+Built on `romit/store-siting`:
+
+- **Step 1, licence and port:** done. `src/viewshed/engine.py` holds the parts listed above, with the march shared between `visible_mask` and `visible_mask_multi`. Synthetic tests in `tests/viewshed/` (flat ground visible, a wall hides what's behind it, batched and single casts agree, first hit at a wall, open ground escapes, shadow bands along a line). Torch is the optional `viewshed` extra; CI installs the CPU wheel.
+- **Step 2, surface:** done for absolute tops (Melbourne) and roof-minus-ground heights (Boston, configured but not yet run). OSM heights for the portable variant aren't wired in yet.
+- **Step 4, links:** done for the CBD box (`melbourne_cbd`): 6.9 s on the Apple GPU, 603,076 segment links. Settings in `configs/viewshed.yaml`; details in [storefront_exposure.md](storefront_exposure.md). Face spacing 4 m, eye spacing 15 m and an 80 m cutoff were kept after timing.
+- **Step 7, exposure:** done as `POST /storefronts/compare` ([docs/api/storefronts.md](../api/storefronts.md)), which step 7 had sketched as `POST /exposure`, with measured direction splits at sensors. Case study: [docs/case_studies/melbourne_store_siting.md](../case_studies/melbourne_store_siting.md).
+
+Left:
+
+- **Step 3 and step 6:** the segment visibility columns and their ablation. They change the schema and start a retrain, so they wait for a decision.
+- **Step 5, pipeline:** the links aren't a pipeline task yet; they are built by hand into `data/viewshed/` (not DVC-tracked), and the serving image doesn't carry them. Adding them to the site build, DVC and the release's optional files is the next step for deployment.
+- **Whole site:** the CBD box is served. The build is fast enough for all of Melbourne; the question is table size for the API image (the CBD's links are 13 MB).
+- **Steps 8 and 9:** the overlay and signs (Tier 2). The placed-sign question below is still open.
+- **Trees and verandahs:** not in the surface.
 
 ## Open questions
 

@@ -5,7 +5,9 @@ minute_feed_dir: data/raw/melbourne_portal/minute_feed
 events_config: configs/events.yaml
 # Inputs for the walkers.
 routing_edges: data/interim/osm/melbourne/graph/routing_edges.parquet
-# The pinned OSM extract, for destinations named by their OSM object.
+# Destinations named by their OSM object are placed from the site build's table
+# (src/features/osm_tables.py), else from the pinned extract.
+osm_refs: data/interim/osm/melbourne/osm_refs.parquet
 osm_extract: data/raw/osm/melbourne.osm.pbf
 sensor_segment_map: data/processed/features/melbourne/sensor_segment_map.parquet
 venue_dist: data/processed/features/melbourne/osm_segment_venue_dist.parquet
@@ -229,8 +231,6 @@ areas:
 # labels them as assumptions.
 forecast:
   transit_layer: data/interim/osm/{site}/transit.parquet
-  # The pinned extract, read for its public transport route relations (access: by_line).
-  lines_extract: data/raw/osm/{site}.osm.pbf
   block_minutes: 5
   speed_mps: 1.3
   # Blocks start this long before gates open and run this long past the departures, so a

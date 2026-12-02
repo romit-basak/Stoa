@@ -2,7 +2,8 @@
 
 Built from the pinned OSM extract, so it changes only when the extract does:
 - venues: the outlines of the `venues` in configs/events.yaml, found the way the event
-  features find them (src.features.events.venue_geometries);
+  features find them (src.features.events.venue_geometries), read from the build's
+  venues.parquet when it's there (src/features/osm_tables.py);
 - entrances: named gates and doors, and station entrances (extract layer `entrances`);
 - stations and stops: rail stations, and tram and bus stops (layer `transit`);
 - plazas: named plazas (layer `plazas`);
@@ -31,8 +32,8 @@ import shapely
 import yaml
 
 from src.agents.event_spec import agents_config
-from src.features.common import load_features_config, log, site_settings
-from src.features.events import venue_geometries
+from src.features.common import Site, load_features_config, log, site_settings
+from src.features.osm_tables import venue_outlines
 from src.ingest.common import REPO_ROOT, setup_logging
 
 TRANSIT_KIND = {"rail_station": "station", "tram_stop": "stop", "bus_stop": "stop"}
@@ -86,8 +87,8 @@ def street_rows(edges: pd.DataFrame, crs: int) -> gpd.GeoDataFrame:
     )
 
 
-def venue_rows(venues: dict, pbf, crs: int) -> gpd.GeoDataFrame:
-    geoms = venue_geometries(pbf, venues, crs)
+def venue_rows(venues: dict, site: Site) -> gpd.GeoDataFrame:
+    geoms = venue_outlines(site, venues)
     keys = geoms["venue"].tolist()
     return gpd.GeoDataFrame(
         {
@@ -97,7 +98,7 @@ def venue_rows(venues: dict, pbf, crs: int) -> gpd.GeoDataFrame:
             "aliases": [[k.replace("_", " ")] for k in keys],
         },
         geometry=geoms.geometry.to_numpy(),
-        crs=crs,
+        crs=site.crs,
     )
 
 
@@ -146,7 +147,7 @@ def build(site: str) -> gpd.GeoDataFrame:
     streets = street_rows(edges, s.crs)
     roads = street_rows(edges[~edges["highway"].isin(NOT_STREETS)], s.crs)
     parts = [
-        venue_rows(events.get("venues", {}), s.pbf, s.crs),
+        venue_rows(events.get("venues", {}), s),
         osm_rows(entrances, "entrance"),
         osm_rows(transit, transit["mode"].map(TRANSIT_KIND)),
         osm_rows(plazas, "plaza"),

@@ -696,6 +696,7 @@ Then build the features and bias reports:
 
 ```bash
 .venv/bin/python -m src.features.osm --site melbourne     # OSM graph, segment features, shade, sensor matching (~6 min)
+.venv/bin/python -m src.features.osm_tables --site melbourne   # venue outlines, transit lines, walker destinations, so serving needs no extract (~12 s)
 .venv/bin/python -m src.features.sensor_steepness         # footpath slope and elevation per sensor (~5 s)
 .venv/bin/python -m src.features.counts_hourly            # hourly table: counts + time + weather + calendars + slope (~30 s)
 .venv/bin/python -m src.pipeline.validate                 # checks on the hourly table (~45 s)
@@ -710,6 +711,7 @@ Other sites (what `stoa_site_build` runs):
 
 ```bash
 .venv/bin/python -m src.features.osm --site neu_boston                 # graph, features, shade (~25 s; NYC ~20 min)
+.venv/bin/python -m src.features.osm_tables --site neu_boston          # the tables serving reads in place of the extract
 .venv/bin/python -m src.pipeline.validate_segments --site neu_boston   # checks on the site's segment table
 ```
 

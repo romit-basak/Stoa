@@ -93,16 +93,18 @@ def with_lines(transit: pd.DataFrame, fcfg: dict[str, Any], site: str) -> pd.Dat
     """The transit table with one row per stop and line for the modes set `by_line`.
 
     Stops of those modes on no line keep one row with no line; other modes are unchanged.
+    The lines come from the site build's transit_lines.parquet, else from the extract
+    (src/features/osm_tables.py).
     """
+    from src.features.common import site_settings
+    from src.features.osm_tables import stop_lines
+
     routes = [
         m["route"] for m in fcfg["access"].values() if m.get("by_line") and "route" in m
     ]
-    pbf = REPO_ROOT / fcfg.get("lines_extract", "").format(site=site)
-    if not routes or "osm" not in transit or not pbf.is_file():
-        if routes:
-            log.warning("no lines for %s: no extract at %s", routes, pbf)
+    if not routes or "osm" not in transit:
         return transit
-    lines = transit_lines(pbf, routes)
+    lines = stop_lines(site_settings(site), routes)
     log.info("%d %s lines in the extract", lines["line"].nunique(), routes)
     return transit.merge(lines, on="osm", how="left")
 

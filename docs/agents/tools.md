@@ -25,7 +25,7 @@ Every check is in `tools.call`, so the orchestrator doesn't repeat any:
 | `set_event_fields(scenario_id, fields)` | Proposes event details from the user's words (`EventExtraction`) | Pending until confirmed |
 | `propose_adjustment(scenario_id, adjustment)` | Drafts an adjustment (`AdjustmentExtraction`); the user picks its strength | Pending until confirmed |
 | `run_prediction(scenario_id, segment_ids, date, from_hour, to_hour)` | The flow model on the scenario's confirmed closures; returns a bundle | No |
-| `compare(before, after)` | Differences between two runs over the same hours; returns a bundle | No |
+| `compare(before, after)` | Differences between two runs over the same hours; returns a bundle. The UI has the same as `POST /agent/sessions/{id}/compare` | No |
 
 Not built yet: `run_walkers` (the forecast mode is still failing validation), `query_graph`, `explain`, and "add an entrance".
 
@@ -46,4 +46,4 @@ The grounding check passes a narration only if every number in it matches a figu
 
 ## Runs
 
-`run_prediction` makes predictions exactly as the API does (`src/api/features.py`, then the model). With confirmed closures, the closure engine (`src/scenarios/closures.py`, branch `romit/closure-engine`) first recomputes the network features they change. The closed segments themselves are reported as closed, not predicted. `FlowRuntime` (`src/agents/runtime.py`) is the real runtime; the tests use a fake one.
+`run_prediction` makes predictions exactly as the API does (`src/api/features.py`, then the model). With confirmed closures, the closure engine (`src/scenarios/closures.py`, branch `romit/closure-engine`) first recomputes the network features they change. The closed segments themselves are reported as closed, not predicted. Trips are kept fixed around a closure: each hour, the open segments within 400 m whose features it changed are scaled so the area's total stays at its base total, as a labelled assumption (`configs/agents.yaml`, `closures`; method and numbers in `docs/features/closures.md`). The recomputed tables are cached per edit list, so only the first run with a given set of closures takes about 35 s. `FlowRuntime` (`src/agents/runtime.py`) is the real runtime; the tests use a fake one.

@@ -9,10 +9,11 @@ Trips are conserved around a closure (configs/agents.yaml, `closures.conserve_tr
 model predicts each segment from its surroundings and doesn't keep the number of trips fixed:
 closing a busy path lowers the whole area's total. A closure changes where people walk, not how
 many come, so for each hour the open segments the closure affected (those whose features
-changed) are scaled together so that their total equals the base total over the same area,
-closed segments included. The model still decides which streets gain and which lose; the
-scaling is a labelled assumption. Recomputed tables are cached per edit list, so only the
-first run of a scenario's closures pays for the recompute.
+changed, within `conserve_radius_m` of a closed segment) are scaled together so that their
+total equals the base total over the same area, closed segments included. The model still
+decides which streets gain and which lose; the scaling is a labelled assumption. Recomputed
+tables are cached per edit list, so only the first run of a scenario's closures pays for the
+recompute.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ class FlowRuntime:
 
         ccfg = agents_config().get("closures", {})
         self.conserve_trips = bool(ccfg.get("conserve_trips", True))
+        self.conserve_radius_m = ccfg.get("conserve_radius_m", 400)
         self._cache_size = int(ccfg.get("cache_size", 8))
         self._edited: OrderedDict[tuple, Any] = OrderedDict()
         self.cache_hits = 0
@@ -164,9 +166,39 @@ class FlowRuntime:
             lambda ids: self._predict(self.tables, ids, hours),
             lambda ids: self._predict(edited, ids, hours),
             set(edited.closed),
-            set(edited.changed["segment_id"]),
+            self.near_closure(edited),
             segment_ids,
         )
+
+    def near_closure(self, edited: Any) -> set[str]:
+        """Segments whose features the closure changed, within conserve_radius_m of a closed
+        segment (straight line, in the site's metric CRS); all of them when it's null.
+
+        Betweenness shifts a little on nearly every segment within the 1,600 m metric radius,
+        so the whole changed area is about 13,000 segments for one CBD closure. Scaling all of
+        them would put most of the closure's trips back a kilometre away; within 400 m (the
+        smallest metric radius) they come back on the nearby streets."""
+        changed = set(edited.changed["segment_id"])
+        if self.conserve_radius_m is None or not changed:
+            return changed
+        cache = getattr(self, "_near", {})
+        key = (frozenset(edited.closed), float(self.conserve_radius_m))
+        if key not in cache:
+            geom = self._geometry()
+            ids = [x for x in changed if x in geom.index]
+            closed = geom.loc[[x for x in edited.closed if x in geom.index]].union_all()
+            d = geom.loc[ids].distance(closed)
+            cache[key] = set(d[d <= float(self.conserve_radius_m)].index)
+            self._near = cache
+        return cache[key]
+
+    def _geometry(self) -> gpd.GeoSeries:
+        if getattr(self, "_geom", None) is None:
+            self._geom = gpd.read_parquet(
+                REPO_ROOT / "data/interim/osm" / self.site / "graph/edges.parquet",
+                columns=["segment_id", "geometry"],
+            ).set_index("segment_id")["geometry"]
+        return self._geom
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
         from src.agents.event_spec import agents_config

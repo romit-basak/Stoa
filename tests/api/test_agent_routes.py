@@ -233,6 +233,28 @@ def test_a_drawn_closure_applies_at_once_and_runs_report_it_closed(client):
     assert r.json()["closed_segments"] == []
 
 
+def test_the_ui_can_compare_two_runs(client):
+    sid = new(client)
+    before = run(client, sid)["bundle_id"]
+    client.post(
+        f"/agent/sessions/{sid}/annotations",
+        json={"kind": "close", "segment_ids": ["a"]},
+    )
+    after = run(client, sid)["bundle_id"]
+    r = client.post(
+        f"/agent/sessions/{sid}/compare", json={"before": before, "after": after}
+    )
+    assert r.status_code == 200, r.text
+    c = r.json()
+    assert c["kind"] == "comparison" and c["compared"] == [before, after]
+    kinds = {p["ref"]: p["kind"] for p in c["places"]}
+    assert kinds["a"] == "closed_segment"
+    r = client.post(
+        f"/agent/sessions/{sid}/compare", json={"before": before, "after": "res-99"}
+    )
+    assert r.status_code == 404
+
+
 def test_bundle_geojson_has_geometry_and_figures(client):
     sid = new(client)
     b = run(client, sid, ids=["b"])

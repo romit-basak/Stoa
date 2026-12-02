@@ -164,6 +164,11 @@ class Annotation(_Body):
         return self
 
 
+class CompareBody(_Body):
+    before: str = Field(description="bundle_id of the first run")
+    after: str = Field(description="bundle_id of the second run")
+
+
 class Run(_Body):
     segment_ids: list[str] | None = Field(None, max_length=MAX_RUN_SEGMENTS)
     bbox: tuple[float, float, float, float] | None = None
@@ -570,6 +575,20 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                     from_hour=body.from_hour,
                     to_hour=body.to_hour,
                 ),
+            )
+        except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @r.post("/agent/sessions/{sid}/compare")
+    def compare(sid: str, body: CompareBody) -> dict[str, Any]:
+        """Two runs' differences as a comparison bundle, straight from the UI (no LLM)."""
+        a = sessions().get(sid)
+        missing = [b for b in (body.before, body.after) if b not in a.session.bundles]
+        if missing:
+            raise HTTPException(404, f"unknown bundle(s): {missing}")
+        try:
+            return tools.compare(
+                a.session, tools.Compare(before=body.before, after=body.after)
             )
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e

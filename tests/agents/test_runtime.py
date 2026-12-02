@@ -78,6 +78,7 @@ def bare_runtime(conserve_trips=True):
     rt = runtime.FlowRuntime.__new__(runtime.FlowRuntime)
     rt.tables = "base"
     rt.conserve_trips = conserve_trips
+    rt.conserve_radius_m = None
     rt._cache_size = 2
     rt._edited = OrderedDict()
     rt.cache_hits = 0
@@ -124,3 +125,22 @@ def test_with_conservation_off_the_edited_predictions_are_returned_as_they_are(
     rt.conserve_trips = True
     out = rt.predict([NetworkEdit(kind="close", segment_ids=("x",))], ["a"], HOURS)
     assert out["predicted"].iloc[0] > 70.0  # scaled up to restore the lost trips
+
+
+def test_only_changed_segments_near_the_closure_are_scaled():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    rt = bare_runtime()
+    rt.conserve_radius_m = 400
+    rt._geom = gpd.GeoSeries(
+        {
+            "x": LineString([(0, 0), (10, 0)]),
+            "a": LineString([(0, 100), (10, 100)]),
+            "b": LineString([(0, 1000), (10, 1000)]),
+        }
+    )
+    edited = FakeEdited({"x"}, ["a", "b"])
+    assert rt.near_closure(edited) == {"a"}
+    rt.conserve_radius_m = None
+    assert rt.near_closure(edited) == {"a", "b"}

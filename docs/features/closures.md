@@ -59,7 +59,18 @@ python -m src.scenarios.closure_sanity --model-uri <release>/rich \
 - The segments the closure cuts off fall more: the rest of Degraves Street drops 80% (9,972 to 1,976), Degraves Place 70%, and the Campbell Arcade entrance 72%. In all, 296 segments fall by more than 1%, losing 188,640.
 - Across the 1,551 segments within 300 m, predicted flow falls by 158,284 (1.2%), more than four times what the closed block carried.
 
-So the first half of the check passes and the second half passes only in part. Flow does move to the alternatives, but the model doesn't hold the number of walks fixed: it treats a less connected network as a less walked one, so the area as a whole loses more than the closed path carried. That's a reasonable reading for a permanent change, where some trips stop or go elsewhere, and a poor one for a short closure, where nearly everyone still has to get through. Results shown to planners should say so, and redistribution for an event closure belongs to the walkers, which keep the crowd fixed.
+So the first half of the check passes and the second half passes only in part. Flow does move to the alternatives, but the model doesn't hold the number of walks fixed: it treats a less connected network as a less walked one, so the area as a whole loses more than the closed path carried. That's a reasonable reading for a permanent change, where some trips stop or go elsewhere, and a poor one for a short closure, where nearly everyone still has to get through. Results shown to planners should say so, and redistribution for an event closure belongs to the walkers, which keep the crowd fixed. The agent's runtime now keeps trips fixed around a closure (below).
+
+## Keeping trips fixed (2 December 2026)
+
+The team decided a closure should change how people spread across an area, not how many come: finding and managing crowd hotspots by changing the layout is one of Stoa's aims. So the agent's runtime (`src/agents/runtime.py`) keeps trips fixed around a closure, as a labelled assumption (`configs/agents.yaml`, `closures`):
+- The area is the closed segments plus the open segments whose features the closure changed, within 400 m (straight line) of a closed segment.
+- For each hour, the open segments in that area are scaled together so their total equals the base total over the same area, closed segments included. Their 80% ranges scale with them.
+- Segments outside the area are predicted on the edited network and not scaled. The model still decides which streets gain and which lose; only the total is fixed.
+
+Why 400 m. Betweenness shifts a little on nearly every segment within the 1,600 m metric radius, so the whole changed area for the Degraves Street closure is 13,331 segments. Unscaled, the model (rich v3, 08:00 to 19:00 on 17 November 2026) loses 337,000 walks across it, more than eight times the 40,188 the closed block carried. Scaling the whole area restored the total, but most of the walks came back 800 m to 1.6 km away, while the streets within 100 m still lost about 4%. Within 400 m (2,315 open segments), the block's walks and the model's losses come back on the nearby streets: Flinders Street (+2.6%), Swanston Street (+1.6%), Elizabeth Street (+1.1%), Little Collins Street (+0.9%), City Road (+4.1%) and a flight of steps (+43%). The cut-off stubs still fall, as they should: Degraves Place by 47 to 71%, and two footways and a flight of steps by 55 to 79%. `conserve_radius_m: null` scales the whole changed area instead.
+
+Recomputed tables are cached per edit list (the last 8), so only a scenario's first run with a given set of closures pays for the recompute. Through the API, the first closure run took 37 s (35 s of it the recompute) and a repeat 1.3 s; the conservation's two predictions over the area add about 1 s for 11 hours.
 
 ## Limits
 

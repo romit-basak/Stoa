@@ -163,6 +163,9 @@ The same result as segments for a choropleth. Each feature's properties hold `se
 ### `POST /agent/sessions/{session_id}/run`
 A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments). It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
 
+### `POST /agent/sessions/{session_id}/compare`
+`{"before": "<bundle_id>", "after": "<bundle_id>"}`, two runs over the same hours, gives a comparison bundle (`change` and `change_pct` per segment), as the agent's `compare` does. Typically: run, draw a closure, run again, compare. Built.
+
 ## Rules for the UI
 
 These come from the project's core rules, and the API depends on the UI keeping them:

@@ -72,5 +72,11 @@ closures:
   # how many come (the team's decision, 2 December 2026); the flow model alone doesn't keep
   # the total and loses trips. An assumption, labelled in every result.
   conserve_trips: true
+  # Only segments within this straight-line distance of a closed segment are scaled; null
+  # scales every segment whose features changed. Betweenness shifts slightly out to the
+  # 1,600 m metric radius (about 13,000 segments for one CBD closure), and scaling all of them
+  # put most of a Degraves Street closure's trips back 800 m to 1.6 km away. At 400 m (the
+  # smallest metric radius) they came back on the streets 100 to 300 m from it.
+  conserve_radius_m: 400
   # Recomputed tables kept per edit list, so repeated runs of a scenario are fast.
   cache_size: 8

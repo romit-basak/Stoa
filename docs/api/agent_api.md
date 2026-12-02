@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -158,10 +158,43 @@ A run or a comparison: every number the text may say, with the text it must say 
 Use `figure.text` wherever a number is shown, so the map, the table and the agent's text always agree.
 
 ### `GET /agent/sessions/{session_id}/bundles/{bundle_id}/geojson`
-The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, or `change` and `change_pct`), as `{"value", "text"}`.
+The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, or `change` and `change_pct`; for a walker forecast `walkers_peak`, `walkers_total`, `background`, `background_low`, `background_high` and `with_event`), as `{"value", "text"}`. A walker forecast's per-hour figures are under `hourly`, by kind: `{"walkers": [{"hour", "value", "text"}, …], "background": [...]}`.
 
 ### `POST /agent/sessions/{session_id}/run`
 A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments). It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
+
+### `POST /agent/sessions/{session_id}/walkers`
+The event's own crowd walking to and from the venue (the forecast mode, [forecast.md](../simulation/forecast.md)), straight from the UI, as the agent's `run_walkers` does. The body is optional: `{}` reports the 10 segments with the most walkers, `{"segment_ids": [...]}` or `{"bbox": [minLon, minLat, maxLon, maxLat]}` (at most 200 segments) reports those. It runs on the scenario's confirmed event only, routed around its confirmed closures, and doesn't count against the agent's run budget.
+
+It returns a bundle of kind `forecast`:
+
+```json
+{
+  "bundle_id": "res-6", "kind": "forecast", "model": "forecast mode walkers; background stoa-flow-rich v4",
+  "hours": ["2026-12-12T17:00:00", "2026-12-12T18:00:00"],
+  "figures": [
+    {"key": "crowd", "value": 30000, "unit": "people", "text": "30,000"},
+    {"key": "share:train", "value": 50.0, "unit": "percent", "text": "50%"},
+    {"key": "walkers_peak:123457-0", "value": 2012.4, "unit": "people per hour", "text": "2,000",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "background:123457-0", "value": 640.2, "unit": "people per hour", "text": "640",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "with_event:123457-0", "value": 2652.6, "unit": "people per hour", "text": "2,700",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "walkers@2026-12-12T17:00:00:123457-0", "value": 512.0, "unit": "people per hour",
+     "text": "510", "segment_id": "123457-0", "hour": "2026-12-12T17:00:00"}
+  ],
+  "places": [
+    {"ref": "123457-0", "label": "Bourke Street Footbridge (path)", "kind": "segment"},
+    {"ref": "access:Southern Cross", "label": "Southern Cross", "kind": "place"}
+  ],
+  "caveats": ["Planning guidance: predicted passersby, not a crowd-safety assessment.",
+              "Simulated walkers: one plausible set of movements …", "…"],
+  "labels": ["forecast"]
+}
+```
+
+Errors: 409 while the walker forecast is turned off (`walkers.enabled` in `configs/agents.yaml`; off until the tool's own configuration passes the check against past games, forecast.md "Validation"), and 422 with the reason when the event isn't ready: no confirmed event, the venue or a gate not confirmed on the map, the crowd, times or arrival shares missing, a sellout at a venue with no listed capacity, or a car share with no confirmed parking. Show the walkers' caveats with the map as for any bundle; they include that the walkers don't queue or slow down, so the numbers are not a crowd-safety, capacity or crowding assessment.
 
 ### `POST /agent/sessions/{session_id}/compare`
 `{"before": "<bundle_id>", "after": "<bundle_id>"}`, two runs over the same hours, gives a comparison bundle (`change` and `change_pct` per segment), as the agent's `compare` does. Typically: run, draw a closure, run again, compare. Built.

@@ -24,6 +24,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationInfo,
+    WithJsonSchema,
     field_validator,
     model_validator,
 )
@@ -108,7 +109,20 @@ def _local_clock(t: dt.time) -> dt.time:
 
 # Times are the site's local clock, as the user says them; a UTC offset is refused, not
 # converted, because the model has no business converting times.
-LocalTime = Annotated[dt.time, AfterValidator(_local_clock)]
+# The schema says HH:MM with no offset. Pydantic's default for a time is JSON Schema's
+# `format: time`, which requires an offset, and Gemini then invents one (it sent 19:25-08:00
+# for a Melbourne game).
+LocalTime = Annotated[
+    dt.time,
+    AfterValidator(_local_clock),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "description": "Local clock time at the venue, 24-hour HH:MM, no offset",
+        }
+    ),
+]
 TimeRef = LocalTime | RelativeTime
 DateRef = dt.date | RelativeDate
 Crowd = int | Literal["sellout"]

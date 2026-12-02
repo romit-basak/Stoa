@@ -1,6 +1,8 @@
 """The baseline to beat: a per-pixel LightGBM classifier on band values, NDVI and texture.
 
 Usage: python -m src.models.segmentation.baseline [--site neu_boston] [--image mosaic|naip]
+       python -m src.models.segmentation.baseline --site S --predict-with M.txt --name N
+                                                  [--region R]
 
 Trains on class-balanced pixels sampled from the training blocks (early stopping on val
 pixels), then predicts every pixel of the val and test blocks. Writes
@@ -15,6 +17,7 @@ import argparse
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import lightgbm as lgb
@@ -27,6 +30,7 @@ from src.models.segmentation.config import (
     TRAIN,
     VAL,
     load_config,
+    site_cfg,
     site_paths,
 )
 from src.models.segmentation.imagery import write_raster
@@ -95,6 +99,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--site")
     ap.add_argument("--image", default="mosaic", choices=["mosaic", "naip"])
+    ap.add_argument(
+        "--predict-with", type=Path, help="only predict, with this saved model"
+    )
+    ap.add_argument("--region", help="with --predict-with: limit to this eval region")
+    ap.add_argument("--name")
     args = ap.parse_args()
     cfg = load_config()
     bcfg = cfg["baseline"]
@@ -104,6 +113,23 @@ def main() -> None:
     if args.image == "naip":
         r.split[~r.valid] = 0
     windows = bcfg["texture_windows_px"]
+    if args.predict_with:
+        # Score a model trained on another grid (e.g. the NEU-only baseline on the wider grid).
+        from src.models.segmentation.evaluate import region_masks
+
+        if args.region:
+            mask = region_masks(site_cfg(cfg, args.site), r.grid, paths)[args.region]
+            r.split[~mask] = 0
+        booster = lgb.Booster(model_file=str(args.predict_with))
+        booster.params["num_threads"] = bcfg["n_jobs"]
+        probs, where = predict_dense(booster, r, (VAL, TEST), windows)
+        write_raster(paths.predictions / f"{args.name}.tif", probs, r.grid, mask=where)
+        (paths.predictions / f"{args.name}.json").write_text(
+            json.dumps(
+                {"model": args.name, "weights": str(args.predict_with)}, indent=2
+            )
+        )
+        return
     rng = np.random.default_rng(0)
     t0 = time.time()
     x, y = data.sample_pixels(r, TRAIN, bcfg["sample_per_class"], windows, rng)

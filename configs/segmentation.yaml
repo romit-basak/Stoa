@@ -179,12 +179,14 @@ vectorize:
   min_area_px: 150
   simplify_m: 0.6
   # Pieces within this distance of an existing graph edge (along most of their length) are mapped.
-  existing_buffer_m: 4.0
+  # 6 m rather than 4: some mapped OSM paths sit 4-6 m off the visible path, and a smaller
+  # buffer turns them into duplicate candidates.
+  existing_buffer_m: 6.0
   existing_overlap_max: 0.3
   min_length_m: 12.0
   # Skeleton ends stop short of the mapped way they meet (the existing-way buffer plus half
   # the blob width), so the snap distance is larger than existing_buffer_m.
-  snap_m: 10.0
+  snap_m: 12.0
   # Also drop pieces running inside a road polygon (road class rasterized from OSM).
   max_road_overlap: 0.3
 

@@ -67,7 +67,10 @@ json_get() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "
 for tool in gcloud docker git python3 curl; do
   command -v "$tool" >/dev/null || die "$tool isn't installed (docs/api/deployment.md lists what to install)"
 done
-account=$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1)
+# --limit=1, and `|| true`: under pipefail, `| head -1` could kill gcloud with SIGPIPE and stop
+# the script without a word.
+account=$(gcloud auth list --filter=status:ACTIVE --format='value(account)' --limit=1 2>/dev/null || true)
+account=${account%%$'\n'*}
 [ -n "$account" ] || die "gcloud isn't logged in: run \`gcloud auth login\`"
 if ! "$plan_only"; then
   docker info >/dev/null 2>&1 || die "Docker isn't running: start Docker Desktop (or the docker service)"
@@ -77,8 +80,11 @@ say "project $PROJECT, service $SERVICE ($REGION), as $account"
 # One deploy or rollback of this service at a time, from any machine (deploy_lock.sh). Taken
 # before the plan, so what the live API serves can't change under it. Released on exit, after
 # the candidate tag is removed.
-tagged=""
+tagged="" work=""
 cleanup() {
+  # By hand, the downloaded release goes too, also when a step failed. Under Actions the email
+  # step still reads its release.json (and the runner's temp dir is wiped after the job).
+  if [ -n "$work" ] && [ -z "${GITHUB_OUTPUT:-}" ]; then rm -rf "$work"; fi
   if [ -n "$tagged" ]; then
     g run services update-traffic "$SERVICE" --region "$REGION" --remove-tags candidate \
       --quiet >/dev/null 2>&1 || echo "warning: couldn't remove the candidate tag" >&2
@@ -205,6 +211,4 @@ if ! "$here/smoke_api.sh" "$url" "$release"; then
   fi
   exit 1
 fi
-# Under Actions the email step still reads release.json (the runner's temp dir is wiped after).
-[ -n "${GITHUB_OUTPUT:-}" ] || rm -rf "$work"
 say "deployed: $SERVICE serves $release at $commit ($revision) on $url"

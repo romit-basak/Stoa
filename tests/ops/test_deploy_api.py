@@ -34,7 +34,13 @@ GCLOUD = r"""
 S="$STUB"; echo "gcloud $*" >> "$S/calls"
 [ "$1" = --project ] && shift 2
 case "$1 $2" in
-  "auth list") [ -f "$S/no_login" ] || echo me@example.com; exit 0 ;;
+  "auth list")
+    [ -f "$S/no_login" ] && exit 0
+    echo me@example.com
+    # A gcloud that prints more than one line: `| head -1` under pipefail would kill it.
+    # It must die with the pipe, as gcloud (one process) does, so exit with seq's status.
+    [ -f "$S/noisy_auth" ] && { seq 200000; exit $?; }
+    exit 0 ;;
   "auth configure-docker") exit 0 ;;
   "storage ls") [ -f "$S/incomplete" ] && exit 1; exit 0 ;;
 esac
@@ -51,14 +57,25 @@ case "$1 $2" in
     src=${@: -2:1}; dst=${@: -1}
     case "$src" in gs://*) mkdir -p "$dst/$(basename "$src")"; exit 0 ;; esac
     [ -f "$S/lock_denied" ] && { echo "403 Forbidden" >&2; exit 1; }
+    # The holder released the lock just after this create lost: a 412 with no lock left.
+    [ -f "$S/phantom_412" ] && { rm "$S/phantom_412"; echo "412 Precondition Failed" >&2; exit 1; }
     f=$(obj "$dst"); mkdir -p "$(dirname "$f")"
     if [ "$gen_arg" = 0 ]; then
       ( set -C; cat "$src" > "$f" ) 2>/dev/null || { echo "412 Precondition Failed" >&2; exit 1; }
     else cat "$src" > "$f"; fi
-    echo "$RANDOM$RANDOM" > "$f.gen"; echo "lock-create $dst" >> "$S/calls"; exit 0 ;;
+    echo "$RANDOM$RANDOM" > "$f.gen"; date +%s > "$f.created"
+    echo "lock-create $dst" >> "$S/calls"; exit 0 ;;
   "storage objects")
-    f=$(obj "${@: -2:1}"); [ "$3" = describe ] && f=$(obj "$4")
-    [ -f "$f" ] || exit 1; cat "$f.gen"; exit 0 ;;
+    f=$(obj "$4")
+    # describe_fails: the next N describes fail (a lookup lost right after creating the lock).
+    n=$(cat "$S/describe_fails" 2>/dev/null || echo 0)
+    [ "$n" -gt 0 ] && { echo $((n - 1)) > "$S/describe_fails"; exit 1; }
+    [ -f "$f" ] || exit 1
+    case "$*" in
+      *creation_time*) printf '%s\t%s.0\n' "$(cat "$f.gen")" "$(cat "$f.created")" ;;
+      *) cat "$f.gen" ;;
+    esac
+    exit 0 ;;
   "storage rm")
     f=$(obj "${@: -1}"); [ -f "$f" ] || exit 1
     [ -z "$gen_arg" ] || [ "$gen_arg" = "$(cat "$f.gen")" ] || exit 1
@@ -272,10 +289,16 @@ def test_named_release_is_validated_too(tmp_path):
 # --- The deploy lock (deploy_lock.sh): one deploy or rollback at a time, from any machine.
 
 
-def _hold(d: Deploy, started: int, holder="deploy by romit on his laptop") -> None:
+def _hold(
+    d: Deploy, created: int, started: int | None = None, holder="deploy by romit"
+) -> None:
+    """Someone else's lock: `created` is the bucket's clock, `started` the holder's."""
     d.lock.parent.mkdir(parents=True, exist_ok=True)
-    d.lock.write_text(f"started={started}\nholder={holder}\n")
+    d.lock.write_text(
+        f"started={created if started is None else started}\nholder={holder}\n"
+    )
     d.lock.with_name("stoa-api.gen").write_text("111\n")
+    d.lock.with_name("stoa-api.created").write_text(f"{created}\n")
 
 
 def test_lock_is_taken_before_the_plan_and_released_when_nothing_to_deploy(tmp_path):
@@ -290,7 +313,7 @@ def test_lock_is_taken_before_the_plan_and_released_when_nothing_to_deploy(tmp_p
 
 def test_plan_takes_no_lock(tmp_path):
     d = _same(tmp_path)
-    _hold(d, started=int(time.time()))
+    _hold(d, created=int(time.time()))
     r = d.run("--plan")
     assert r.returncode == 0 and "lock" not in d.calls.replace("gcloud", "")
 
@@ -298,13 +321,11 @@ def test_plan_takes_no_lock(tmp_path):
 def test_held_lock_waits_then_gives_up_without_changing_anything(tmp_path):
 
     d = _same(tmp_path)
-    _hold(d, started=int(time.time()))
+    _hold(d, created=int(time.time()))
     d.env["STOA_DEPLOY_LOCK_WAIT"] = "1"
     r = d.run("--force")
     assert r.returncode == 1
-    assert (
-        "waiting: stoa-api is being changed (deploy by romit on his laptop)" in r.stdout
-    )
+    assert "waiting: stoa-api is being changed (deploy by romit)" in r.stdout
     assert "nothing was changed" in r.stderr
     assert "docker build" not in d.calls and "run deploy" not in d.calls
     assert "update-traffic" not in d.calls
@@ -313,7 +334,7 @@ def test_held_lock_waits_then_gives_up_without_changing_anything(tmp_path):
 
 def test_stale_lock_from_a_killed_run_is_broken(tmp_path):
     d = _same(tmp_path)
-    _hold(d, started=1)
+    _hold(d, created=1)
     r = d.run("--force")
     assert r.returncode == 0, r.stderr
     assert "breaking a stale deploy lock" in r.stdout
@@ -323,7 +344,9 @@ def test_stale_lock_from_a_killed_run_is_broken(tmp_path):
 def test_lock_write_error_is_not_mistaken_for_a_held_lock(tmp_path):
     d = _same(tmp_path)
     (tmp_path / "lock_denied").touch()
-    d.env["STOA_DEPLOY_LOCK_WAIT"] = "2"  # if it were mistaken for a held lock, fail fast
+    d.env["STOA_DEPLOY_LOCK_WAIT"] = (
+        "2"  # if it were mistaken for a held lock, fail fast
+    )
     r = d.run("--force")
     assert r.returncode == 1
     assert "403" in r.stderr and "couldn't create" in r.stderr
@@ -387,3 +410,85 @@ def test_two_deploys_at_once_take_turns(tmp_path):
     ]
     assert events == (["lock-create"] + ["change"] * 3 + ["lock-rm"]) * 2, events
     assert not d.lock.exists()
+
+
+# --- Review nits on #91.
+
+
+@pytest.mark.parametrize("under_actions", [False, True], ids=["by-hand", "actions"])
+def test_failed_run_cleans_its_download_only_by_hand(tmp_path, under_actions):
+    d = _same(tmp_path)
+    (tmp_path / "smoke").write_text("1\n")  # the candidate fails
+    if not under_actions:
+        del d.env["GITHUB_OUTPUT"]
+    r = d.run("--force")
+    assert r.returncode == 1
+    left = list(tmp_path.glob("stoa-deploy.*"))
+    # Under Actions the email step still reads release.json; by hand nothing is left behind.
+    assert bool(left) is under_actions
+
+
+def test_noisy_gcloud_auth_list_does_not_stop_the_script(tmp_path):
+    d = _same(tmp_path)
+    (tmp_path / "noisy_auth").touch()
+    r = d.run("--force")
+    assert r.returncode == 0, r.stderr
+    assert "as me@example.com" in r.stdout
+    assert "deployed:" in r.stdout
+
+
+def test_lock_released_just_after_a_lost_create_is_retried(tmp_path):
+    # Found by the two-runs test: the other run's lock was gone by the time this run looked.
+    d = _same(tmp_path)
+    (tmp_path / "phantom_412").touch()
+    r = d.run("--force")
+    assert r.returncode == 0, r.stderr
+    assert "couldn't create" not in r.stderr
+    _assert_cleaned_up(d)
+
+
+def test_stale_check_uses_the_bucket_clock_not_the_holders(tmp_path):
+    # The holder's clock says 1970, but the bucket made the lock just now: it's not stale.
+    d = _same(tmp_path)
+    _hold(d, created=int(time.time()), started=1)
+    d.env["STOA_DEPLOY_LOCK_WAIT"] = "1"
+    r = d.run("--force")
+    assert r.returncode == 1 and "breaking" not in r.stdout
+    assert d.lock.exists() and "romit" in d.lock.read_text()
+
+
+def test_lock_whose_generation_was_never_read_is_still_released(tmp_path):
+    d = _same(tmp_path)
+    (tmp_path / "describe_fails").write_text(
+        "3\n"
+    )  # all three lookups after the create
+    r = d.run("--force")
+    assert r.returncode == 0, r.stderr
+    _assert_cleaned_up(d)
+
+
+def test_without_its_generation_a_run_leaves_a_lock_that_isnt_its_own(tmp_path):
+    d = _same(tmp_path)
+    script = d.repo / "ops" / "gcp" / "deploy_lock.sh"
+    (tmp_path / "describe_fails").write_text("3\n")
+    r = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"""set -euo pipefail
+PROJECT=p BUCKET=b SERVICE=stoa-api
+g() {{ gcloud --project "$PROJECT" "$@"; }}
+. {script}
+lock_acquire deploy
+[ -z "$LOCK_GEN" ] || {{ echo "expected no generation"; exit 3; }}
+printf 'started=9\\nholder=other\\n' > "$STUB/bucket/serving/locks/stoa-api"
+lock_release""",
+        ],
+        env=d.env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "isn't this run's any more" in r.stderr
+    assert d.lock.exists() and "other" in d.lock.read_text()

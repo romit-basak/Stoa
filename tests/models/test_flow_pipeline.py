@@ -184,6 +184,66 @@ def test_worse_retrain_does_not_replace_champion(tmp_path, fcfg, mlflow_store):
     assert registry.alias_version(client, name, "previous") == first["version"]
 
 
+def test_a_decay_retrain_can_replace_the_champion_on_the_recent_window(
+    tmp_path, fcfg, mlflow_store
+):
+    """Both paths: a retrain 2% worse across all years is held back on a routine run; on a
+    decay-triggered run it replaces the champion only when it is clearly better on the same
+    holdout rows, and a failed comparison keeps the champion."""
+    run_all(fcfg, tmp_path / "models", families=["hgb"])
+    mlflow.set_tracking_uri(mlflow_store)
+    client = MlflowClient()
+    exp = client.get_experiment_by_name(
+        tracking.load_models_config()["tracking"]["experiment"]
+    )
+    g = registry.gate(client, exp.experiment_id, "rich", fcfg["gates"])
+    first = registry.register(client, g, promote=True)
+    name = registry.model_name("rich")
+    base = client.get_run(g.run_id)
+
+    def retrain() -> registry.Gate:
+        with mlflow.start_run(experiment_id=exp.experiment_id) as r:
+            mlflow.log_metric("log_mae_cv", base.data.metrics["log_mae_cv"] * 1.02)
+            uri = base.data.tags.get("stoa.model_uri") or f"runs:/{g.run_id}/model"
+            mlflow.set_tag("stoa.model_uri", uri)
+        return registry.Gate("rich", True, [], r.info.run_id)
+
+    calls = []
+
+    def scored(new_recent: float):
+        def compare(variant, new_uri, champion_uri, after_ms):
+            calls.append((champion_uri, after_ms))
+            return {
+                "new_recent": new_recent,
+                "champion_recent": 1.0,
+                "new_all": 0.88,
+                "champion_all": 0.88,
+            }
+
+        return compare
+
+    def boom(*_):
+        raise OSError("no data")
+
+    routine = registry.register(client, retrain(), promote=True)
+    assert routine["kept_champion"] and "decay_check" not in routine and not calls
+
+    for recent in (scored(0.99), boom):  # not 5% better recently; comparison failed
+        held = registry.register(client, retrain(), True, 0.0, recent, 0.05)
+        assert held["kept_champion"] and held["alias"] == "challenger"
+        assert "decay_check" in held and "holdout_scores" in held
+        assert registry.alias_version(client, name, "champion") == first["version"]
+
+    fixed = registry.register(client, retrain(), True, 0.0, scored(0.90), 0.05)
+    assert not fixed["kept_champion"]
+    assert fixed["champion_check"].startswith("decay retrain")
+    assert fixed["holdout_scores"]["new_recent"] == 0.90
+    assert registry.alias_version(client, name, "champion") == fixed["version"]
+    assert registry.alias_version(client, name, "previous") == first["version"]
+    # Compared with the served champion, on hours after its training started.
+    assert calls[-1] == (f"models:/{name}/{first['version']}", base.info.start_time)
+
+
 def test_champion_check_on_another_fold_plan_uses_baseline_ratio(
     tmp_path, fcfg, mlflow_store
 ):

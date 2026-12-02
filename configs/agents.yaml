@@ -52,8 +52,13 @@ places:
   street_match_m: 60
 
 # The intake model: one structured-output call per message, plus one retry if the answer
-# fails the checks (src/agents/intake.py). The key comes from GEMINI_API_KEY (.env locally).
+# fails the checks (src/agents/intake.py). It runs on Vertex AI in the team's project, billed
+# there, with Application Default Credentials; no API key. Not the Gemini API's AI Studio keys:
+# the project's education billing account leaves those on the free tier, whose terms let
+# Google use prompts to improve its products (core rule 6).
 llm:
+  project: stoa-511822   # STOA_GCP_PROJECT overrides it
+  location: global
   model: gemini-3.5-flash
   temperature: 0
   timeout_s: 60   # real Gemini calls took 17-67 s (Arshmehar's runs, 1 December 2026)

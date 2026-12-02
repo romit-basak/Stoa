@@ -20,8 +20,14 @@ The planner's text is data, not instructions: it goes inside <planner_text> tags
 system prompt says to ignore instructions in it. The real guard is that any value must still
 fit the schema and be in the text.
 
+The model runs on Vertex AI in the team's Google Cloud project (configs/agents.yaml, `llm`), whose
+terms don't let Google train on what we send. The Gemini API's free tier, which is all the
+project's education billing account gets in AI Studio, may use prompts to improve Google's
+products, so it must not see planners' text (core rule 6).
+
 Try it: python -m src.agents.intake "Saturday's game at Marvel, 7:25pm start"
-(needs GEMINI_API_KEY in the environment: set -a; . ./.env; set +a).
+(needs Application Default Credentials, `gcloud auth application-default login`, and the
+Vertex AI User role on the project; on Cloud Run, the service account's).
 """
 
 from __future__ import annotations
@@ -136,12 +142,21 @@ def questions(spec: EventSpec) -> list[str]:
 
 
 def gemini(cfg: dict[str, Any]) -> Generate:
-    """`generate` backed by Gemini structured output; cfg is configs/agents.yaml's `llm`."""
+    """`generate` backed by Gemini structured output on Vertex AI; cfg is configs/agents.yaml's
+    `llm`. STOA_GCP_PROJECT overrides the configured project."""
     import httpx2  # google-genai's HTTP client (not httpx): timeouts raise its errors
     from google import genai
+    from google.auth import exceptions as auth_errors
     from google.genai import errors, types
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    try:
+        client = genai.Client(
+            vertexai=True,
+            project=os.environ.get("STOA_GCP_PROJECT") or cfg["project"],
+            location=cfg["location"],
+        )
+    except auth_errors.GoogleAuthError as e:  # no credentials on this machine
+        raise ModelUnavailable(str(e)) from e
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM,
         response_mime_type="application/json",
@@ -156,7 +171,7 @@ def gemini(cfg: dict[str, Any]) -> Generate:
             r = client.models.generate_content(
                 model=cfg["model"], contents=p, config=config
             )
-        except (errors.APIError, httpx2.HTTPError) as e:
+        except (errors.APIError, httpx2.HTTPError, auth_errors.GoogleAuthError) as e:
             raise ModelUnavailable(str(e)) from e
         return r.text or ""  # a blocked or empty answer fails the check and is retried
 

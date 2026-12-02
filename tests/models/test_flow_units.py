@@ -389,6 +389,48 @@ def test_beats_champion(new, champ, tol, ok):
     assert registry.beats_champion(new, champ, tol)[0] is ok
 
 
+@pytest.mark.parametrize(
+    "scores,ok",
+    [
+        # 10% lower on the recent window and level on every holdout hour: replace.
+        (
+            {
+                "new_recent": 0.90,
+                "champion_recent": 1.00,
+                "new_all": 0.88,
+                "champion_all": 0.88,
+            },
+            True,
+        ),
+        # Only 2% lower recently: not clearly better.
+        (
+            {
+                "new_recent": 0.98,
+                "champion_recent": 1.00,
+                "new_all": 0.87,
+                "champion_all": 0.88,
+            },
+            False,
+        ),
+        # Better recently but worse across every holdout hour.
+        (
+            {
+                "new_recent": 0.90,
+                "champion_recent": 1.00,
+                "new_all": 0.90,
+                "champion_all": 0.88,
+            },
+            False,
+        ),
+        # No recent hours, or the comparison failed: keep the champion.
+        ({"new_recent": None, "champion_recent": 1.00}, False),
+        ({"error": "OSError: no data"}, False),
+    ],
+)
+def test_beats_champion_recently(scores, ok):
+    assert registry.beats_champion_recently(scores, margin=0.05)[0] is ok
+
+
 def test_gate_failed_email_lists_reasons():
     manifest = {
         "gates": [
@@ -432,6 +474,28 @@ def test_success_email_says_when_champion_was_kept():
     assert "champion kept" in subject
     assert "not promoted" in body and "champion stays v2" in body
     assert "v4 is now <b>champion</b>" in body and "replaces v1" in body
+
+
+def test_success_email_gives_the_reason_and_both_comparisons():
+    manifest = {
+        "reason": "decay",
+        "registered": [
+            {
+                "name": "stoa-flow-rich",
+                "version": "5",
+                "alias": "champion",
+                "kept_champion": False,
+                "champion_before": "3",
+                "log_mae_cv": 0.866,
+                "champion_log_mae_cv": 0.864,
+                "decay_check": "recent holdout log MAE 0.9100 vs champion 1.0300",
+            }
+        ],
+    }
+    _, body = notify.success_email(manifest, {})
+    assert "Started because: <b>decay</b>" in body
+    assert "All years: log_mae_cv 0.866 vs champion 0.864" in body
+    assert "recent holdout log MAE 0.9100 vs champion 1.0300" in body
 
 
 def test_send_goes_through_alerts(monkeypatch):

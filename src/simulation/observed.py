@@ -8,7 +8,10 @@ These are the series the walkers and the microsimulation are compared with.
     .venv/bin/python -m src.simulation.observed --area melbourne_park
 
 Times are Melbourne local time. Events have no published end, so the window is set in
-hours after the advertised start (configs/simulation.yaml).
+hours from an anchor (configs/simulation.yaml): the advertised start, or, at a venue whose
+events are listed by date only, the venue's published curfew, by which every event there
+has finished. With the start as the anchor, events listed by date only (a midnight start)
+are left out.
 """
 
 from __future__ import annotations
@@ -45,12 +48,27 @@ def event_table(events_yaml: dict[str, Any]) -> pd.DataFrame:
     return events.sort_values("start").reset_index(drop=True)
 
 
+def date_only(start: pd.Series) -> pd.Series:
+    """True for events listed by date only, which configs/events.yaml writes as midnight."""
+    return (start.dt.hour == 0) & (start.dt.minute == 0)
+
+
 def area_events(events: pd.DataFrame, area: dict[str, Any]) -> pd.DataFrame:
-    """The area's events, each flagged with how many other events nearby that night."""
+    """The area's events, each with its window anchor and how many other events nearby.
+
+    The anchor is the advertised start, or with `window_anchor: curfew` the venue's
+    curfew (a clock time) on the event's date.
+    """
     chosen = events[
         (events["venue"] == area["event_venue"])
         & events["kind"].isin(area["event_kinds"])
     ].copy()
+    if area.get("window_anchor", "start") == "curfew":
+        curfew = pd.Timedelta(area["curfew"] + ":00")
+        chosen["anchor"] = chosen["start"].dt.normalize() + curfew
+    else:
+        chosen = chosen[~date_only(chosen["start"])]
+        chosen["anchor"] = chosen["start"]
     nearby = events[events["venue"].isin(area["nearby_venues"])]
     nights = nearby["start"].dt.date.value_counts()
     chosen["night"] = chosen["start"].dt.date
@@ -88,25 +106,25 @@ def egress_series(
     """Each event's block counts at each sensor over the egress window."""
     parts = []
     for _, event in events.iterrows():
-        start = event["start"] + pd.Timedelta(hours=area["window_from_hours"])
-        end = event["start"] + pd.Timedelta(hours=area["window_to_hours"])
+        start = event["anchor"] + pd.Timedelta(hours=area["window_from_hours"])
+        end = event["anchor"] + pd.Timedelta(hours=area["window_to_hours"])
         window = counts[(counts["block"] >= start) & (counts["block"] < end)]
         if window.empty:
             continue
         part = window.assign(
             night=event["night"],
             event=event["name"],
-            minutes_after_start=(window["block"] - event["start"]).dt.total_seconds()
+            minutes_after_anchor=(window["block"] - event["anchor"]).dt.total_seconds()
             / 60,
         )
         parts.append(part)
     if not parts:
         return pd.DataFrame(
-            columns=["night", "event", "location_id", "block", "minutes_after_start"]
+            columns=["night", "event", "location_id", "block", "minutes_after_anchor"]
             + COUNTS
         )
     series = pd.concat(parts, ignore_index=True)
-    order = ["night", "event", "location_id", "block", "minutes_after_start"] + COUNTS
+    order = ["night", "event", "location_id", "block", "minutes_after_anchor"] + COUNTS
     return series[order].sort_values(["night", "location_id", "block"])
 
 

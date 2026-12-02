@@ -50,16 +50,19 @@ if [ "${STOA_DASHBOARD_PUBLIC:-0}" = "1" ]; then
   AUTH_FLAG="--allow-unauthenticated"
 fi
 
+API_URL=${STOA_API_URL:-$(gcloud --project "$PROJECT" run services describe stoa-api \
+  --region "$REGION" --format='value(status.url)' 2>/dev/null || true)}
+
 gcloud --project "$PROJECT" run deploy "$SERVICE" \
   --image "$IMAGE" \
   --region "$REGION" \
   --service-account "$SA_EMAIL" \
-  --set-env-vars "STOA_DASHBOARD_GCS=${GCS_URI}" \
+  --set-env-vars "STOA_DASHBOARD_GCS=${GCS_URI},STOA_API_URL=${API_URL}" \
   --memory 512Mi \
   --cpu 1 \
   --min-instances 0 \
   --max-instances 3 \
   "$AUTH_FLAG"
 
-echo "Deployed $SERVICE in $PROJECT ($REGION)."
+echo "Deployed $SERVICE in $PROJECT ($REGION) with STOA_API_URL=${API_URL:-unset}."
 echo "Trigger a live reload after a new pipeline run via: <service-url>/_refresh"

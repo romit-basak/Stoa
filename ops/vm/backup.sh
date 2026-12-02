@@ -12,6 +12,20 @@
 set -euo pipefail
 cd /srv/stoa
 
+# Hold the VM's busy lock (shared) until this exits, so idle-stop.sh can't power the VM off
+# under it; refuse with 75 if the VM is already shutting down (vm.sh then waits and retries).
+exec 9>>"${STOA_RUN_DIR:-/run}/stoa-busy.lock"
+# Exit 1, not 75, on a timeout: the VM isn't stopping, so vm.sh must not wait for it to.
+flock -s -w "${STOA_BUSY_LOCK_WAIT:-60}" 9 || {
+  echo "couldn't take the VM's busy lock in ${STOA_BUSY_LOCK_WAIT:-60} s; idle-stop.sh holds it" \
+    "only for a moment, so something is stuck (sudo journalctl -t stoa-idle). Nothing was changed." >&2
+  exit 1
+}
+if [ -e "${STOA_RUN_DIR:-/run}/stoa-shutting-down" ]; then
+  echo "the VM is shutting down (idle stop); try again once it has stopped" >&2
+  exit 75
+fi
+
 KEEP_DAYS=${STOA_BACKUP_KEEP_DAYS:-30}
 DATABASES=(airflow mlflow)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)

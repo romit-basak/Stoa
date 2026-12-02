@@ -3,13 +3,13 @@
     .venv/bin/python -m src.simulation.figures --area melbourne_park \\
         --map-night 2026-10-27 --nights 2026-10-26 2026-10-27 2026-10-28 2026-10-29
 
-Writes PNG files to docs/simulation/figures/:
+Writes PNG files to docs/simulation/figures/<area>/:
 
 - walkers_map_<night>.png: the streets, the walkers' routes coloured and sized by how
   many walkers take them, the venue, the destinations, and each sensor with its observed
   and simulated totals;
 - sensor_<id>_nights.png: observed and simulated counts per 5 minutes at the lead
-  sensor, one panel per night;
+  sensor and at each sensor left out of the fit, one panel per night;
 - observed_<night>.png: observed counts per 5 minutes at every sensor on one night;
 - microsim_<night>.png: observed, walkers and JuPedSim at the lead sensor, when
   microsim.py has run for the map night.
@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from src.simulation import observed
+from src.simulation import walkers as walker_sim
 
 REPO_ROOT = observed.REPO_ROOT
 TZ = observed.TZ
@@ -269,7 +270,9 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
     settings = observed.load_settings()
     area = settings["areas"][area_name]
     out = REPO_ROOT / settings["output_dir"] / area_name
+    folder = FIGURES / area_name
     lead = area["lead_sensor"]
+    held_out = [s for s in area["sensors"] if s not in area["walkers"]["fit_sensors"]]
     written = []
 
     routes = pd.read_parquet(out / f"walkers_routes_{map_night}.parquet")
@@ -299,9 +302,10 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
         point = geometry_of[segment].interpolate(0.5, normalized=True)
         detail = ""
         if sensor in totals.index:
-            obs = int(totals.loc[sensor, "observed_total"])
+            obs = totals.loc[sensor, "observed_total"]
             sim = int(totals.loc[sensor, "simulated_total"])
-            detail = f"{sensor}: {obs:,} / {sim:,}"
+            seen = f"{int(obs):,}" if pd.notna(obs) else "no counts"
+            detail = f"{sensor}: {seen} / {sim:,}"
         sensors.append(
             {"x": point.x, "y": point.y, "label": str(sensor), "detail": detail}
         )
@@ -319,8 +323,8 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
     )
     to_grid = Transformer.from_crs("EPSG:4326", edges.crs, always_xy=True)
     destinations = {
-        name: to_grid.transform(spec["lon"], spec["lat"])
-        for name, spec in area["walkers"]["destinations"].items()
+        name: to_grid.transform(lon, lat)
+        for name, (lon, lat) in walker_sim.destination_points(settings, area).items()
     }
     written.append(
         walkers_map(
@@ -330,40 +334,41 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
             venue,
             destinations,
             f"Walkers leaving the concert, {map_night}",
-            FIGURES / f"walkers_map_{map_night}.png",
+            folder / f"walkers_map_{map_night}.png",
         )
     )
 
     egress = pd.read_parquet(out / "observed_egress.parquet")
     egress["night"] = egress["night"].astype(str)
-    panels = []
-    for night in nights:
-        obs = egress[(egress["night"] == night) & (egress["location_id"] == lead)]
-        sim_path = out / f"walkers_{night}.parquet"
-        if obs.empty or not sim_path.exists():
-            log.warning("skipping %s: run observed.py and walkers.py first", night)
-            continue
-        sim = pd.read_parquet(sim_path)
-        sim = sim[sim["location_id"] == lead]
-        corr = pd.read_csv(out / f"walkers_compare_{night}.csv").set_index(
-            "location_id"
-        )
-        panels.append(
-            {
-                "night": night,
-                "obs_minutes": minutes_after_start(obs["block"], night),
-                "obs_counts": obs["total"].to_numpy(),
-                "sim_minutes": minutes_after_start(sim["block"], night),
-                "sim_counts": sim["total"].to_numpy(),
-                "correlation": corr["correlation"].get(lead, np.nan)
-                if "correlation" in corr
-                else np.nan,
-            }
-        )
-    if panels:
-        written.append(
-            nights_figure(panels, lead, FIGURES / f"sensor_{lead}_nights.png")
-        )
+    for sensor in [lead, *held_out]:
+        panels = []
+        for night in nights:
+            obs = egress[(egress["night"] == night) & (egress["location_id"] == sensor)]
+            sim_path = out / f"walkers_{night}.parquet"
+            if obs.empty or not sim_path.exists():
+                log.warning("skipping %s at %s: no counts or no walkers", night, sensor)
+                continue
+            sim = pd.read_parquet(sim_path)
+            sim = sim[sim["location_id"] == sensor]
+            corr = pd.read_csv(out / f"walkers_compare_{night}.csv").set_index(
+                "location_id"
+            )
+            panels.append(
+                {
+                    "night": night,
+                    "obs_minutes": minutes_after_start(obs["block"], night),
+                    "obs_counts": obs["total"].to_numpy(),
+                    "sim_minutes": minutes_after_start(sim["block"], night),
+                    "sim_counts": sim["total"].to_numpy(),
+                    "correlation": corr["correlation"].get(sensor, np.nan)
+                    if "correlation" in corr
+                    else np.nan,
+                }
+            )
+        if panels:
+            written.append(
+                nights_figure(panels, sensor, folder / f"sensor_{sensor}_nights.png")
+            )
 
     one = egress[egress["night"] == map_night]
     series = {
@@ -372,7 +377,7 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
     }
     if series:
         written.append(
-            observed_figure(series, map_night, FIGURES / f"observed_{map_night}.png")
+            observed_figure(series, map_night, folder / f"observed_{map_night}.png")
         )
     micro = out / f"microsim_{map_night}.parquet"
     if micro.exists():
@@ -381,7 +386,7 @@ def run(area_name: str, map_night: str, nights: list[str]) -> list[Path]:
                 pd.read_parquet(micro),
                 map_night,
                 lead,
-                FIGURES / f"microsim_{map_night}.png",
+                folder / f"microsim_{map_night}.png",
             )
         )
     for path in written:

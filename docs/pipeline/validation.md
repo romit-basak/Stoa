@@ -80,3 +80,5 @@ Great Expectations makes one pass over the 6.2M rows per check. Running the suit
 ## Changing a check
 
 Edit `configs/validation.yaml` and run the module by hand to see the effect. A new column in the table needs an entry in `src/features/schema.py` and a regenerated schema, plus a range or `required_when` rule if it has one. Tests with small made-up tables are in `tests/pipeline/test_validate.py`.
+
+Retraining on data drift, with its thresholds: [drift_retrain.md](drift_retrain.md).

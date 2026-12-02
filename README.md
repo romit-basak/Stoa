@@ -1,5 +1,7 @@
 # Stoa
 
+**Live Dashboard:** [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app)
+
 Stoa predicts where people walk, how many, and when, on every path of a site. Planners can test a change ("close this path", "add an entrance", "it's game day") before building it, and store owners can see the hourly pass-by at a candidate storefront and how many of those people can see it.
 
 We train on the City of Melbourne's pedestrian sensors: 118 sensors, hourly counts from 2009 to today, 7.4 million sensor-hours. This repo holds two pipelines, both run by Airflow in Docker:
@@ -238,6 +240,7 @@ Without that key, `dvc_push` falls back to your `gcloud auth application-default
 - **Values:** one row per sensor-hour; no missing values except where documented; values in physical ranges; categories from an allowed list.
 - **Anomalies:** new per-sensor outliers, stuck sensors, gaps in the last week's daytime hours, stale data, and too many outage zeros.
 - **Drift:** row count, sensor count, missing values and mean count compared with the last good run, and each feature's distribution against the training frame's reference (population stability index).
+- **Data drift:** after the data is versioned, `drift_decision` compares the latest 28 days with the same weeks of the three years before (population stability index per input and for the counts). Drifted counts ask the shared retrain trigger for a retrain; drifted inputs alone send an alert. Thresholds: [docs/pipeline/drift_retrain.md](docs/pipeline/drift_retrain.md).
 - **The per-minute archive:** missing days, late polls, duplicate rows, sensors that never publish part of the hour, and minutes that don't add up to the hourly counts.
 
 **Statistics over time.** Every run writes a statistics profile of each column and a report of every check to `data/processed/validation/melbourne/`. Each good run adds a summary line to a history file, and the next run's drift checks compare against it. A failed run doesn't join the history, so bad data never becomes the baseline. These files sit under `data/processed/`, so DVC versions them with the data they describe.
@@ -428,6 +431,20 @@ What this shows:
 
 The charts, tables and a training report (data, loss and cost, learned parameters, hyperparameters) are logged with each selected run in MLflow and written to `data/models/<variant>/selected/`. `python -m src.models.flow.figures` copies the latest selected run's charts, and the tuning and mitigation charts of the same training, into `docs/models/figures/` with a `summary.json` of the run ids and metrics behind them; the charts here came from the seed-7 run above.
 
+### In New York: the cross-city test
+
+The portable model, trained only on Melbourne, was scored on NYC DOT's bi-annual counts (evaluation only, never training) on 21 November 2026: `stoa-flow-portable` v2, the 97 street locations with counts since 2022, each count window's total against the sum of predicted hours. The full write-up is [docs/models/nyc_transfer.md](docs/models/nyc_transfer.md).
+
+| | Portable model | Space Syntax | Betweenness |
+|---|---|---|---|
+| Rank correlation across locations (goal: 0.6) | **0.36** | 0.21 | -0.12 |
+| MAE on log totals, uncalibrated | 0.865 | 0.852 | 0.796 |
+| After one city-wide scale from 5 locations (goal: half the uncalibrated error) | 0.823 | 0.831 | 0.812 |
+
+- **Both goals are missed.** The model ranks New York's streets better than network structure alone, but well short of 0.6, and 5 local counts cut its error by about 5%, not half.
+- **It compresses New York's range.** Midtown's busiest blocks come out 6 to 11 times too low and quiet outer-borough streets 3 to 5 times too high. Midtown's volumes per sidewalk are close to Melbourne's busiest sensors, so the model isn't extrapolating; its features don't pick out those blocks as busy. One city-wide scale can't fix that spread.
+- **So the write-up can't claim the model works in other cities as it stands** (CLAUDE.md, core rule 10). What it supports: a learned model transfers its ranking of streets better than Space Syntax, and absolute volumes in a new city need more than a few counts.
+
 ### The registered model
 
 The models in the registry come from the first `stoa_train` run on the team's GCP VM, on 16 November 2026: run `ci__20261116T005046`, data version `961075e6`, code `607c7b1`, with `tune` on. All six gate checks passed, and both variants were registered as `stoa-flow-rich` v1 and `stoa-flow-portable` v1, alias `champion`. The team got the "model registered" email at 03:58 UTC.
@@ -596,11 +613,21 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 
 - **The gate.** The team set it at 10% below Space Syntax on 16 November 2026, down from the original 15%. On the buffered folds both variants clear it on every seed: rich 14.3% to 15.5%, portable 13.1% to 13.8%. At seed 7 both also pass the other two checks (coverage 0.782 and 0.780; worst slice 1.70 and 1.67, limit 2.25).
 - **What's registered.** `stoa-flow-rich` v1 and `stoa-flow-portable` v1 are the champions, from the first `stoa_train` run on the GCP VM (16 November 2026, [The registered model](#the-registered-model)): 10.8% and 10.3% below Space Syntax on unbuffered folds, all gate checks passed. v2 of each, from the buffered retrain the same night ([The buffered retrain](#the-buffered-retrain)), is 14.3% and 13.3% below Space Syntax and passed every gate check, but is registered as `challenger`: its raw log MAE is slightly higher than v1's, which was scored on the easier unbuffered folds. The seed study above is in the side experiment `stoa-flow-buffer`.
-- **Next for the model:** the NYC cross-city test with the portable model.
+- **Outside Melbourne.** On NYC's counts the portable model ranks streets at 0.36 (goal 0.6), better than Space Syntax (0.21), and 5 local counts barely help ([In New York](#in-new-york-the-cross-city-test)).
+- **Next for the model:** features that carry scale between cities (residential and job density, transit ridership), and calibration finer than one city-wide scale.
 
 ## Serving predictions
 
-`src/api/` serves the registered model over HTTP (FastAPI). `POST /predict` takes segments and local hours and returns the predicted pedestrians per hour with an 80% range; `GET /health` and `GET /model` say whether it's up and which version serves. The dashboard's map layers and the planning agent's sessions are under `/map/...` and `/agent/...` ([docs/api/agent_api.md](docs/api/agent_api.md)). The model's 163 inputs are built from the segment and hour with the training code itself, and `tests/api/test_parity.py` checks on 3,000 real training rows that every column matches what training built. Weather is Open-Meteo's forecast instead of the archive, the one known difference. Details, the example request and how to run it locally: [docs/api/serving.md](docs/api/serving.md). It is deployed on Cloud Run: `stoa_train` publishes each new champion as a release in the bucket, and `.github/workflows/deploy-api.yml` builds an image with it baked in, smoke-tests the new revision before moving traffic to it, and rolls back on failure ([docs/api/deployment.md](docs/api/deployment.md)).
+`src/api/` serves the registered model over HTTP (FastAPI) with CORS restricted via `STOA_CORS_ORIGINS` (defaulting to the live `stoa-dashboard` origin and local dev dashboard). `POST /predict` takes segments and local hours and returns the predicted pedestrians per hour with an 80% range; `GET /health` and `GET /model` report service readiness, model version, timezone, and map center; and `GET /locations` lists searchable valid `segment_id`s (prioritizing sensor segments). The dashboard's map layers and the planning agent's sessions are under `/map/...` and `/agent/...` ([docs/api/agent_api.md](docs/api/agent_api.md)). The model's 163 inputs are built from the segment and hour with the training code itself, and `tests/api/test_parity.py` checks on 3,000 real training rows that every column matches what training built. Weather is Open-Meteo's forecast instead of the archive, the one known difference. Details, the example request and how to run it locally: [docs/api/serving.md](docs/api/serving.md). It is deployed on Cloud Run: `stoa_train` publishes each new champion as a release in the bucket, and `.github/workflows/deploy-api.yml` builds an image with it baked in, smoke-tests the new revision before moving traffic to it, and rolls back on failure ([docs/api/deployment.md](docs/api/deployment.md)).
+
+### Interactive live dashboard and hourly forecast playback
+
+The live web dashboard is hosted on Cloud Run at [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app) (`src/dashboard/`). It connects directly to the live `stoa-api` service (auto-discovered via `/api-config.json` from `STOA_API_URL` in `src/dashboard/serve.py`) and ships with no hardcoded default predictions, dates, or landmarks:
+
+- **On-demand user forecasting:** Users choose a **Date** within Open-Meteo's forecast window (past 92 days to next 16 days), **Time Window** (single hour, custom hour range, or full 24-hour forecast playback), **Location(s)** (click markers on the interactive OpenStreetMap Leaflet map, search/toggle sensor or segment chips from `GET /locations`, or enter custom `segment_id`s), and **Model Variant** (`rich` or `portable` from `GET /model`), then run live `POST /predict` requests directly against `stoa-api`.
+- **Interactive forecast playback & outputs:** Displays live KPI cards, animated OpenStreetMap hourly forecast playback (play/pause, playback speed, hour scrubber, proportional markers, and popups), a click-to-inspect **Forecast + 80% Confidence Interval** chart per location, a searchable/sortable **Live Predictions Table** with CSV export, live **API Provenance** metadata, and **Pipeline Bias & Health** diagnostics.
+- **Dynamic prediction CLI:** `src/simulation/marauders_map/predict.py` automatically selects the latest complete 24-hour date with weather coverage when `--date` is omitted.
+- **Deployment:** `ops/gcp/deploy_dashboard_cloudrun.sh` (and `docker-compose.yaml` locally) auto-discovers the live `stoa-api` Cloud Run URL and wires `STOA_API_URL` into `stoa-dashboard`.
 
 ## Tests and lint
 
@@ -638,6 +665,7 @@ Every task in the DAG is a module you can run yourself. Each source is configure
 .venv/bin/python -m src.ingest.afl_attendance     # AFL crowd figures (AFL Tables)
 .venv/bin/python -m src.ingest.calendars          # public holidays per site + Vic Important Dates
 .venv/bin/python -m src.ingest.minute_feed --sync # per-minute counts archived in the bucket since 25 Oct 2026
+.venv/bin/python -m src.ingest.train_counts      # train boardings per station and service (Transport Victoria), ~8.5 GB streamed
 
 # NEU Boston (demonstration)
 .venv/bin/python -m src.ingest.dem --site neu_boston          # USGS 3DEP 1 m clip
@@ -735,9 +763,13 @@ src/analysis/            one-off analyses (new_openings: before/after study feas
 src/models/              model code (tracking.py: MLflow runs with code and data versions)
 src/models/flow/         the flow model: data, baselines, candidates, tune, train, evaluate, select,
                          mitigate, bundle, registry, report
+src/api/                 FastAPI inference service (POST /predict, GET /health, GET /model, GET /locations)
+src/serving/             champion release bundle export and loading for Cloud Run serving
+src/dashboard/           interactive live forecasting & hourly playback web dashboard (build.py, serve.py, template.html)
+src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress)
 tests/                   mirrors src/; tests/dags/ checks the DAG (run in the Airflow image)
+ops/gcp/                 Cloud Run deployment scripts for stoa-api, stoa-dashboard, and stoa-minute-feed
 ops/hpc/                 the cluster job that polls the per-minute feed
-ops/vm/                  the team's GCP VM: setup, deploy, training from CI, idle stop
 ops/mlflow/              the MLflow tracking server image (docker-compose service `mlflow`)
 ops/vm/                  the team's GCP VM: create, deploy, train, idle stop (docs/pipeline/cloud_vm.md)
 notebooks/               exploration only; the pipeline doesn't run them (below)
@@ -805,13 +837,13 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 | Marathons (stretch) | Melbourne Marathon (validation) and Boston Marathon (demonstration) |
 
 **Done:**
-- Data: ingestion for all three sites; the walking graph with plazas, entrances and inferred crossings; street, shade, event and surroundings features; the hourly table and the training frame for Melbourne; graph and features for NEU Boston and NYC; the Airflow pipelines with validation, drift, alerts, bias slicing and DVC versioning; the per-minute archive; CI. The state of each gap from the pipeline review is in [docs/pipeline/gaps_and_changes.md](docs/pipeline/gaps_and_changes.md).
-- Model: the flow model with its baseline ladder, tuning, selection on accuracy and bias, holdout precincts, the calibration curve, bias mitigation, gates, the MLflow registry with promotion and rollback, result emails, and training from GitHub Actions (`stoa_train`).
-- Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)).
-
+- Data: ingestion for all three sites; the walking graph with plazas, entrances and inferred crossings; street, shade, event and surroundings features; the hourly table and the training frame for Melbourne; graph and features for NEU Boston and NYC; the Airflow pipelines with validation, drift, alerts, bias slicing and DVC versioning; the per-minute archive (including a 15-minute Cloud Run Job + Cloud Scheduler); CI. The state of each gap from the pipeline review is in [docs/pipeline/gaps_and_changes.md](docs/pipeline/gaps_and_changes.md).
+- Model: the flow model with its baseline ladder, tuning, selection on accuracy and bias, holdout precincts, the NYC cross-city test, the calibration curve, bias mitigation, gates, the MLflow registry with promotion and rollback, result emails, and training from GitHub Actions (`stoa_train`).
+- Serving & Dashboard: FastAPI inference service (`stoa-api`) deployed on Cloud Run with CI deploy, smoke tests, and rollback ([docs/api/deployment.md](docs/api/deployment.md)); interactive live forecasting & map simulation dashboard (`stoa-dashboard`) live on Cloud Run ([https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app)).
+- Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
 - Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 
-**Planned:** the NYC cross-city test; path segmentation for the NEU campus, an LLM intake agent, crowd simulation beyond Melbourne Park, viewshed, the API and web app, and deploying the flow model on Cloud Run.
+**Planned:** path segmentation for the NEU campus, an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
 
 ## Ground rules
 

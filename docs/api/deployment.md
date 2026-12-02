@@ -67,7 +67,21 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
 - **Request logs and errors:** Cloud Run sends the container's stdout and every request to Cloud Logging: [stoa-api logs](https://console.cloud.google.com/run/detail/us-east1/stoa-api/logs?project=stoa-511822). The API logs each model it loads, and anything it couldn't load.
 - **Latency, request count, 4xx/5xx, instances, memory:** the service's Metrics tab in Cloud Run, from Cloud Monitoring.
 - **Deployments:** each `deploy-api.yml` run writes a summary: release, commit, image, new and previous revision, URL, result. `ops/gcp/rollback_api.sh --list` lists the revisions with their release.
-- **Model quality after deployment** (decay against new counts, drift): see the monitoring section of the project docs (next).
+- **Model quality after deployment** (decay against new counts, and the retrain it triggers): [docs/models/monitoring.md](../models/monitoring.md).
+
+## Notifications
+
+Every retrain and every deployment emails the team (`STOA_ALERT_EMAILS`, from the same Gmail account as the other Stoa emails):
+
+| Email | Sent by | When |
+|---|---|---|
+| **Retraining triggered (decay)** | `stoa_pipeline`, `src/models/flow/retrain_trigger.py` | The decay check asked for a retrain and the cooldown allows it ([monitoring.md](../models/monitoring.md)) |
+| **Retraining triggered (code change / monthly / by hand)** | `train.yml`, `src/pipeline/ci_notify.py` | `stoa_train` was queued on the VM; *couldn't be started* if the VM or SSH failed |
+| **Training result** | `stoa_train`'s `notify_team`, `src/models/flow/notify.py` | The run ended: which versions were registered, and whether each became `champion` |
+| **New model deployed** | `deploy-api.yml`, `src/pipeline/ci_notify.py` | A new release is live: old → new versions, holdout error, revisions, URL, rollback command. When only the code or the tables changed, the subject says *redeployed (code change / refreshed tables, same models)* |
+| **Deploy failed** | `deploy-api.yml` | A check failed: which revision still serves (nothing changed for users), and the run's log |
+
+The emails sent from GitHub Actions need three repo secrets: `STOA_ALERT_EMAILS`, `STOA_SMTP_USER` and `STOA_SMTP_PASSWORD` (the same values as the VM's `.env`). Without them the workflows log that nothing was sent and pass.
 
 ## Replicating the deployment
 
@@ -90,7 +104,7 @@ gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
 
 Deploying by hand needs the same roles. A project **Editor** can deploy Cloud Run services but can't set who may call them (`run.services.setIamPolicy`, in `roles/run.admin`), so `--allow-unauthenticated` only warns and the service answers 403. The smoke test then fails, and nothing is served by mistake. To smoke-test a private service, set `STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token)`.
 
-The repo secret `GCP_CI_KEY` holds this account's JSON key (it already exists for `train.yml`; see [docs/pipeline/cloud_vm.md](../pipeline/cloud_vm.md)).
+The repo secret `GCP_CI_KEY` holds this account's JSON key (it already exists for `train.yml`; see [docs/pipeline/cloud_vm.md](../pipeline/cloud_vm.md)). For the emails ([Notifications](#notifications)), also add the repo secrets `STOA_ALERT_EMAILS`, `STOA_SMTP_USER` and `STOA_SMTP_PASSWORD`, copied from the VM's `.env`.
 
 Optional, for a deploy straight after publishing rather than at the next 6-hourly check: create a fine-grained GitHub token on this repo with only **Actions: read and write**. That lets it start `deploy-api.yml` (a `workflow_dispatch`) but not push code. Add it to the VM's `/srv/stoa/.env` as `STOA_GITHUB_DISPATCH_TOKEN=...`, then run `ops/vm/vm.sh deploy`.
 

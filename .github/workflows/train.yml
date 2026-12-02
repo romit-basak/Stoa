@@ -11,6 +11,9 @@
 #   00:00 UTC stoa_pipeline run;
 # - by hand (Actions > Train flow model > Run workflow), optionally with an Optuna search.
 #
+# Emails the team "retraining triggered" (or "couldn't be started") when the repo secrets
+# STOA_ALERT_EMAILS, STOA_SMTP_USER and STOA_SMTP_PASSWORD are set (src/pipeline/ci_notify.py).
+#
 # Needs the repo secret GCP_CI_KEY: the JSON key of stoa-ci-trigger@stoa-511822, which can start
 # the VM and SSH to it through IAP. Without it the job says so and stops without failing.
 name: Train flow model
@@ -21,6 +24,7 @@ on:
     paths:
       - "src/models/**"
       - "!src/models/flow/figures.py" # only copies results into the docs
+      - "!src/models/flow/transfer_nyc.py" # scores a trained model; trains nothing
       - "src/features/training_frame.py"
       - "src/features/schema.py"
       - "configs/models.yaml"
@@ -76,3 +80,27 @@ jobs:
             tune=--tune
           fi
           ops/vm/vm.sh train $tune
+
+      # "Retraining triggered" (or "couldn't be started") to the team (src/pipeline/ci_notify.py).
+      # The decay trigger in stoa_pipeline sends its own; stoa_train emails the result.
+      - name: Email the team
+        if: always() && env.HAS_KEY == 'true'
+        env:
+          STOA_ALERT_EMAILS: ${{ secrets.STOA_ALERT_EMAILS }}
+          STOA_SMTP_USER: ${{ secrets.STOA_SMTP_USER }}
+          STOA_SMTP_PASSWORD: ${{ secrets.STOA_SMTP_PASSWORD }}
+          RESULT: ${{ job.status }}
+          EVENT: ${{ github.event_name }}
+          COMMIT: ${{ github.sha }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          ACTOR: ${{ github.actor }}
+          TUNE: ${{ inputs.tune }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ "$RESULT" = cancelled ] && exit 0
+          kind=retrain-triggered
+          [ "$RESULT" = success ] || kind=train-failed
+          tune=""
+          [ "$TUNE" = true ] && tune=--tune
+          python3 -m src.pipeline.ci_notify "$kind" --event "$EVENT" --commit "${COMMIT:0:7}" \
+            --message "$(printf '%s' "$MESSAGE" | head -n1)" --actor "$ACTOR" $tune --run-url "$RUN_URL"

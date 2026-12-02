@@ -22,6 +22,9 @@
 # - a push to main that changes the API's code or image;
 # - by hand (Actions > Deploy prediction API > Run workflow), optionally a named release.
 #
+# Emails the team "new model deployed" or "deploy failed" (src/pipeline/ci_notify.py) when the
+# repo secrets STOA_ALERT_EMAILS, STOA_SMTP_USER and STOA_SMTP_PASSWORD are set.
+#
 # Needs the repo secret GCP_CI_KEY (stoa-ci-trigger@stoa-511822: run.admin,
 # artifactregistry.writer, iam.serviceAccountUser on the runtime account, and read access to
 # gs://stoa-dvc-data/serving/). Without it the job says so and stops without failing.
@@ -144,6 +147,7 @@ jobs:
             echo "commit=$commit"
             echo "deploy=$deploy"
             echo "exists=$([ -n "$url" ] && echo true || echo false)"
+            echo "live_release=$live_release"
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and push the image
@@ -252,6 +256,31 @@ jobs:
         run: |
           gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
             --remove-tags candidate --quiet || echo "::warning::couldn't remove the candidate tag"
+
+      # "New model deployed" or "deploy failed" to the team (src/pipeline/ci_notify.py), from
+      # the repo secrets the VM's emails use. Without them it logs and passes.
+      - name: Email the team
+        if: always() && steps.plan.outputs.deploy == 'true'
+        env:
+          STOA_ALERT_EMAILS: ${{ secrets.STOA_ALERT_EMAILS }}
+          STOA_SMTP_USER: ${{ secrets.STOA_SMTP_USER }}
+          STOA_SMTP_PASSWORD: ${{ secrets.STOA_SMTP_PASSWORD }}
+          RESULT: ${{ job.status }}
+          RELEASE: ${{ steps.plan.outputs.release }}
+          LIVE_RELEASE: ${{ steps.plan.outputs.live_release }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          REVISION: ${{ steps.deploy.outputs.revision }}
+          PREVIOUS: ${{ steps.deploy.outputs.previous }}
+          URL: ${{ steps.deploy.outputs.url }}
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          kind=deployed
+          [ "$RESULT" = success ] || kind=deploy-failed
+          python3 -m src.pipeline.ci_notify "$kind" --release "$RELEASE" \
+            --live-release "$LIVE_RELEASE" --release-json "$RUNNER_TEMP/dl/$RELEASE/release.json" \
+            --revision "$REVISION" --previous-revision "$PREVIOUS" --url "$URL" \
+            --commit "$COMMIT" --event "$EVENT" --run-url "$RUN_URL"
 
       - name: Summary
         if: always() && steps.plan.outputs.deploy == 'true'

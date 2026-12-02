@@ -4,6 +4,7 @@ Usage:
   python -m src.models.flow.registry --check              # gates only; exit 1 if one fails
   python -m src.models.flow.registry                      # gate, register as `challenger`
   python -m src.models.flow.registry --promote            # gate, register as `champion`
+  python -m src.models.flow.registry --promote --reason decay   # a decay-triggered retrain
   python -m src.models.flow.registry --rollback --variant rich
 
 Each variant is its own registered model, `stoa-flow-<variant>`. Aliases, not stages (MLflow 3
@@ -29,6 +30,16 @@ A model that passes must also beat the current champion before it replaces it. W
 `gates.champion_tolerance`) is registered as `challenger` and `champion` stays where it is, so
 a worse retrain is never served. `--rollback` undoes a promotion by hand.
 
+A retrain started because the champion decayed (`--reason decay`, passed by stoa_train when
+src.models.flow.retrain_trigger started it) has a second way in. log_mae_cv covers every year,
+so a model that fixes the last weeks may still not beat it there. When that first comparison
+fails, both models are scored on the same holdout rows (src.models.flow.monitor
+.holdout_comparison): the new one replaces the champion if it is at least
+`gates.decay_margin` lower on the recent window the decay was seen in, and no worse on every
+holdout hour (within `gates.champion_tolerance`). The gates still apply first. Other reasons
+("routine", "drift") never use this path. registry.json and the email record the reason and
+both comparisons.
+
 Scores are only comparable on the same test: a fold plan that holds out a buffer around each
 test sensor is harder, and the same Space Syntax baseline scores worse on it. So when the
 champion was scored on another fold plan or data version, each model's log_mae_cv is divided
@@ -45,6 +56,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -200,6 +212,24 @@ def champion_run(client: MlflowClient, name: str) -> tuple[str | None, Any | Non
 COMPARE_KEYS = ("stoa.plan", "stoa.dvc.processed")
 
 
+def beats_champion_recently(
+    scores: dict[str, Any], margin: float, tolerance: float = 0.0
+) -> tuple[bool, str]:
+    """(may replace the champion, why) from both models' log MAE on the same holdout rows:
+    the recent window (`*_recent`) and every holdout hour (`*_all`)."""
+    new, old = scores.get("new_recent"), scores.get("champion_recent")
+    if new is None or old is None:
+        return False, "no recent holdout hours to compare the two models on"
+    recent = f"recent holdout log MAE {new:.4f} vs champion {old:.4f}"
+    if new > old * (1 - margin):
+        return False, f"{recent}, not {margin:.0%} lower"
+    new_all, old_all = scores["new_all"], scores["champion_all"]
+    every = f"all holdout hours {new_all:.4f} vs {old_all:.4f}"
+    if new_all > old_all * (1 + tolerance):
+        return False, f"{recent}, but worse on {every}"
+    return True, f"{recent}, at least {margin:.0%} lower, and {every}"
+
+
 def comparable_scores(
     client: MlflowClient, new_run: Any, old_run: Any | None
 ) -> tuple[float | None, float | None, str]:
@@ -229,8 +259,16 @@ def comparable_scores(
 
 
 def register(
-    client: MlflowClient, g: Gate, promote: bool, tolerance: float = 0.0
+    client: MlflowClient,
+    g: Gate,
+    promote: bool,
+    tolerance: float = 0.0,
+    recent: Callable[[str, str, str, int], dict[str, Any]] | None = None,
+    margin: float = 0.0,
 ) -> dict[str, Any]:
+    """Register the gated run's model; with `promote`, make it champion if it beats the
+    current one. `recent` (decay-triggered runs only) scores both on the same holdout rows,
+    given (variant, new model URI, champion URI, champion's training start in ms)."""
     run = client.get_run(g.run_id)
     tags = run.data.tags
     uri = (
@@ -257,6 +295,22 @@ def register(
         "champion_check": why,
         "champion_check_basis": basis,
     }
+    if not better and recent is not None:
+        try:
+            scores = recent(
+                g.variant,
+                f"models:/{name}/{version}",
+                f"models:/{name}/{old}",
+                old_run.info.start_time,
+            )
+        except Exception as e:  # any failure keeps the champion, as a failed comparison
+            log.exception("holdout comparison for %s failed", name)
+            scores = {"error": f"{type(e).__name__}: {e}"}
+        better, decay_why = beats_champion_recently(scores, margin, tolerance)
+        result |= {"holdout_scores": scores, "decay_check": decay_why}
+        if better:
+            why = f"decay retrain: {decay_why}"
+            result["champion_check"] = why
     if not better:
         # Automatic rollback guard: the worse model is kept for inspection, never served.
         client.set_registered_model_alias(name, CHALLENGER, version)
@@ -313,6 +367,12 @@ def main() -> None:
     mode.add_argument("--promote", action="store_true", help="register as champion")
     mode.add_argument("--rollback", action="store_true")
     ap.add_argument("--output-dir")
+    ap.add_argument(
+        "--reason",
+        choices=["routine", "decay", "drift"],
+        default="routine",
+        help="why this training run started; decay allows the recent-window comparison",
+    )
     args = ap.parse_args()
 
     cfg = tracking.load_models_config()
@@ -323,7 +383,10 @@ def main() -> None:
     client = MlflowClient()
     variants = fcfg["variants"] if args.variant == "both" else [args.variant]
     out = flow_data.output_dir(fcfg, args.output_dir)
-    manifest: dict[str, Any] = {"at": datetime.now(UTC).isoformat(timespec="seconds")}
+    manifest: dict[str, Any] = {
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "reason": args.reason,
+    }
 
     if args.rollback:
         manifest["rollback"] = rollback_all(client, variants)
@@ -347,8 +410,26 @@ def main() -> None:
         if args.check:
             return
         tolerance = fcfg["gates"].get("champion_tolerance", 0.0)
+        recent = None
+        if args.reason == "decay":
+            from src.models.flow import monitor  # imports this module
+
+            def recent(variant, new_uri, champion_uri, after_ms):
+                return monitor.holdout_comparison(
+                    variant, new_uri, champion_uri, after_ms, fcfg
+                )
+
         manifest["registered"] = [
-            register(client, g, args.promote, tolerance) for g in gates if g.passed
+            register(
+                client,
+                g,
+                args.promote,
+                tolerance,
+                recent,
+                fcfg["gates"].get("decay_margin", 0.0),
+            )
+            for g in gates
+            if g.passed
         ]
     write_manifest(out, manifest)
 

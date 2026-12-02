@@ -8,12 +8,17 @@ themselves (--if-stale) unless the extract, the feature config or code, the sens
 locations or the sensor overrides changed. To move to a newer extract, trigger the DAG with
 refresh_osm = true. That renumbers graph segments, so re-check the sensor overrides
 afterwards; osm_sensor_match fails until stale ones are fixed.
+
+After the data is versioned, drift_decision compares the latest weeks with the same weeks of
+earlier years: drifted counts ask request_retrain for a retrain, drifted inputs alone send an
+alert.
 """
 
 import os
 from datetime import UTC, datetime, timedelta
 
 from airflow.providers.smtp.notifications.smtp import SmtpNotifier
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import Param, dag, task
 
 STOA = "cd /opt/stoa && python -m"
@@ -246,6 +251,14 @@ def stoa_pipeline():
         # uploads the data; committing the updated data/*.dvc pointers is left to a person.
         return f"{STOA} src.pipeline.dvc_push"
 
+    # The data-drift monitor (src/pipeline/drift_trigger.py, docs/pipeline/drift_retrain.md):
+    # the latest 28 days against the same weeks of earlier years. Drifted counts ask the
+    # shared trigger for a retrain (request_retrain decides); drifted inputs alone send an
+    # alert. none_failed, so a skipped dvc_push (no bucket credentials) doesn't skip it.
+    @task.bash(trigger_rule="none_failed")
+    def drift_decision():
+        return f"{STOA} src.pipeline.drift_trigger"
+
     # Merged simulation + web dashboard: runs after dvc_push with none_failed so a skipped
     # dvc_push (missing bucket credentials) still refreshes predictions, video, and dashboard.
     @task.bash(trigger_rule="none_failed")
@@ -258,6 +271,30 @@ def stoa_pipeline():
     @task.bash(trigger_rule="none_failed")
     def build_dashboard():
         return f"{STOA} src.dashboard.build --sim-root data/simulation"
+
+    # The weekly model decay check (src/models/flow/monitor.py, docs/models/monitoring.md),
+    # on Mondays only: exit 99 skips it on other days. It runs after validate, so only on data
+    # that passed the checks, and last, so it never holds the hourly table beside another task.
+    @task.bash(skip_on_exit_code=99)
+    def check_decay():
+        return f'[ "$(date -u +%u)" = 1 ] || exit 99; {STOA} src.models.flow.monitor'
+
+    # One trigger and one cooldown for every monitor (src/models/flow/retrain_trigger.py), so
+    # two never both start stoa_train. Exit 99 unless a monitor asked for a retrain tonight
+    # and no training started within the cooldown. none_failed: it still runs on days the
+    # decay check is skipped, for a monitor that runs daily (data drift).
+    @task.bash(skip_on_exit_code=99, trigger_rule="none_failed")
+    def request_retrain():
+        return f"{STOA} src.models.flow.retrain_trigger"
+
+    # No retries: a retry after a trigger that went through would start a second stoa_train.
+    # The reason is request_retrain's last line (its XCom): "decay" or "drift".
+    retrain = TriggerDagRunOperator(
+        task_id="retrain",
+        trigger_dag_id="stoa_train",
+        conf={"reason": "{{ ti.xcom_pull(task_ids='request_retrain') }}"},
+        retries=0,
+    )
 
     # --- Wiring ---
 
@@ -308,7 +345,15 @@ def stoa_pipeline():
     [profiles, slices] >> covered
     pushed = dvc_push()
     [checked, errors, covered, seg_steepness] >> pushed
-    pushed >> run_simulation() >> build_dashboard()
+    dashboard = build_dashboard()
+    pushed >> run_simulation() >> dashboard
+    decay = check_decay()
+    [checked, dashboard] >> decay
+    # Data drift reads only the columns it compares (well under 1 GB), so it can run beside
+    # the decay check. Both monitors feed the one trigger.
+    drift = drift_decision()
+    dashboard >> drift
+    [decay, drift] >> request_retrain() >> retrain
 
 
 stoa_pipeline()

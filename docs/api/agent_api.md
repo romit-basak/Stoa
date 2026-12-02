@@ -78,7 +78,7 @@ The user's message in, the agent's turn out.
 - `places_to_confirm`: show the candidates on the map. When `preselect` is set, one click confirms it. Otherwise the user picks one, or picks somewhere else on the map.
 - `bundles`: the IDs of any results made this turn (see "Results").
 
-While the agent's loop (build plan step 6) isn't built, this endpoint runs the intake step only: it fills the event spec, returns questions for what's missing, and makes no runs. Without a language model on the server (no `GEMINI_API_KEY`), it answers 503 with a message to use the form; every other endpoint still works, so the dashboard can fall back to the form and the map. When the model can't read the message, or reads nothing in it, the reply says so and nothing is proposed.
+While the agent's loop (build plan step 6) isn't built, this endpoint runs the intake step only: it fills the event spec, returns questions for what's missing, and makes no runs. Without a language model on the server (`STOA_AGENT_LLM=off`, or no Vertex AI credentials), it answers 503 with a message to use the form; every other endpoint still works, so the dashboard can fall back to the form and the map. When the model can't read the message, or reads nothing in it, the reply says so and nothing is proposed.
 
 ### `GET /agent/sessions/{session_id}/scenario`
 The current state, for the side panel:

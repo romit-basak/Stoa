@@ -7,8 +7,9 @@ Endpoints:
 - GET  /model    which model version serves each variant, and its training metrics;
 - POST /predict  predicted pedestrians per segment and hour, with an 80% range;
 - /map/... and /agent/...  the map layers and the planning agent's sessions, for the dashboard
-  (src/api/agent_routes.py, docs/api/agent_api.md). GEMINI_API_KEY enables the agent's
-  messages; without it, /agent/.../messages answers 503 and the rest still works.
+  (src/api/agent_routes.py, docs/api/agent_api.md). The agent's messages use Gemini on
+  Vertex AI with the service's own credentials; STOA_AGENT_LLM=off turns it off, and then
+  /agent/.../messages answers 503 and the rest still works.
 
 Settings (environment):
 - STOA_MODEL_URI_RICH, STOA_MODEL_URI_PORTABLE: where to load each variant from (default the
@@ -32,7 +33,8 @@ from datetime import datetime
 from typing import Any, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from src.api import agent_routes
@@ -153,6 +155,18 @@ def create_app(
         summary="Hourly pedestrian flow per path segment, from the registered flow model.",
         lifespan=lifespan,
     )
+    default_origins = (
+        "https://stoa-dashboard-v7azbc7y7a-ue.a.run.app,"
+        "http://localhost:8501,http://127.0.0.1:8501"
+    )
+    cors_raw = os.environ.get("STOA_CORS_ORIGINS", default_origins).strip()
+    allow_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
 
     def ready() -> dict[str, model_mod.LoadedModel]:
         return {
@@ -184,10 +198,49 @@ def create_app(
                 out[v] = {"error": m}
         return {
             "site": state["tables"].site,
+            "timezone": state["tables"].timezone,
+            "center": list(state["tables"].center),
             "release": os.environ.get("STOA_RELEASE") or None,
             "commit": os.environ.get("STOA_COMMIT") or None,
             "example_segment_id": example_segment(state["tables"]),
             "models": out,
+        }
+
+    @app.get("/locations")
+    def list_locations(
+        q: str = Query("", description="Optional substring filter on segment_id"),
+        limit: int = Query(200, ge=1, le=500),
+    ) -> dict[str, Any]:
+        """Discover valid segment IDs served by this site, sensor segments first."""
+        tables: SiteTables = state["tables"]
+        st = tables.steepness
+        query = q.strip().lower()
+        sensor_ids = (
+            [str(s) for s in st.index[st["place_source"] == "sensor"]]
+            if st is not None
+            else []
+        )
+        sensor_set = set(sensor_ids)
+        other_ids = [str(s) for s in tables.segments.index if str(s) not in sensor_set]
+        ordered = sensor_ids + other_ids
+        if query:
+            ordered = [s for s in ordered if query in s.lower()]
+        items = [
+            {
+                "segment_id": sid,
+                "place_source": (
+                    str(st.loc[sid, "place_source"])
+                    if st is not None and sid in st.index
+                    else "unknown"
+                ),
+            }
+            for sid in ordered[:limit]
+        ]
+        return {
+            "site": tables.site,
+            "total_segments": len(tables.segments),
+            "returned": len(items),
+            "locations": items,
         }
 
     @app.post("/predict", response_model=PredictResponse)
@@ -258,14 +311,19 @@ def create_app(
 
 
 def gemini_generate():
-    """Gemini for the agent's messages, or None without GEMINI_API_KEY (or its SDK)."""
-    if not os.environ.get("GEMINI_API_KEY"):
+    """Gemini on Vertex AI for the agent's messages (src/agents/intake.py), or None when
+    STOA_AGENT_LLM=off, or when its SDK or the service's credentials are missing."""
+    if os.environ.get("STOA_AGENT_LLM", "on").lower() == "off":
         return None
     try:
         from src.agents.event_spec import agents_config
-        from src.agents.intake import gemini
+        from src.agents.intake import ModelUnavailable, gemini
 
-        return gemini(agents_config()["llm"])
+        try:
+            return gemini(agents_config()["llm"])
+        except ModelUnavailable as e:
+            log.error("no Gemini client (credentials): %s", e)
+            return None
     except ImportError as e:
         log.error("no Gemini client: %s", e)
         return None

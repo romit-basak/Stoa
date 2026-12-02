@@ -26,7 +26,9 @@ Prices checked on 21 November 2026. Per-conversation costs assume about 5 model 
 - **Free Gemma suits development and demos, not customer text.** The free tier's data terms conflict with core rule 6 for anything a real customer types. Production use needs a paid tier.
 - **Fine-tuning Gemma means hosting it.** The hosted Gemma doesn't take tuned weights, so a fine-tuned model brings back the fixed GPU cost.
 
-**Recommendation:** develop on the Gemini API, keep the model name in `configs/agents.yaml`, and let the evaluation set choose among Gemini Flash, Flash-Lite and hosted Gemma 4. Pick the cheapest model that meets the targets.
+**Update, 2 December 2026: Vertex AI, not the Gemini API.** The project's billing account is an education account, and AI Studio keeps its Gemini API keys on the free tier with no way to upgrade. Free-tier prompts may be used to improve Google's products, which rules them out for planners' text (core rule 6). Vertex AI serves the same Gemini models through the same `google-genai` SDK, billed to the project under Google Cloud's terms, which don't allow training on customer data. It authenticates with the project's credentials, so there's no key to keep secret, and on Cloud Run it uses the service's own account. Hosted Gemma below would need its own endpoint on Vertex, so it drops out of the comparison unless the evaluation set gives a reason to bring it back.
+
+**Recommendation (21 November):** develop on the Gemini API, keep the model name in `configs/agents.yaml`, and let the evaluation set choose among Gemini Flash, Flash-Lite and hosted Gemma 4. Pick the cheapest model that meets the targets.
 
 ## Part 1: infrastructure
 

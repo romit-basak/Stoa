@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
@@ -41,6 +42,9 @@ from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
 from src.ingest.common import REPO_ROOT
+
+# One closure-engine recompute at a time per process (FlowRuntime.edited_tables).
+_RECOMPUTE = threading.Lock()
 
 
 class FlowRuntime:
@@ -124,21 +128,34 @@ class FlowRuntime:
         return self._weather[day]
 
     def edited_tables(self, edits: Sequence[NetworkEdit]) -> Any:
-        """The closure engine's tables for an edit list, cached (the recompute takes ~35 s)."""
+        """The closure engine's tables for an edit list, cached (the recompute takes ~35 s).
+
+        One recompute runs at a time per process. The network kernels are numba
+        `parallel=True` functions, and numba's workqueue threading layer (the one left when
+        neither TBB nor OpenMP loads, as on macOS) aborts the whole process when two threads
+        launch them at once. Each recompute also peaks at a few GB, so running them side by
+        side would multiply the memory a request needs (docs/api/resource_use.md).
+        """
         from src.scenarios.closures import apply_edits
 
         key = edits_key(edits)
         if key in self._edited:
-            self._edited.move_to_end(key)
-            self.cache_hits += 1
-            return self._edited[key]
-        edited = apply_edits(self.tables, engine_edits(edits))
-        if getattr(edited, "added", None) is not None and len(edited.added):
-            self._name_new(edited, edits)
-        self._edited[key] = edited
-        while len(self._edited) > self._cache_size:
-            self._edited.popitem(last=False)
-        return edited
+            return self._hit(key)
+        with _RECOMPUTE:
+            if key in self._edited:  # made while this request waited
+                return self._hit(key)
+            edited = apply_edits(self.tables, engine_edits(edits))
+            if getattr(edited, "added", None) is not None and len(edited.added):
+                self._name_new(edited, edits)
+            self._edited[key] = edited
+            while len(self._edited) > self._cache_size:
+                self._edited.popitem(last=False)
+            return edited
+
+    def _hit(self, key: tuple) -> Any:
+        self._edited.move_to_end(key)
+        self.cache_hits += 1
+        return self._edited[key]
 
     def _predict(
         self,

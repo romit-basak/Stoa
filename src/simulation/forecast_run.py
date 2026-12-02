@@ -41,10 +41,20 @@ def settings() -> dict[str, Any]:
 
 
 def load_graph(
-    s: dict[str, Any], centre: tuple[float, float], radius_m: float
+    s: dict[str, Any],
+    centre: tuple[float, float],
+    radius_m: float,
+    site: str | None = None,
 ) -> tuple[gpd.GeoDataFrame, Any, dict[Any, tuple[float, float]]]:
-    """The routing graph within `radius_m` of the venue, and each node's coordinates."""
-    edges = gpd.read_parquet(REPO_ROOT / s["routing_edges"])
+    """The routing graph within `radius_m` of the venue, and each node's coordinates.
+
+    With `site`, the site's own graph (`forecast.routing_edges`); without it, the walkers'
+    graph (`routing_edges`, Melbourne's), as the Marvel Stadium validation uses.
+    """
+    path = (
+        s["forecast"]["routing_edges"].format(site=site) if site else s["routing_edges"]
+    )
+    edges = gpd.read_parquet(REPO_ROOT / path)
     edges = edges[edges["in_main_component"].fillna(False).astype(bool)]
     x, y = centre
     edges = edges.cx[x - radius_m : x + radius_m, y - radius_m : y + radius_m]
@@ -229,7 +239,7 @@ def main() -> None:
         )
         + 500
     )
-    _, graph, ends = load_graph(s, venue_xy, radius)
+    _, graph, ends = load_graph(s, venue_xy, radius, site)
     ids, tree = fc.node_index(ends)
     plan = plan_from_spec(
         spec, dt.date.fromisoformat(args.today), site_cfg["timezone"], locate, ids, tree

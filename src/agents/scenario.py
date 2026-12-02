@@ -141,3 +141,10 @@ class Scenario(BaseModel):
                 ]
             }
         )
+
+    def update_pending(self, change_id: str, payload: dict[str, Any]) -> Scenario:
+        """Replace a pending change's spec, e.g. an adjustment whose place the user just
+        confirmed on the map. Confirmed and rejected changes can't be edited."""
+        if self.change(change_id).status != "pending":
+            raise ValueError(f"{change_id} isn't pending")
+        return self.update_pending_event(change_id, payload)

@@ -144,3 +144,47 @@ def test_only_changed_segments_near_the_closure_are_scaled():
     assert rt.near_closure(edited) == {"a"}
     rt.conserve_radius_m = None
     assert rt.near_closure(edited) == {"a", "b"}
+
+
+def test_adjustments_are_applied_beside_the_base_predictions(monkeypatch):
+    from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
+    from src.agents.places import ConfirmedPlace
+
+    rt = bare_runtime()
+    monkeypatch.setattr(rt, "_predict", lambda tables, ids, hours: predictor(BASE)(ids))
+    monkeypatch.setattr(
+        rt,
+        "hour_context",
+        lambda hours: pd.DataFrame(
+            {"sun_elevation_deg": 30.0, "precipitation_mm": 0.0, "temperature_c": 20.0},
+            index=pd.DatetimeIndex(hours),
+        ),
+    )
+    text = "The lane at a is quiet in the morning"
+
+    def u(value, evidence):
+        return {"value": value, "source": "user_text", "evidence": evidence}
+
+    ex = AdjustmentExtraction.model_validate(
+        {
+            "statement": text,
+            "places": [u({"mention": "The lane at a"}, "The lane at a")],
+            "conditions": u({"hours": [9, 12]}, "in the morning"),
+            "direction": u("fewer", "quiet"),
+        },
+        context={"text": text},
+    )
+    spec = (
+        AdjustmentSpec.from_extraction(ex, "melbourne", text)
+        .confirm(0, ConfirmedPlace(label="a", segment_ids=("a",)))
+        .with_strength("strong")
+    )
+    plain = rt.predict([], ["a", "b"], HOURS)
+    assert "adjusted" not in plain
+    out = rt.predict([], ["a", "b"], HOURS, adjustments=[spec])
+    pd.testing.assert_frame_equal(out[plain.columns], plain)
+    m = spec.effect()
+    a = out[out["segment_id"] == "a"].set_index("hour")
+    assert a.loc[HOURS[0], "adjusted"] == 50.0  # 8 o'clock: before the condition
+    assert a.loc[HOURS[1], "adjusted"] == pytest.approx(50.0 * m)
+    assert not out.loc[out["segment_id"] == "b", "applies_0"].any()

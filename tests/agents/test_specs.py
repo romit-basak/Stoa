@@ -316,3 +316,12 @@ def test_effect_comes_from_the_table_after_the_user_picks_a_level():
     assert a.effect({"fewer": {"slight": 0.9}}) == 0.9
     with pytest.raises(EffectTableMissing):
         a.effect()  # configs/agents.yaml has no table until it's derived from data
+
+
+def test_the_schema_asks_for_local_times_without_an_offset():
+    # JSON Schema's `format: time` requires an offset, which made Gemini invent one.
+    schema = json.dumps(EventExtraction.model_json_schema())
+    assert '"format": "time"' not in schema
+    assert "24-hour HH:MM, no offset" in schema
+    ex = extraction(start=u("19:30", "starting at 7:30pm"))
+    assert ex.start.value == dt.time(19, 30)

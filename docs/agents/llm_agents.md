@@ -181,7 +181,7 @@ Per the MLOps plan: how often users correct intake fields, grounding blocks per 
 
 ## Open decisions
 
-- Which LLM provider and model (recommended: the Gemini API, with the model chosen on the evaluation set; [build_plan.md](build_plan.md)), and how prompts and responses are logged without storing customer data beyond its site.
+- Which LLM model (the provider is Vertex AI, decided 2 December 2026; the model is chosen on the evaluation set; [build_plan.md](build_plan.md)), and how prompts and responses are logged without storing customer data beyond its site.
 - Freezing the event spec and adjustment spec fields above.
 - The effect-size table behind slight, moderate and strong.
 - Whether document upload (event plans, traffic management PDFs) stays Tier 2.

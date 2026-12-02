@@ -1,0 +1,75 @@
+# Venue capacities, so "it's a sellout" becomes a crowd size with a source (core rules 1 and 3).
+# src/agents/venues.py reads this file. The venues themselves (names, OSM objects) are in
+# configs/events.yaml; this file is kept apart so editing a capacity doesn't rerun the pipeline
+# stages that depend on events.yaml.
+#
+# Rules (tests/configs/test_venues.py checks them):
+# - Each capacity is what its source says, with the configuration where the source names one.
+#   Never an average or an estimate.
+# - A capacity can apply to some event kinds only (`kinds`, from configs/features.yaml
+#   events.default_hours). One without `kinds` applies to any kind. A sellout whose kind
+#   matches no capacity isn't guessed: the agent asks for a number, and `note` says why.
+# - Every source has a URL and a Wayback Machine copy.
+# - Facts only, never page text (docs/data_licenses.md).
+
+venues:
+  mcg:
+    capacities:
+      - {value: 100024, configuration: "total: 95,000 seats and about 5,000 standing room", source: mcg_ticket_information}
+  marvel:
+    capacities:
+      - {value: 53343, configuration: seating capacity, kinds: [afl], source: wikipedia_marvel_stadium}
+      - {value: 47000, configuration: cricket and rectangular mode, kinds: [cricket, football], source: wikipedia_marvel_stadium}
+    note: >-
+      The venue's own pages give only record attendances. Wikipedia's infobox lists 56,347
+      (venue capacity), 53,343 (seating) and 47,000 (cricket and rectangular mode); only the
+      last cites sources (The Age, 31 January 2019; SBS, 7 January 2016; the Herald Sun,
+      2016). No figure is used for concerts: the record attendance, 76,150 at a concert in
+      March 2017, shows a concert's floor set-up can far exceed the venue capacity, so the
+      agent asks for a number.
+  aami_park:
+    capacities:
+      - {value: 30000, source: melbourne_park_history}
+  rod_laver_arena:
+    capacities:
+      - {value: 16820, source: osm_rod_laver_arena}
+  john_cain_arena:
+    capacities:
+      - {value: 10300, source: osm_john_cain_arena}
+  margaret_court_arena:
+    # The OSM way's tag says 6000, the capacity before the Melbourne Park Redevelopment.
+    capacities:
+      - {value: 7500, configuration: after the Melbourne Park Redevelopment, source: melbourne_park_history}
+  old_melbourne_gaol:
+    capacities: []
+    note: No public figure found. The venue-hire page gives no numbers.
+  the_district:
+    capacities: []
+    note: A shopping and entertainment precinct with no published capacity.
+  # harbour_esplanade is a street: no capacity, and not listed here.
+
+sources:
+  mcg_ticket_information:
+    url: https://www.mcg.org.au/plan-a-visit/seating-and-ticket-information/ticket-information
+    archived: https://web.archive.org/web/20260905141743/https://www.mcg.org.au/plan-a-visit/seating-and-ticket-information/ticket-information
+    retrieved: 2026-12-01
+  wikipedia_marvel_stadium:
+    url: https://en.wikipedia.org/wiki/Marvel_Stadium
+    archived: https://web.archive.org/web/20261009010142/https://en.wikipedia.org/wiki/Marvel_Stadium
+    retrieved: 2026-12-02
+    note: The infobox's capacity row; the archived copy shows the same figures.
+  melbourne_park_history:
+    url: https://www.melbournepark.com.au/about/our-history/
+    archived: https://web.archive.org/web/20260721221522/https://www.melbournepark.com.au/about/our-history/
+    retrieved: 2026-12-01
+    note: Melbourne and Olympic Parks' history page, covering AAMI Park and Margaret Court Arena.
+  osm_rod_laver_arena:
+    url: https://www.openstreetmap.org/way/45738964
+    archived: https://web.archive.org/web/20241127021635/https://www.openstreetmap.org/way/45738964
+    retrieved: 2026-12-01
+    note: The way's capacity tag, read from the pinned extract; the archived copy shows the same tag.
+  osm_john_cain_arena:
+    url: https://www.openstreetmap.org/way/7243452
+    archived: https://web.archive.org/web/20261202011643/https://www.openstreetmap.org/way/7243452
+    retrieved: 2026-12-01
+    note: The way's capacity tag, read from the pinned extract; the archived copy shows the same tag.

@@ -62,6 +62,12 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
 | Runtime account | Compute Engine default | The API calls nothing in GCP; the weather forecast is a public HTTP API |
 | Labels | `stoa-release`, `stoa-commit` | What each revision carries |
 
+Measured resource use, per endpoint and thread count: [resource_use.md](resource_use.md). Where it differs from the rows above, for the agent endpoints on `romit/forecast-routing`:
+- **CPU / memory:** a closure or entrance recompute peaks at 2.4 to 3.9 GB, so 2 GiB runs out of memory; the tables and models alone take ~640 MB, as above.
+- **Concurrency:** recomputes now run one at a time per instance, so a request queued behind one waits minutes; see the recommended value there.
+- **Timeout:** a recompute takes 2 to 6 minutes on 2 vCPU (an estimate from laptop numbers), past the deploy's `--timeout 120`.
+- **Session affinity:** agent sessions are held in memory per instance, so they need `--session-affinity`.
+
 ## Logs and monitoring
 
 - **Request logs and errors:** Cloud Run sends the container's stdout and every request to Cloud Logging: [stoa-api logs](https://console.cloud.google.com/run/detail/us-east1/stoa-api/logs?project=stoa-511822). The API logs each model it loads, and anything it couldn't load.

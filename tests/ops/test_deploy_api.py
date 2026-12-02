@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -35,9 +36,33 @@ S="$STUB"; echo "gcloud $*" >> "$S/calls"
 case "$1 $2" in
   "auth list") [ -f "$S/no_login" ] || echo me@example.com; exit 0 ;;
   "auth configure-docker") exit 0 ;;
-  "storage cat") cat "$S/current"; exit 0 ;;
   "storage ls") [ -f "$S/incomplete" ] && exit 1; exit 0 ;;
-  "storage cp") mkdir -p "${@: -1}/$(basename "${@: -2:1}")"; exit 0 ;;
+esac
+# A fake bucket for the deploy lock: gs://<bucket>/<path> is $S/bucket/<path>, and each
+# object's generation is in <path>.gen. Creating with --if-generation-match=0 is atomic
+# (noclobber), as in GCS, so two scripts can really race for it.
+obj() { echo "$S/bucket/${1#gs://*/}"; }
+gen_arg=""; for a in "$@"; do case "$a" in --if-generation-match=*) gen_arg=${a#*=} ;; esac; done
+case "$1 $2" in
+  "storage cat")
+    case "${@: -1}" in */CURRENT) cat "$S/current" ;; *) cat "$(obj "${@: -1}")" 2>/dev/null ;; esac
+    exit ;;
+  "storage cp")
+    src=${@: -2:1}; dst=${@: -1}
+    case "$src" in gs://*) mkdir -p "$dst/$(basename "$src")"; exit 0 ;; esac
+    [ -f "$S/lock_denied" ] && { echo "403 Forbidden" >&2; exit 1; }
+    f=$(obj "$dst"); mkdir -p "$(dirname "$f")"
+    if [ "$gen_arg" = 0 ]; then
+      ( set -C; cat "$src" > "$f" ) 2>/dev/null || { echo "412 Precondition Failed" >&2; exit 1; }
+    else cat "$src" > "$f"; fi
+    echo "$RANDOM$RANDOM" > "$f.gen"; echo "lock-create $dst" >> "$S/calls"; exit 0 ;;
+  "storage objects")
+    f=$(obj "${@: -2:1}"); [ "$3" = describe ] && f=$(obj "$4")
+    [ -f "$f" ] || exit 1; cat "$f.gen"; exit 0 ;;
+  "storage rm")
+    f=$(obj "${@: -1}"); [ -f "$f" ] || exit 1
+    [ -z "$gen_arg" ] || [ "$gen_arg" = "$(cat "$f.gen")" ] || exit 1
+    rm -f "$f" "$f.gen"; echo "lock-rm ${@: -1}" >> "$S/calls"; exit 0 ;;
 esac
 if [ "$1 $2 $3" = "run services describe" ]; then
   case "$*" in
@@ -62,6 +87,7 @@ class Deploy:
         gcp = self.repo / "ops" / "gcp"
         gcp.mkdir(parents=True)
         shutil.copy(SCRIPT, gcp / "deploy_api.sh")
+        shutil.copy(SCRIPT.with_name("deploy_lock.sh"), gcp / "deploy_lock.sh")
         _stub(gcp / "build_api_context.sh", 'mkdir -p "$2"\n')
         # Each smoke test takes the next exit code: the candidate's, then the live URL's.
         (tmp / "smoke").write_text("\n".join(map(str, smoke)) + "\n")
@@ -103,7 +129,9 @@ class Deploy:
             "URL": URL,
             "GITHUB_OUTPUT": str(tmp / "outputs"),
             "RUNNER_TEMP": str(tmp),
+            "STOA_DEPLOY_LOCK_POLL": "0.2",
         }
+        self.lock = tmp / "bucket" / "serving" / "locks" / "stoa-api"
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -126,6 +154,14 @@ class Deploy:
 
     def live(self, commit: str | None = None) -> dict:
         return {"release": RELEASE, "commit": commit or self.commit}
+
+
+def _assert_cleaned_up(d: Deploy) -> None:
+    """The candidate tag went first, then the lock, and no lock is left behind."""
+    lines = d.calls.splitlines()
+    tag = max(i for i, c in enumerate(lines) if "--remove-tags candidate" in c)
+    assert lines[-1].startswith("lock-rm ") and tag < len(lines) - 1
+    assert not d.lock.exists()
 
 
 def _same(tmp_path, **kw) -> Deploy:
@@ -164,7 +200,7 @@ def test_update_goes_through_a_candidate_then_moves_traffic(tmp_path):
     assert at("run deploy") < at(f"smoke {CANDIDATE} {RELEASE}")
     assert at(f"smoke {CANDIDATE}") < at("--to-revisions rev-new=100")
     assert at("--to-revisions rev-new=100") < at(f"smoke {URL} {RELEASE}")
-    assert "--remove-tags candidate" in calls[-1]
+    _assert_cleaned_up(d)
     assert "docker build" in d.calls and "docker push" in d.calls
     o = d.outputs
     assert (
@@ -184,7 +220,7 @@ def test_failed_candidate_never_gets_traffic(tmp_path):
     assert "failed its smoke test; rev-old keeps serving" in r.stderr
     assert "update-traffic" in d.calls  # only to remove the tag
     assert "--to-revisions" not in d.calls
-    assert "--remove-tags candidate" in d.calls.splitlines()[-1]
+    _assert_cleaned_up(d)
     assert d.outputs["revision"] == "rev-new"  # the email step can name it
 
 
@@ -198,7 +234,7 @@ def test_failed_live_check_rolls_back(tmp_path):
     assert calls.index("--to-revisions rev-new=100") < calls.index(
         "--to-revisions rev-old=100"
     )
-    assert "--remove-tags candidate" in calls.splitlines()[-1]
+    _assert_cleaned_up(d)
 
 
 def test_first_deploy_serves_directly(tmp_path):
@@ -231,3 +267,123 @@ def test_named_release_is_validated_too(tmp_path):
     d = Deploy(tmp_path, live=None, smoke=[0, 0])
     r = d.run("--release", "x; rm -rf /")
     assert r.returncode == 1 and "not a release name" in r.stderr
+
+
+# --- The deploy lock (deploy_lock.sh): one deploy or rollback at a time, from any machine.
+
+
+def _hold(d: Deploy, started: int, holder="deploy by romit on his laptop") -> None:
+    d.lock.parent.mkdir(parents=True, exist_ok=True)
+    d.lock.write_text(f"started={started}\nholder={holder}\n")
+    d.lock.with_name("stoa-api.gen").write_text("111\n")
+
+
+def test_lock_is_taken_before_the_plan_and_released_when_nothing_to_deploy(tmp_path):
+    d = _same(tmp_path)
+    r = d.run()
+    assert r.returncode == 0 and "nothing to deploy" in r.stdout
+    lines = d.calls.splitlines()
+    create = next(i for i, c in enumerate(lines) if c.startswith("lock-create "))
+    assert create < next(i for i, c in enumerate(lines) if "value(status.url)" in c)
+    assert lines[-1].startswith("lock-rm ") and not d.lock.exists()
+
+
+def test_plan_takes_no_lock(tmp_path):
+    d = _same(tmp_path)
+    _hold(d, started=int(time.time()))
+    r = d.run("--plan")
+    assert r.returncode == 0 and "lock" not in d.calls.replace("gcloud", "")
+
+
+def test_held_lock_waits_then_gives_up_without_changing_anything(tmp_path):
+
+    d = _same(tmp_path)
+    _hold(d, started=int(time.time()))
+    d.env["STOA_DEPLOY_LOCK_WAIT"] = "1"
+    r = d.run("--force")
+    assert r.returncode == 1
+    assert (
+        "waiting: stoa-api is being changed (deploy by romit on his laptop)" in r.stdout
+    )
+    assert "nothing was changed" in r.stderr
+    assert "docker build" not in d.calls and "run deploy" not in d.calls
+    assert "update-traffic" not in d.calls
+    assert d.lock.exists() and "romit" in d.lock.read_text()  # theirs, untouched
+
+
+def test_stale_lock_from_a_killed_run_is_broken(tmp_path):
+    d = _same(tmp_path)
+    _hold(d, started=1)
+    r = d.run("--force")
+    assert r.returncode == 0, r.stderr
+    assert "breaking a stale deploy lock" in r.stdout
+    _assert_cleaned_up(d)
+
+
+def test_lock_write_error_is_not_mistaken_for_a_held_lock(tmp_path):
+    d = _same(tmp_path)
+    (tmp_path / "lock_denied").touch()
+    d.env["STOA_DEPLOY_LOCK_WAIT"] = "2"  # if it were mistaken for a held lock, fail fast
+    r = d.run("--force")
+    assert r.returncode == 1
+    assert "403" in r.stderr and "couldn't create" in r.stderr
+    assert "waiting" not in r.stdout and "docker build" not in d.calls
+
+
+def test_release_leaves_a_lock_someone_else_now_holds(tmp_path):
+    # A run that outlived the stale limit had its lock broken and retaken by another run:
+    # its exit must not delete the new holder's lock.
+    d = _same(tmp_path)
+    script = d.repo / "ops" / "gcp" / "deploy_lock.sh"
+    r = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"""set -euo pipefail
+PROJECT=p BUCKET=b SERVICE=stoa-api
+g() {{ gcloud --project "$PROJECT" "$@"; }}
+. {script}
+lock_acquire deploy
+printf 'started=9\\nholder=other\\n' > "$STUB/bucket/serving/locks/stoa-api"
+echo 999 > "$STUB/bucket/serving/locks/stoa-api.gen"
+lock_release""",
+        ],
+        env=d.env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert "couldn't remove the deploy lock" in r.stderr
+    assert d.lock.exists() and "other" in d.lock.read_text()
+
+
+def test_two_deploys_at_once_take_turns(tmp_path):
+    # Romit's race: a by-hand run during a workflow run. Both run the real script at the
+    # same moment against one fake service; the second must wait for the first to finish.
+    d = _same(tmp_path)
+    (tmp_path / "smoke").write_text("0\n" * 8)
+    slow = d.repo / "ops" / "gcp" / "smoke_api.sh"
+    slow.write_text(
+        slow.read_text().replace(
+            'echo "smoke $*"',
+            'echo "smoke-start $*" >> "$STUB/calls"; sleep 1; echo "smoke $*"',
+        )
+    )
+    cmd = ["bash", str(d.repo / "ops" / "gcp" / "deploy_api.sh"), "--force"]
+    procs = [
+        subprocess.Popen(
+            cmd, env=d.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        for _ in range(2)
+    ]
+    outs = [p.communicate(timeout=60) for p in procs]
+    assert [p.returncode for p in procs] == [0, 0], outs
+    assert sum("waiting: stoa-api is being changed" in o for o, _ in outs) == 1
+    # Never two changes in flight: each run's deploy..lock-rm block is contiguous.
+    events = [
+        c.split()[0] if c.startswith("lock-") else "change"
+        for c in d.calls.splitlines()
+        if c.startswith("lock-") or " run deploy " in c or "update-traffic" in c
+    ]
+    assert events == (["lock-create"] + ["change"] * 3 + ["lock-rm"]) * 2, events
+    assert not d.lock.exists()

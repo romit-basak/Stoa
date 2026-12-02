@@ -100,6 +100,10 @@ gcloud iam service-accounts add-iam-policy-binding 993920967496-compute@develope
   --member "serviceAccount:$SA" --role roles/iam.serviceAccountUser --project stoa-511822
 gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
   --member "serviceAccount:$SA" --role roles/storage.objectViewer
+# Create and delete the deploy lock (ops/gcp/deploy_lock.sh) under serving/locks/, nothing else.
+gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
+  --member "serviceAccount:$SA" --role roles/storage.objectUser \
+  --condition='expression=resource.name.startsWith("projects/_/buckets/stoa-dvc-data/objects/serving/locks/"),title=stoa-deploy-lock'
 ```
 
 Deploying by hand needs the same roles. A project **Editor** can deploy Cloud Run services but can't set who may call them (`run.services.setIamPolicy`, in `roles/run.admin`), so `--allow-unauthenticated` only warns and the service answers 403. The smoke test then fails, and nothing is served by mistake. To smoke-test a private service, set `STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token)`.
@@ -130,6 +134,8 @@ gcloud auth login                      # an account with the roles in step 1
 ops/gcp/deploy_api.sh --plan           # what would be deployed; changes nothing
 ops/gcp/deploy_api.sh                  # deploy CURRENT (add --force to redeploy it)
 ```
+
+**One change at a time.** The workflow's `concurrency` group only queues GitHub runs, so `deploy_api.sh` and `rollback_api.sh` also take a lock in the bucket, `gs://stoa-dvc-data/serving/locks/<service>` (`ops/gcp/deploy_lock.sh`). It's created only if absent, so exactly one run holds it. A run started while another holds it prints who has it and waits (up to 30 minutes; a deploy takes about 5), and then plans against what is live once the first run is done. Without the lock, two runs would tag each other's revisions and could roll back to the wrong one. The lock is deleted on exit. A lock more than an hour old is left from a killed run and is broken. `--plan` takes no lock.
 
 `ops/gcp/deploy_api.sh` needs no Python packages, data or model files: it downloads the release from the bucket, builds the image (about 3 minutes; for `linux/amd64`, also on an Apple-silicon Mac), and pushes it. It then deploys a revision with no traffic, smoke-tests it, moves traffic, checks the live URL and rolls back if that fails, as described [above](#how-a-new-model-reaches-production). `--release <name>` deploys a named release. `STOA_API_SERVICE=<name>` deploys to another service, for a trial run that leaves `stoa-api` alone; delete that service afterwards. The script's own help is `ops/gcp/deploy_api.sh --help`, and its tests are `tests/ops/test_deploy_api.py`.
 

@@ -20,6 +20,8 @@
 # 4. Smoke-test the live URL; if it fails, traffic goes back to the previous revision.
 # 5. Remove the candidate tag, whatever happened, so a failed revision keeps no URL.
 # A first deploy (no service yet) serves directly, since nothing else is serving.
+# Steps 1-5 run under the deploy lock (deploy_lock.sh), so a by-hand run and a workflow run,
+# or two teammates, never change the service at the same time: the second waits.
 #
 # Needs gcloud (logged in: `gcloud auth login`), Docker, git, python3 and curl, and on the
 # project: run.admin (an Editor can update the service but not make a new one public),
@@ -71,6 +73,24 @@ if ! "$plan_only"; then
   docker info >/dev/null 2>&1 || die "Docker isn't running: start Docker Desktop (or the docker service)"
 fi
 say "project $PROJECT, service $SERVICE ($REGION), as $account"
+
+# One deploy or rollback of this service at a time, from any machine (deploy_lock.sh). Taken
+# before the plan, so what the live API serves can't change under it. Released on exit, after
+# the candidate tag is removed.
+tagged=""
+cleanup() {
+  if [ -n "$tagged" ]; then
+    g run services update-traffic "$SERVICE" --region "$REGION" --remove-tags candidate \
+      --quiet >/dev/null 2>&1 || echo "warning: couldn't remove the candidate tag" >&2
+  fi
+  lock_release
+}
+if ! "$plan_only"; then
+  # shellcheck source=ops/gcp/deploy_lock.sh
+  . "$here/deploy_lock.sh"
+  trap cleanup EXIT
+  lock_acquire deploy
+fi
 
 # --- 1. Plan.
 root="gs://$BUCKET/serving/$SITE"
@@ -144,9 +164,7 @@ import json, sys
 t = [x for x in json.load(sys.stdin)["status"]["traffic"] if x.get("percent")]
 print(max(t, key=lambda x: x["percent"])["revisionName"])')
   no_traffic=(--no-traffic --tag candidate)
-  # From here on, the candidate tag goes whatever happens.
-  trap 'g run services update-traffic "$SERVICE" --region "$REGION" --remove-tags candidate \
-    --quiet >/dev/null 2>&1 || echo "warning: couldn'"'"'t remove the candidate tag" >&2' EXIT
+  tagged=1 # from here on, the candidate tag goes whatever happens (cleanup)
 fi
 out previous "$previous"
 say "deploying a revision ${previous:+without traffic (serving: $previous)}"

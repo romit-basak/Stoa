@@ -5,6 +5,8 @@ minute_feed_dir: data/raw/melbourne_portal/minute_feed
 events_config: configs/events.yaml
 # Inputs for the walkers.
 routing_edges: data/interim/osm/melbourne/graph/routing_edges.parquet
+# The pinned OSM extract, for destinations named by their OSM object.
+osm_extract: data/raw/osm/melbourne.osm.pbf
 sensor_segment_map: data/processed/features/melbourne/sensor_segment_map.parquet
 venue_dist: data/processed/features/melbourne/osm_segment_venue_dist.parquet
 counts_hourly: data/processed/features/melbourne/counts_hourly.parquet
@@ -59,6 +61,23 @@ areas:
         richmond_station: {lat: -37.8244, lon: 144.9903, weight: 3}
         jolimont_station: {lat: -37.8166, lon: 144.9844, weight: 2}
         parliament_station: {lat: -37.8113, lon: 144.9730, weight: 1}
+      # Off by default; see validation_areas.md, "Non-station destinations".
+      use_other_destinations: false
+      # Car parks and taxi ranks, as destinations of kind "other", used when
+      # use_other_destinations is true. Picked from the pinned extract by one rule:
+      # amenity=parking or amenity=taxi within 800 m of the venue, leaving out
+      # access=private, ones named non-public, street-side and lane parking, and
+      # parking areas under 1,000 m2. Positions come from the extract (an area's
+      # centroid). Equal weights within the group are an assumption.
+      other_destinations:
+        rod_laver_arena_car_park: {osm: way/7242009, weight: 1}
+        car_park_way_1239949239: {osm: way/1239949239, weight: 1}
+        tennis_centre_car_park: {osm: way/1375139987, weight: 1}
+        car_park_way_320312844: {osm: way/320312844, weight: 1}
+        car_park_way_714139828: {osm: way/714139828, weight: 1}
+        federation_square_car_park: {osm: relation/18687788, weight: 1}
+        yarra_park_gate_3: {osm: node/60096664, weight: 1}
+        taxi_rank_node_7020727871: {osm: node/7020727871, weight: 1}
 
     # JuPedSim around the lead sensor (src/simulation/microsim.py).
     microsim:
@@ -77,6 +96,128 @@ areas:
       agent_radius_m: 0.2
       # Simulation time step, how often entries and the counting line are checked, and
       # the longest run, in seconds and minutes.
+      dt: 0.05
+      check_s: 0.5
+      max_minutes: 240
+      seed: 7
+
+  # Second area: crowds leaving concerts at Marvel Stadium towards Southern Cross Station,
+  # the city and Docklands. The venue lists its concerts with gates "TBC", but its
+  # community page (source marvel_events in configs/events.yaml) says every event
+  # finishes before 11pm for the noise curfew, so the window is set from the curfew. The
+  # three nights in the archive also have published 18:00 starts, which give the same
+  # window; the curfew also covers concerts still listed by date only.
+  # 57 (Bourke St footbridge), 73 and 78 are not in the per-minute archive; 134 and 133
+  # have gaps, so 133 is used where it has counts and 134 not at all.
+  marvel_stadium:
+    sensors: [135, 58, 9, 10, 77, 164, 182, 133]
+    lead_sensor: 135
+    event_venue: marvel
+    event_kinds: [concert]
+    nearby_venues: [marvel, the_district, harbour_esplanade]
+    # The window's anchor: the curfew on the event's date, not the start.
+    window_anchor: curfew
+    curfew: "23:00"
+    # From an hour before the curfew to an hour after it.
+    window_from_hours: -1.0
+    window_to_hours: 1.0
+    block_minutes: 5
+    exclude_sensors: []
+
+    walkers:
+      hours: [22, 23]
+      baseline_weeks: 8
+      # Unlike Melbourne Park, Docklands has no unlisted events most weeks, so the median.
+      baseline_quantile: 0.5
+      # 9 (Collins St, by Southern Cross Station) is left out of the fit and is the test.
+      fit_sensors: [135, 58, 10, 77, 164, 182, 133]
+      # The hourly table ends on 20 November 2026; later hours are summed from the
+      # per-minute archive.
+      fill_hourly_from_minutes: true
+      # Departure times at the lead sensor from its egress on the other concert nights,
+      # so a night's own timing isn't used to simulate it.
+      departure_profile: other_nights
+      origin_radius_m: 60
+      # Each route leaves from a gate picked at random, not the one nearest its
+      # destination: the counts show most of the crowd crossing the Bourke Street
+      # footbridge whichever way it then heads. With 103 origin nodes, 40 draws per
+      # destination.
+      origin_choice: random
+      area_margin_m: 1500
+      route_draws: 40
+      route_noise: 0.6
+      # OSM maps Spencer, Bourke and Collins Streets' roadways and footpaths as separate
+      # ways, so a sensor also counts routes on ways within 25 m of its segment's middle
+      # and within 30 degrees of its bearing (about the width of a CBD street).
+      sensor_catch_m: 25
+      sensor_catch_deg: 30
+      length_beta: 3.0
+      prior_weight: 0.01
+      speed_mps: 1.3
+      seed: 7
+      # The prior's destination split: these weights, or shares fitted on the other
+      # concert nights from the fitted sensors (other_nights). The fitted shares aren't
+      # identified by these sensors (Southern Cross ran from 0 to 0.77 of the crowd
+      # between route seeds) and made the held-out sensor worse, so the weights stay
+      # (validation_areas.md).
+      destination_shares: weights
+      # The prior's size: the largest target, or the multiple of the prior that best
+      # matches the targets (fitted), which tripled the walkers at the held-out sensor.
+      prior_scale: max_target
+      # Where the crowd heads, with the prior's share for each. The weights are
+      # assumptions, not measured. Stations are at their published coordinates; the
+      # Docklands Drive point is the Harbour Esplanade junction in the OSM graph, and
+      # stands for the trams and car parks to the north (kind: other).
+      destinations:
+        southern_cross_station: {lat: -37.8184, lon: 144.9525, weight: 5}
+        flagstaff_station: {lat: -37.8117, lon: 144.9558, weight: 2}
+        flinders_street_station: {lat: -37.8183, lon: 144.9671, weight: 2}
+        melbourne_central_station: {lat: -37.8100, lon: 144.9631, weight: 1}
+        docklands_drive: {lat: -37.81287, lon: 144.94301, weight: 1, kind: other}
+      use_other_destinations: false
+      # Car parks and taxi ranks, as destinations of kind "other", used when
+      # use_other_destinations is true. Picked from the pinned extract by one rule:
+      # amenity=parking or amenity=taxi within 800 m of the venue, leaving out
+      # access=private, ones named non-public, street-side and lane parking, and
+      # parking areas under 1,000 m2. Positions come from the extract (an area's
+      # centroid). Equal weights within the group are an assumption.
+      other_destinations:
+        marvel_car_park_entry_a_b: {osm: node/92140668, weight: 1}
+        car_park_node_415276108: {osm: node/415276108, weight: 1}
+        car_park_node_636687870: {osm: node/636687870, weight: 1}
+        southern_cross_station_car_park: {osm: node/667225622, weight: 1}
+        wilson_car_park: {osm: node/6760874983, weight: 1}
+        car_park_node_6680687612: {osm: node/6680687612, weight: 1}
+        taxi_rank_node_9553902059: {osm: node/9553902059, weight: 1}
+        taxi_rank_node_9553902062: {osm: node/9553902062, weight: 1}
+        taxi_rank_node_9553902060: {osm: node/9553902060, weight: 1}
+        car_park_500_la_trobe_street: {osm: way/511414364, weight: 1}
+        northern_new_quay_car_park: {osm: way/106474422, weight: 1}
+        siddeley_street_car_park: {osm: way/28317356, weight: 1}
+        merritts_place_car_park: {osm: way/49960765, weight: 1}
+
+    # When the crowd starts leaving, and the show end it implies (src/simulation/onset.py).
+    # The onset is the first 5-minute block of `run` in a row each at least `factor`
+    # times the usual block and `min_excess` people above it. Every factor and run is
+    # reported; 2 and 3 are the main rule.
+    onset:
+      search_from_hours: -2.0
+      factors: [1.5, 2, 3]
+      runs: [2, 3]
+      min_excess: 20
+      speeds_mps: [1.0, 1.3, 1.5]
+
+    microsim:
+      before_m: 150
+      after_m: 150
+      # Half the corridor's width, an assumption as at Melbourne Park.
+      half_width_m: 3.0
+      entry_inset_m: 1.0
+      lateral_offsets_m: [-1.5, -0.75, 0.0, 0.75, 1.5]
+      waypoint_spacing_m: 15.0
+      waypoint_reach_m: 2.0
+      exit_radius_m: 2.5
+      agent_radius_m: 0.2
       dt: 0.05
       check_s: 0.5
       max_minutes: 240

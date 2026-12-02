@@ -11,6 +11,11 @@ The corridor is each route's path from `before_m` before the sensor to `after_m`
 it, widened by `half_width_m` on each side and merged. Each walker enters at its
 route's start of the corridor at the time that gets it to the sensor when the walkers
 said, follows waypoints along its route, and leaves at its route's end of the corridor.
+Each route has its own counting line, across the route where it passes closest to the
+middle of the sensor's segment: with a sensor catchment (walkers.py) routes pass the
+sensor on parallel ways a few metres apart. If the merged corridor falls into separate
+pieces, only the piece holding most of the lines is simulated, and the routes outside it
+are dropped.
 
 JuPedSim (LGPL-3.0) runs in its own environment, outside the main project
 (getting_started.md), so run this with that environment's Python, from the repository:
@@ -154,11 +159,13 @@ def simulate(
     corridor: Any,
     windows: dict[int, np.ndarray],
     entries: pd.DataFrame,
-    line_point: np.ndarray,
-    line_direction: np.ndarray,
+    lines: dict[int, tuple[np.ndarray, np.ndarray]],
     cfg: dict[str, Any],
 ) -> tuple[list[float], int]:
-    """Run JuPedSim; seconds at which agents cross the line, and the most at once."""
+    """Run JuPedSim; seconds at which agents cross their line, and the most at once.
+
+    `lines` gives each route's counting line as a point and the route's direction there.
+    """
     from shapely.geometry import Point
 
     sim = jps.Simulation(
@@ -185,11 +192,10 @@ def simulate(
     offsets = cfg["lateral_offsets_m"]
     queue = entries.sort_values("entry_s").to_dict("records")
     upcoming, retry = 0, []
-    sides, crossings, most = {}, [], 0
+    sides, crossings, most, route_of = {}, [], 0, {}
     steps = max(1, round(cfg["check_s"] / cfg["dt"]))
     limit = cfg["max_minutes"] * 60
     reach = cfg["half_width_m"] + 1.0
-    across = np.array([-line_direction[1], line_direction[0]])
 
     def busy() -> bool:
         return upcoming < len(queue) or bool(retry) or sim.agent_count() > 0
@@ -209,7 +215,7 @@ def simulate(
                 spot = start
             journey, stage = journeys[agent["route"]]
             try:
-                sim.add_agent(
+                added = sim.add_agent(
                     agent_parameters(
                         jps,
                         journey_id=journey,
@@ -221,9 +227,13 @@ def simulate(
                 )
             except RuntimeError:
                 retry.append(agent)
+                continue
+            route_of[added] = agent["route"]
         sim.iterate(steps)
         most = max(most, sim.agent_count())
         for walker in sim.agents():
+            line_point, line_direction = lines[route_of[walker.id]]
+            across = np.array([-line_direction[1], line_direction[0]])
             offset = np.asarray(walker.position) - line_point
             along = float(offset @ line_direction)
             last = sides.get(walker.id)
@@ -264,18 +274,17 @@ def run(area_name: str, night: str) -> pd.DataFrame:
     edges = edges[edges["segment_id"].isin(list(needed))]
     geometry_of = dict(zip(edges["segment_id"], edges.geometry))
     centre = geometry_of[lead_segment].interpolate(0.5, normalized=True)
-    line_point = np.array([centre.x, centre.y])
+    sensor_point = np.array([centre.x, centre.y])
 
     windows, shift = {}, {}
     for route, segs in zip(used["route"], used["segments"]):
-        lines = [np.asarray(geometry_of[s].coords) for s in segs if s in geometry_of]
-        path = chain(lines)
-        at = project(path, line_point)
+        parts = [np.asarray(geometry_of[s].coords) for s in segs if s in geometry_of]
+        path = chain(parts)
+        at = project(path, sensor_point)
         start = at - cfg["before_m"]
         windows[int(route)] = cut(path, start, at + cfg["after_m"])
         shift[int(route)] = at - max(0.0, start)
-    first = next(iter(windows))
-    _, line_direction = point_at(windows[first], shift[first])
+    lines = {route: point_at(windows[route], shift[route]) for route in windows}
 
     pieces = [
         LineString(w).buffer(cfg["half_width_m"], cap_style="flat")
@@ -283,7 +292,16 @@ def run(area_name: str, night: str) -> pd.DataFrame:
     ]
     corridor = unary_union(pieces).buffer(0)
     if corridor.geom_type == "MultiPolygon":
-        corridor = next(g for g in corridor.geoms if g.contains(Point(line_point)))
+        corridor = max(
+            corridor.geoms,
+            key=lambda g: sum(g.contains(Point(p)) for p, _ in lines.values()),
+        )
+        keep = {r for r, (p, _) in lines.items() if corridor.contains(Point(p))}
+        dropped = int((~agents["route"].isin(keep)).sum())
+        log.warning("corridor is in pieces: %d walkers outside it dropped", dropped)
+        windows = {r: w for r, w in windows.items() if r in keep}
+        lines = {r: v for r, v in lines.items() if r in keep}
+        agents = agents[agents["route"].isin(keep)]
     corridor = corridor.simplify(0.2)
 
     times = pd.to_datetime(agents["time"])
@@ -304,9 +322,7 @@ def run(area_name: str, night: str) -> pd.DataFrame:
         corridor.area,
     )
 
-    seconds, most = simulate(
-        jps, corridor, windows, entries, line_point, line_direction, cfg
-    )
+    seconds, most = simulate(jps, corridor, windows, entries, lines, cfg)
     crossing_times = pd.Series(zero + pd.to_timedelta(seconds, unit="s"))
     egress = pd.read_parquet(out / "observed_egress.parquet")
     egress = egress[

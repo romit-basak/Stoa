@@ -108,6 +108,7 @@ class FakeJuPedSim:
             self.walking[self.next_id] = FakeJuPedSim.Agent(
                 self.next_id, params.position, targets, params.speed
             )
+            return self.next_id
 
         def iterate(self, count=1):
             for _ in range(count):
@@ -137,33 +138,50 @@ class FakeJuPedSim:
             return self.time
 
 
+CFG = {
+    "dt": 0.05,
+    "check_s": 0.5,
+    "max_minutes": 30,
+    "seed": 1,
+    "speed_mps": 1.3,
+    "half_width_m": 3.0,
+    "entry_inset_m": 0.0,
+    "lateral_offsets_m": [0.0],
+    "waypoint_spacing_m": 15.0,
+    "waypoint_reach_m": 2.0,
+    "exit_radius_m": 2.0,
+    "agent_radius_m": 0.2,
+}
+
+
 def test_every_agent_crosses_the_line_once_at_walking_speed():
     window = np.array([[50.0, 0.0], [250.0, 0.0]])
     entries = pd.DataFrame({"route": [0] * 10, "entry_s": np.arange(10) * 4.0})
-    cfg = {
-        "dt": 0.05,
-        "check_s": 0.5,
-        "max_minutes": 30,
-        "seed": 1,
-        "speed_mps": 1.3,
-        "half_width_m": 3.0,
-        "entry_inset_m": 0.0,
-        "lateral_offsets_m": [0.0],
-        "waypoint_spacing_m": 15.0,
-        "waypoint_reach_m": 2.0,
-        "exit_radius_m": 2.0,
-        "agent_radius_m": 0.2,
-    }
     seconds, most = microsim.simulate(
         FakeJuPedSim,
         box(40, -3, 260, 3),
         {0: window},
         entries,
-        np.array([150.0, 0.0]),
-        np.array([1.0, 0.0]),
-        cfg,
+        {0: (np.array([150.0, 0.0]), np.array([1.0, 0.0]))},
+        CFG,
     )
     assert len(seconds) == 10
     expected = entries["entry_s"] + 100 / 1.3
     assert np.sort(seconds) == pytest.approx(expected.to_numpy(), abs=1.0)
     assert most >= 1
+
+
+def test_each_route_is_counted_at_its_own_line_whichever_way_it_goes():
+    # Two parallel ways 8 m apart, walked in opposite directions, as on a street whose
+    # roadway and footpath are mapped separately.
+    east = np.array([[50.0, 0.0], [250.0, 0.0]])
+    west = np.array([[250.0, 8.0], [50.0, 8.0]])
+    entries = pd.DataFrame({"route": [0, 1, 0, 1], "entry_s": [0.0, 0.0, 5.0, 5.0]})
+    lines = {
+        0: (np.array([150.0, 0.0]), np.array([1.0, 0.0])),
+        1: (np.array([150.0, 8.0]), np.array([-1.0, 0.0])),
+    }
+    seconds, _ = microsim.simulate(
+        FakeJuPedSim, box(40, -3, 260, 11), {0: east, 1: west}, entries, lines, CFG
+    )
+    assert len(seconds) == 4

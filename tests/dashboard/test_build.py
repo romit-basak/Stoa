@@ -178,6 +178,10 @@ def test_multi_city_dashboard_discovery_and_build(tmp_path: Path) -> None:
     )
     assert "Pick strength (required)" in html
     assert "Direct Forecast (No LLM)" in html
+    assert "Footsteps" in html
+    assert "composer-box" in html
+    assert "radial-gradient" not in html
+    assert "linear-gradient" not in html
     assert "fitBounds" in html
 
 

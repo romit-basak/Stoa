@@ -8,21 +8,25 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <style>
     :root {
-      --ink: #1E1338;
-      --ink-soft: #5E4E7A;
-      --blue: #7C3AED;
-      --sky: #F97316;
-      --cyan: #EA580C;
-      --indigo: #9333EA;
+      --canvas: #FAF7F2;
+      --surface: #FFFFFF;
+      --surface-warm: #FFFDF9;
+      --surface-tint: #F4EFE7;
+      --ink: #1C2430;
+      --ink-soft: #5C6473;
+      --blue: #E85D3F;
+      --coral: #E85D3F;
+      --coral-hover: #D44B2E;
+      --sky: #F59E0B;
+      --cyan: #D97706;
+      --teal: #0D9488;
+      --indigo: #2563EB;
       --emerald: #059669;
-      --rose: #E11D48;
+      --rose: #DC2626;
       --amber: #D97706;
-      --glass-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.78) 0%, rgba(248, 240, 255, 0.52) 56%, rgba(255, 243, 232, 0.52) 100%);
-      --glass-bg-strong: linear-gradient(145deg, rgba(255, 255, 255, 0.90) 0%, rgba(250, 243, 255, 0.72) 100%);
-      --glass-border: rgba(255, 255, 255, 0.86);
-      --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(124, 58, 237, 0.12);
-      --glass-shadow: 0 22px 54px rgba(49, 20, 96, 0.11), 0 2px 10px rgba(49, 20, 96, 0.05);
-      --hairline: rgba(124, 58, 237, 0.14);
+      --border: #E8E0D4;
+      --hairline: #EFE8DD;
+      --shadow: 0 10px 28px rgba(28, 36, 48, 0.06), 0 2px 6px rgba(28, 36, 48, 0.04);
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
@@ -31,95 +35,105 @@
       min-height: 100vh;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
       color: var(--ink);
-      background:
-        radial-gradient(60% 52% at 8% 6%, rgba(196, 181, 253, 0.58) 0%, rgba(196, 181, 253, 0) 70%),
-        radial-gradient(54% 48% at 90% 10%, rgba(253, 186, 116, 0.54) 0%, rgba(253, 186, 116, 0) 72%),
-        radial-gradient(52% 52% at 82% 88%, rgba(216, 180, 254, 0.48) 0%, rgba(216, 180, 254, 0) 72%),
-        radial-gradient(55% 48% at 14% 84%, rgba(254, 215, 170, 0.52) 0%, rgba(254, 215, 170, 0) 72%),
-        #FBF7FF;
-      background-attachment: fixed;
+      background-color: var(--canvas);
+      /* Lively repeating Footsteps trail motif on flat solid warm-ivory canvas (zero gradients) */
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%23E85D3F' fill-opacity='0.065'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E");
+      background-size: 180px 180px;
       -webkit-font-smoothing: antialiased;
       line-height: 1.5;
     }
     .wrap {
-      max-width: 1520px; margin: 0 auto; padding: 24px 24px 56px;
-      display: flex; flex-direction: column; gap: 20px;
+      max-width: 1520px; margin: 0 auto; padding: 22px 24px 56px;
+      display: flex; flex-direction: column; gap: 18px;
     }
     .glass {
-      background: var(--glass-bg);
-      backdrop-filter: blur(28px) saturate(190%);
-      -webkit-backdrop-filter: blur(28px) saturate(190%);
-      border: 1px solid var(--glass-border);
-      border-radius: 24px;
-      box-shadow: var(--glass-shadow), var(--glass-rim);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      box-shadow: var(--shadow);
     }
     .glass-pill {
-      background: var(--glass-bg-strong);
-      backdrop-filter: blur(20px) saturate(180%);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.88);
+      background: var(--surface-warm);
+      border: 1px solid var(--border);
       border-radius: 999px;
-      box-shadow: 0 4px 16px rgba(49, 20, 96, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      box-shadow: 0 2px 6px rgba(28, 36, 48, 0.04);
     }
     header.glass {
       padding: 18px 24px; display: flex; flex-wrap: wrap; align-items: center;
       justify-content: space-between; gap: 16px;
+      border-top: 4px solid var(--coral);
     }
-    .brand-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .brand-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .brand-title {
-      font-size: 30px; font-weight: 800; letter-spacing: 0.10em; margin: 0; line-height: 1;
-      background: linear-gradient(135deg, #2E1065 0%, #7C3AED 54%, #F97316 100%);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      font-size: 28px; font-weight: 800; letter-spacing: 0.10em; margin: 0; line-height: 1;
+      color: var(--ink);
     }
-    .brand-tag { font-size: 13px; font-weight: 600; color: var(--blue); letter-spacing: 0.03em; }
-    .brand-sub { font-size: 12.5px; color: var(--ink-soft); margin-top: 4px; }
+    .footsteps-trail { display: inline-flex; align-items: center; gap: 4px; }
+    .footstep-svg { width: 15px; height: 15px; fill: var(--coral); opacity: 0.28; animation: stepPulse 2.8s infinite ease-in-out; }
+    .footstep-svg:nth-child(2) { fill: var(--teal); animation-delay: 0.55s; transform: translateY(-3px) rotate(12deg); }
+    .footstep-svg:nth-child(3) { fill: var(--sky); animation-delay: 1.1s; transform: translateY(2px) rotate(-10deg); }
+    .footstep-svg:nth-child(4) { fill: var(--coral); animation-delay: 1.65s; transform: translateY(-2px) rotate(10deg); }
+    @keyframes stepPulse {
+      0%, 100% { opacity: 0.25; }
+      35% { opacity: 1; }
+      70% { opacity: 0.35; }
+    }
+    .brand-tag {
+      font-size: 12.5px; font-weight: 700; color: var(--coral); letter-spacing: 0.03em;
+      background: #FFF1EC; padding: 4px 10px; border-radius: 999px; border: 1px solid #FAD6CA;
+    }
+    .brand-sub { font-size: 12.5px; color: var(--ink-soft); margin-top: 5px; }
     .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .pill { padding: 6px 13px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
     .api-bar { padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .section-title { font-size: 11.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-soft); }
+    .section-title { font-size: 11.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
     .subcard-note { font-size: 12px; font-weight: 500; color: var(--ink-soft); }
 
     .btn {
       font-family: inherit; font-size: 12.5px; font-weight: 600;
-      border: 1px solid rgba(255, 255, 255, 0.9); background: rgba(255, 255, 255, 0.82);
+      border: 1px solid var(--border); background: var(--surface);
       color: var(--ink); padding: 7px 14px; border-radius: 999px; cursor: pointer;
-      transition: all 0.16s ease; box-shadow: 0 2px 8px rgba(49, 20, 96, 0.06);
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+      box-shadow: 0 1px 3px rgba(28, 36, 48, 0.05);
     }
-    .btn:hover:not(:disabled) { background: #fff; transform: translateY(-1px); color: var(--blue); }
+    .btn:hover:not(:disabled) { background: var(--surface-tint); border-color: #D7CBB8; transform: translateY(-1px); color: var(--coral); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-primary { background: linear-gradient(135deg, #7C3AED, #F97316); color: #fff; border-color: transparent; }
-    .btn-primary:hover:not(:disabled) { color: #fff; filter: brightness(1.06); }
-    .btn-ok { background: rgba(5, 150, 105, 0.14); color: var(--emerald); border-color: rgba(5, 150, 105, 0.35); }
-    .btn-ok:hover:not(:disabled) { background: var(--emerald); color: #fff; }
-    .btn-danger { background: rgba(225, 29, 72, 0.12); color: var(--rose); border-color: rgba(225, 29, 72, 0.30); }
-    .btn-danger:hover:not(:disabled) { background: var(--rose); color: #fff; }
+    .btn-primary { background: var(--coral); color: #fff; border-color: var(--coral); }
+    .btn-primary:hover:not(:disabled) { background: var(--coral-hover); border-color: var(--coral-hover); color: #fff; }
+    .btn-ok { background: #ECFDF5; color: var(--emerald); border-color: #A7F3D0; }
+    .btn-ok:hover:not(:disabled) { background: var(--emerald); border-color: var(--emerald); color: #fff; }
+    .btn-danger { background: #FEF2F2; color: var(--rose); border-color: #FECACA; }
+    .btn-danger:hover:not(:disabled) { background: var(--rose); border-color: var(--rose); color: #fff; }
 
     .chip-btn {
       font-family: inherit; font-size: 11.5px; font-weight: 600; padding: 5px 11px;
-      border-radius: 999px; cursor: pointer; border: 1px solid rgba(124, 58, 237, 0.24);
-      background: rgba(245, 240, 255, 0.88); color: var(--blue); transition: all 0.15s ease;
+      border-radius: 999px; cursor: pointer; border: 1px solid var(--border);
+      background: var(--surface-warm); color: var(--ink); transition: all 0.15s ease;
     }
-    .chip-btn:hover, .chip-btn.active { background: linear-gradient(135deg, #7C3AED, #F97316); color: #fff; border-color: transparent; }
+    .chip-btn:hover, .chip-btn.active { background: var(--coral); color: #fff; border-color: var(--coral); }
 
-    select, input[type="text"], input[type="url"], input[type="search"], input[type="date"], textarea {
+    select, input[type="text"], input[type="url"], input[type="search"], input[type="date"] {
       font-family: inherit; font-size: 12.5px; color: var(--ink);
-      background: rgba(255, 255, 255, 0.88); border: 1px solid rgba(124, 58, 237, 0.22);
+      background: var(--surface); border: 1.5px solid var(--border);
       border-radius: 12px; padding: 7px 12px; outline: none;
-      box-shadow: 0 2px 8px rgba(49, 20, 96, 0.05);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
-    textarea { resize: vertical; min-height: 44px; }
+    select:focus, input:focus {
+      border-color: var(--coral);
+      box-shadow: 0 0 0 3px rgba(232, 93, 63, 0.13);
+    }
 
-    .segmented { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 999px; background: rgba(124, 58, 237, 0.09); border: 1px solid rgba(255, 255, 255, 0.78); }
-    .seg-btn { font-family: inherit; font-size: 12px; font-weight: 600; border: none; background: transparent; color: var(--ink-soft); padding: 6px 14px; border-radius: 999px; cursor: pointer; transition: all 0.16s ease; }
-    .seg-btn.active { background: rgba(255, 255, 255, 0.95); color: var(--blue); box-shadow: 0 4px 12px rgba(124, 58, 237, 0.16); }
+    .segmented { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 999px; background: var(--surface-tint); border: 1px solid var(--border); }
+    .seg-btn { font-family: inherit; font-size: 12px; font-weight: 600; border: none; background: transparent; color: var(--ink-soft); padding: 6px 14px; border-radius: 999px; cursor: pointer; transition: all 0.15s ease; }
+    .seg-btn.active { background: var(--surface); color: var(--coral); box-shadow: 0 2px 6px rgba(28, 36, 48, 0.08); }
 
     /* Main 3-column workspace: Chat | Editable Map | Scenario & Pending Confirmations */
     .workspace {
       display: grid;
-      grid-template-columns: minmax(320px, 1.05fr) minmax(420px, 1.55fr) minmax(300px, 0.95fr);
+      grid-template-columns: minmax(340px, 1.08fr) minmax(420px, 1.52fr) minmax(300px, 0.95fr);
       gap: 18px;
       align-items: stretch;
     }
@@ -136,19 +150,76 @@
 
     /* Chat column */
     .chat-log {
-      flex: 1; overflow-y: auto; max-height: 410px; min-height: 260px;
-      display: flex; flex-direction: column; gap: 10px; padding: 10px;
-      background: rgba(255, 255, 255, 0.54); border: 1px solid rgba(255, 255, 255, 0.88);
+      flex: 1; overflow-y: auto; max-height: 390px; min-height: 240px;
+      display: flex; flex-direction: column; gap: 10px; padding: 12px;
+      background: var(--surface-warm); border: 1px solid var(--border);
       border-radius: 16px;
     }
-    .msg { max-width: 92%; padding: 10px 13px; border-radius: 14px; font-size: 13px; line-height: 1.45; }
-    .msg.user { align-self: flex-end; background: linear-gradient(135deg, #7C3AED, #9333EA); color: #fff; border-bottom-right-radius: 4px; }
-    .msg.agent { align-self: flex-start; background: rgba(255, 255, 255, 0.92); border: 1px solid rgba(124, 58, 237, 0.18); border-bottom-left-radius: 4px; }
+    .msg { max-width: 90%; padding: 10px 14px; border-radius: 16px; font-size: 13px; line-height: 1.5; }
+    .msg.user { align-self: flex-end; background: var(--coral); color: #fff; border-bottom-right-radius: 4px; }
+    .msg.agent { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 4px; box-shadow: 0 1px 3px rgba(28, 36, 48, 0.04); }
     .msg-meta { font-size: 10.5px; opacity: 0.72; margin-top: 4px; }
     .q-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    /* Unified Aesthetic Chat Composer */
     .chat-compose { display: flex; flex-direction: column; gap: 8px; }
-    .chat-compose-row { display: flex; gap: 8px; align-items: flex-end; }
-    .chat-compose-row textarea { flex: 1; }
+    .composer-box {
+      background: var(--surface);
+      border: 1.5px solid #DDD2C3;
+      border-radius: 18px;
+      padding: 10px 12px 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 4px 14px rgba(28, 36, 48, 0.05);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .composer-box:focus-within {
+      border-color: var(--coral);
+      box-shadow: 0 0 0 3.5px rgba(232, 93, 63, 0.14), 0 6px 18px rgba(28, 36, 48, 0.06);
+    }
+    .composer-box textarea {
+      width: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      resize: none;
+      padding: 2px 0;
+      margin: 0;
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink);
+      min-height: 66px;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .composer-box textarea::placeholder { color: #8B8E98; }
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 6px;
+      border-top: 1px solid var(--hairline);
+    }
+    .composer-hint { font-size: 11.5px; color: #8B8E98; }
+    .btn-send {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 16px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      background: var(--coral);
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .btn-send:hover:not(:disabled) { background: var(--coral-hover); transform: translateY(-1px); }
+    .btn-send:disabled { opacity: 0.45; cursor: not-allowed; }
 
     /* Map column */
     .map-search-wrap { position: relative; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -267,13 +338,19 @@
     <div>
       <div class="brand-row">
         <h1 class="brand-title">STOA</h1>
-        <span class="brand-tag" id="hdrSiteTag">Interactive Planning Agent &amp; Editable Map</span>
+        <span class="footsteps-trail" aria-hidden="true" title="Footsteps">
+          <svg class="footstep-svg" viewBox="0 0 24 24"><ellipse cx="11" cy="9" rx="4.5" ry="6.5" transform="rotate(-14 11 9)"/><circle cx="13.5" cy="18.5" r="3"/></svg>
+          <svg class="footstep-svg" viewBox="0 0 24 24"><ellipse cx="13" cy="9" rx="4.5" ry="6.5" transform="rotate(14 13 9)"/><circle cx="10.5" cy="18.5" r="3"/></svg>
+          <svg class="footstep-svg" viewBox="0 0 24 24"><ellipse cx="11" cy="9" rx="4.5" ry="6.5" transform="rotate(-14 11 9)"/><circle cx="13.5" cy="18.5" r="3"/></svg>
+          <svg class="footstep-svg" viewBox="0 0 24 24"><ellipse cx="13" cy="9" rx="4.5" ry="6.5" transform="rotate(14 13 9)"/><circle cx="10.5" cy="18.5" r="3"/></svg>
+        </span>
+        <span class="brand-tag" id="hdrSiteTag">Footsteps · Planning Agent &amp; Editable Map</span>
       </div>
-      <div class="brand-sub" id="hdrSub">Chat with the planning agent or edit the map to set location, date, time, and closures — no static defaults.</div>
+      <div class="brand-sub" id="hdrSub">Follow the footsteps: chat with the planning agent or edit the map to set location, date, time, and closures.</div>
     </div>
     <div class="pills">
       <span class="glass-pill pill"><span class="dot" id="apiDot" style="background:var(--sky);"></span><span id="apiStatusText">Connecting…</span></span>
-      <span class="glass-pill pill" id="modeBadge"><span class="dot" style="background:var(--blue);"></span><span id="modeBadgeText">Detecting Agent API…</span></span>
+      <span class="glass-pill pill" id="modeBadge"><span class="dot" style="background:var(--teal);"></span><span id="modeBadgeText">Detecting Agent API…</span></span>
     </div>
   </header>
 
@@ -312,9 +389,15 @@
       <div id="questionChips" class="q-chips"></div>
 
       <div class="chat-compose">
-        <div class="chat-compose-row">
-          <textarea id="chatInput" rows="2" placeholder="Describe your event, location, date &amp; time… e.g. 'Saturday's game at Marvel, 7:25pm start, about 40,000 people, half by train'"></textarea>
-          <button id="btnSendMsg" class="btn btn-primary" style="height:44px;">Send</button>
+        <div class="composer-box">
+          <textarea id="chatInput" rows="3" placeholder="Tell STOA your event, location, date &amp; time… e.g. Saturday at Marvel, 7:25pm, 40,000 people, half by train"></textarea>
+          <div class="composer-footer">
+            <span class="composer-hint">Enter to send · Shift+Enter for new line</span>
+            <button id="btnSendMsg" class="btn-send">
+              <span>Send</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2L15 22L11 13L2 9L22 2Z"/></svg>
+            </button>
+          </div>
         </div>
         <div class="subcard-note">Nothing the agent proposes applies until you click <b>Confirm</b> in the scenario panel.</div>
       </div>
@@ -1346,11 +1429,13 @@ async function handleSendMessage() {
   const text = inp.value.trim();
   if (!text || !sessionId) return;
   inp.value = "";
+  inp.style.height = "66px";
   appendChat("user", text);
 
   const btn = document.getElementById("btnSendMsg");
+  const btnLbl = btn.querySelector("span");
   btn.disabled = true;
-  btn.textContent = "Thinking…";
+  if (btnLbl) btnLbl.textContent = "Thinking…";
   try {
     const res = await StoaClient.sendMessage(sessionId, text);
     // Spec: show llm and template replies identically; log grounded for diagnostics
@@ -1376,7 +1461,7 @@ async function handleSendMessage() {
     setStatus("err", `Agent message failed: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Send";
+    if (btnLbl) btnLbl.textContent = "Send";
   }
 }
 
@@ -2177,8 +2262,13 @@ function renderDiagnosticsTab() {
 
 // Event Wiring
 document.getElementById("btnSendMsg").addEventListener("click", handleSendMessage);
-document.getElementById("chatInput").addEventListener("keydown", (e) => {
+const chatInputEl = document.getElementById("chatInput");
+chatInputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSendMessage(); }
+});
+chatInputEl.addEventListener("input", () => {
+  chatInputEl.style.height = "auto";
+  chatInputEl.style.height = `${Math.min(160, Math.max(66, chatInputEl.scrollHeight))}px`;
 });
 document.getElementById("btnConnectApi").addEventListener("click", () => connectToApi(document.getElementById("apiUrlInput").value));
 document.getElementById("btnNewSession").addEventListener("click", startNewSession);

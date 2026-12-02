@@ -31,6 +31,7 @@ from typing import Any, Literal, Protocol
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from src.agents import forecast_walkers as fw
 from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
 from src.agents.bundle import (
     CLOSURE_CAVEAT,
@@ -43,6 +44,13 @@ from src.agents.bundle import (
 )
 from src.agents.event_spec import EventExtraction, EventSpec, with_defaults
 from src.agents.fields import text_only_schema
+from src.agents.forecast_walkers import (
+    NotReady,
+    WalkerRun,
+    ready_spec,
+    top_segments,
+    walker_bundle_parts,
+)
 from src.agents.places import PlaceQuery
 from src.agents.scenario import Change, NetworkEdit, Scenario
 
@@ -73,6 +81,21 @@ class Runtime(Protocol):
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
         """Ranked candidates: place_id, name, kind, reason (src.agents.resolve_place)."""
+        ...
+
+    def background(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+    ) -> pd.DataFrame:
+        """As `predict`, with the event flags off (run_walkers' background)."""
+        ...
+
+    def forecast_walkers(
+        self, spec: EventSpec, edits: Sequence[NetworkEdit], today: dt.date
+    ) -> WalkerRun:
+        """The forecast mode's walkers for a confirmed spec (src/agents/forecast_walkers.py)."""
         ...
 
 
@@ -184,6 +207,16 @@ class RunPrediction(_Args):
     date: dt.date
     from_hour: int = Field(ge=0, le=23, description="First local clock hour, 0-23")
     to_hour: int = Field(ge=1, le=24, description="Hour after the last, 1-24")
+
+
+class RunWalkers(_Args):
+    scenario_id: str
+    segment_ids: list[str] | None = Field(
+        None,
+        max_length=MAX_SEGMENTS,
+        description="Segments to report, from earlier results or the user's map picks; "
+        "omit for the segments with the most walkers",
+    )
 
 
 class Compare(_Args):
@@ -402,6 +435,63 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     return bundle.model_dump(mode="json")
 
 
+def today() -> dt.date:
+    """The date relative event dates resolve from (a function, so tests can fix it)."""
+    return dt.date.today()
+
+
+def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
+    """The forecast mode on the scenario's confirmed event (src/agents/forecast_walkers.py):
+    the event's walkers per segment and hour, plus the background, as a bundle."""
+    s = _scenario(session, a.scenario_id)
+    try:
+        spec = ready_spec(s)
+    except NotReady as e:
+        raise ToolError(str(e)) from None
+    rt = session.runtime
+    try:
+        result = rt.forecast_walkers(spec, s.edits, today())
+    except ValueError as e:  # CapacityMissing, no parking for a car share, no route
+        raise ToolError(f"the walkers can't run: {e}") from None
+    closed = s.closed()
+    if a.segment_ids:
+        ids = [x for x in a.segment_ids if x not in closed]
+    else:
+        ids = top_segments(
+            result.hourly, int(fw.walkers_config().get("report_segments", 10)), closed
+        )
+    hours = sorted(
+        result.hourly.loc[result.hourly["segment_id"].isin(ids), "hour"].unique()
+    )
+    bg = (
+        rt.background(s.edits, ids, [pd.Timestamp(h) for h in hours])
+        if ids and hours
+        else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
+    )
+    parts = walker_bundle_parts(
+        result,
+        bg,
+        ids,
+        closed,
+        rt.segment_label,
+        validated=bool(fw.walkers_config().get("validated", False)),
+        adjustments=bool(s.adjustments),
+    )
+    bundle = Bundle(
+        bundle_id=session.new_id("res"),
+        kind="forecast",
+        scenario_id=s.scenario_id,
+        model=f"forecast mode walkers; background {rt.model_label}",
+        **parts,
+    )
+    session.bundles[bundle.bundle_id] = bundle
+    session.register(
+        bundle.bundle_id,
+        *(p.ref for p in bundle.places if p.kind in ("segment", "closed_segment")),
+    )
+    return bundle.model_dump(mode="json")
+
+
 def compare(session: Session, a: Compare) -> dict[str, Any]:
     b0, b1 = session.bundles[a.before], session.bundles[a.after]
     if b0.kind != "prediction" or b1.kind != "prediction":
@@ -464,6 +554,11 @@ class Tool:
     args: type[_Args]
     description: str
     runs_model: bool = False
+    # Offered to the model only while this returns True (e.g. a config flag).
+    enabled: Callable[[], bool] | None = None
+
+    def on(self) -> bool:
+        return self.enabled is None or self.enabled()
 
 
 TOOLS: dict[str, Tool] = {
@@ -501,6 +596,16 @@ TOOLS: dict[str, Tool] = {
         "Predicted passersby per hour on segments, for the scenario's confirmed changes.",
         runs_model=True,
     ),
+    "run_walkers": Tool(
+        run_walkers,
+        RunWalkers,
+        "Forecast the confirmed event's own crowd walking to and from the venue: walkers "
+        "per segment and hour, plus the background. Needs the venue, gates, crowd size, "
+        "times and arrival shares confirmed. Planning guidance, never a crowd-safety "
+        "assessment.",
+        runs_model=True,
+        enabled=lambda: fw.walkers_enabled(),
+    ),
     "compare": Tool(
         compare,
         Compare,
@@ -535,6 +640,12 @@ def _call(session: Session, name: str, args: dict[str, Any]) -> ToolResult:
         )
     session.calls += 1
     tool = TOOLS[name]
+    if not tool.on():
+        return ToolResult(
+            tool=name,
+            ok=False,
+            error=f"{name} is turned off here; answer without it",
+        )
     if tool.runs_model:
         # The model's runs are budgeted per turn; runs the user asks for in the UI aren't.
         if session.runs >= session.max_runs:
@@ -570,6 +681,8 @@ def declarations() -> list[dict[str, Any]]:
     """Function declarations for the model (google-genai `parameters_json_schema`)."""
     out = []
     for name, tool in TOOLS.items():
+        if not tool.on():
+            continue
         schema = tool.args.model_json_schema()
         if "Source" in schema.get("$defs", {}):
             schema = text_only_schema(schema)

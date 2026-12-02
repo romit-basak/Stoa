@@ -85,3 +85,15 @@ closures:
   conserve_radius_m: 400
   # Recomputed tables kept per edit list, so repeated runs of a scenario are fast.
   cache_size: 8
+
+# The run_walkers tool: the forecast mode (src/simulation/forecast.py) on the scenario's
+# confirmed event (src/agents/forecast_walkers.py). `enabled` decides whether the tool is
+# offered to the model and whether the dashboard's walkers route runs; it stays off while the
+# forecast mode fails its check against past AFL games at Marvel Stadium
+# (docs/simulation/forecast.md, "Validation"). `validated` drops the "rough guidance" caveat
+# and is set only by a passing check.
+walkers:
+  enabled: false
+  validated: false
+  # Segments reported when the call names none: the most walkers in their busiest hour.
+  report_segments: 10

@@ -126,7 +126,11 @@ class FlowRuntime:
         return edited
 
     def _predict(
-        self, tables: Any, segment_ids: list[str], hours: list[pd.Timestamp]
+        self,
+        tables: Any,
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+        events_off: bool = False,
     ) -> pd.DataFrame:
         from src.api.features import build_features
 
@@ -138,6 +142,11 @@ class FlowRuntime:
         rows, feats, _ = build_features(
             tables, segment_ids, hours, weather, self.variant
         )
+        if events_off:
+            from src.simulation.forecast import without_events
+
+            cap = float(self.tables.fcfg["events"].get("max_distance_m", 3000))
+            feats = without_events(feats, cap)
         pred = self.model.predict(feats)
         return pd.DataFrame(
             {
@@ -169,6 +178,39 @@ class FlowRuntime:
             self.near_closure(edited),
             segment_ids,
         )
+
+    def background(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+    ) -> pd.DataFrame:
+        """As `predict`, with every event flag off: the background the event's walkers are
+        added to (run_walkers), so the event crowd isn't counted twice."""
+        if not edits:
+            return self._predict(self.tables, segment_ids, hours, events_off=True)
+        edited = self.edited_tables(edits)
+        if not self.conserve_trips or not edited.closed:
+            return self._predict(edited, segment_ids, hours, events_off=True)
+        return conserve(
+            lambda ids: self._predict(self.tables, ids, hours, events_off=True),
+            lambda ids: self._predict(edited, ids, hours, events_off=True),
+            set(edited.closed),
+            self.near_closure(edited),
+            segment_ids,
+        )
+
+    def forecast_walkers(
+        self, spec: Any, edits: Sequence[NetworkEdit], today: dt.date
+    ) -> Any:
+        """The forecast mode's walkers for a confirmed event spec, routed around the closed
+        segments (src/agents/forecast_walkers.py). The site's routing graph and transit
+        layer load on the first call."""
+        from src.agents.forecast_walkers import SiteLayers, run_forecast
+
+        if getattr(self, "_layers", None) is None:
+            self._layers = SiteLayers(self.site)
+        return run_forecast(self._layers, spec, edits, today, self.tables.timezone)
 
     def near_closure(self, edited: Any) -> set[str]:
         """Segments whose features the closure changed, within conserve_radius_m of a closed

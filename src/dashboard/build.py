@@ -530,6 +530,31 @@ def load_bias_csv(path: Path) -> list[dict[str, Any]]:
         return list(csv.DictReader(fh))
 
 
+def load_sites_config(
+    path: Path = REPO_ROOT / "configs" / "data.yaml",
+) -> dict[str, dict[str, Any]]:
+    """Read site definitions (center, bbox, timezone) from configs/data.yaml."""
+    if not path.exists():
+        return {}
+    try:
+        import yaml
+    except ImportError:
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for site_id, cfg in (raw.get("sites") or {}).items():
+        if not isinstance(cfg, dict):
+            continue
+        out[str(site_id)] = {
+            "id": str(site_id),
+            "label": str(site_id).replace("_", " ").title(),
+            "center": cfg.get("center"),
+            "bbox": cfg.get("bbox"),
+            "timezone": cfg.get("timezone"),
+        }
+    return out
+
+
 def discover_scenario_dirs(sim_root: Path) -> list[Path]:
     """Find every scenario/city directory under `sim_root` with meta.json + sensors.json."""
     if not sim_root.exists():
@@ -670,9 +695,11 @@ def build_dashboard(
             )
         )
 
+    sites_cfg = load_sites_config()
     bundle = {
         "project": "STOA",
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        "sites": sites_cfg,
         "scenarios": scenarios,
     }
 

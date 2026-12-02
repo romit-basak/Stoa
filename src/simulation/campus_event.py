@@ -227,7 +227,9 @@ def residence_halls(site: str, ocfg: dict[str, Any], crs: Any) -> pd.DataFrame:
     inside = (
         (mid.x >= box[0]) & (mid.x <= box[2]) & (mid.y >= box[1]) & (mid.y <= box[3])
     )
-    ours = b["operator"].isna() | b["operator"].fillna("").str.contains("Northeastern")
+    ours = b["operator"].isna() | b["operator"].fillna("").str.contains(
+        ocfg["operator"], regex=False
+    )
     halls = b[(b["building"] == "dormitory") & inside.to_numpy() & ours].copy()
     listed = {k for key in ocfg["beds_2012"] for k in str(key).split("+")}
     extra = b[b["key"].isin(listed) & ~b["key"].isin(halls["key"])]
@@ -1141,7 +1143,7 @@ def draw_figures(run_dir: Path, fig_dir: Path, site: str, title: str) -> list[Pa
         ax.plot(m.index, m.mean(axis=1), label=f"{n:,} attendees")
     ax.set_ylabel("people on paths and in zones")
     ax.set_title(
-        "Fall Fest walkers on site, all configurations (band: range)", fontsize=10
+        f"{title}: walkers on site, all configurations (band: range)", fontsize=10
     )
     ax.legend(fontsize=8)
     import matplotlib.dates as mdates

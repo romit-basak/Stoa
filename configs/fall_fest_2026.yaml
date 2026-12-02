@@ -96,8 +96,10 @@ origins:
     Northeastern: {osm: node/7762578821, weight_like: Symphony}
   exit_radius_m: 150
   # Residence halls: OSM building=dormitory inside the campus box (the data card's campus
-  # extent), run by Northeastern or with no operator tag, weighted by beds.
+  # extent), run by `operator` or with no operator tag, weighted by beds.
   campus_box: [-71.095, 42.333, -71.082, 42.345]
+  # Halls with an operator tag must name this operator.
+  operator: Northeastern
   # Beds per building, Northeastern IMP Notification Form, December 2012, Table 3-1:
   # https://bpb-us-e1.wpmucdn.com/sites.northeastern.edu/dist/3/787/files/2023/12/Northeastern-IMP-2013-2023-2012-12-21-1.pdf
   # 2012 figures. West Village A is mapped as two halves (North and South) and its beds are

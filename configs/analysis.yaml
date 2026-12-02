@@ -24,7 +24,8 @@ adjustment_effects:
   variant: rich             # the variant run_prediction serves by default
   # Training output folders (src.models.flow.train --output-dir), one per seed, each with
   # <variant>/oof.parquet, selected.json and candidates.json. These are the buffered runs of
-  # 15 November 2026 (seeds 7, 8 and 9; docs/models/accuracy_target.md).
+  # 15 November 2026 (seeds 7, 8 and 9, data version 961075e6, MLflow experiment
+  # stoa-flow-buffer; docs/models/accuracy_target.md).
   oof_dirs: [data/models/buffer/s7, data/models/buffer/s8, data/models/buffer/s9]
   min_hours: 2000           # a sensor needs about 12 weeks of hours before the opening
   min_condition_hours: 200  # per sensor and condition value, for the condition deviations

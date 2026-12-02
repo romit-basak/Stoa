@@ -143,6 +143,18 @@ stages:
       - src/features/sensor_match.py
       - configs/features.yaml
 
+  segment_steepness:
+    cmd: python -m src.features.segment_steepness
+    deps:
+      - data/processed/features/melbourne/osm_segment_features.parquet
+      - data/processed/features/melbourne/sensor_segment_map.parquet
+      - data/processed/features/melbourne/sensor_steepness.parquet
+      - data/raw/melbourne_portal/footpath-steepness.geojson
+      - data/raw/dem/melbourne_ga_lidar_5m.tif
+      - src/features/segment_steepness.py
+      - src/features/sensor_steepness.py
+      - configs/features.yaml
+
   # --- Hourly table, then its checks ---
 
   join_all:
@@ -248,6 +260,16 @@ stages:
       - src/pipeline/alerts.py
       - configs/validation.yaml
       - configs/schemas/counts_hourly.yaml
+  
+  drift_decision:
+    cmd: python -m src.pipeline.drift_trigger
+    deps:
+      - data/processed/features/melbourne/counts_hourly.parquet
+      - src/pipeline/drift_trigger.py
+      - src/models/flow/retrain_trigger.py
+      - src/pipeline/alerts.py
+      - configs/validation.yaml
+    always_changed: true
 
   # --- Per-minute counts (stoa_minute_feed): written to the bucket, not to data/ ---
 
@@ -380,7 +402,61 @@ stages:
     deps: [src/models/flow/registry.py, src/models/flow/notify.py, configs/models.yaml]
     always_changed: true
 
+  publish_champion:
+    cmd: python -m src.serving.publish
+    deps:
+      - src/serving/publish.py
+      - src/api/model.py
+      - data/processed/features/melbourne/osm_segment_features.parquet
+      - data/processed/features/melbourne/segment_steepness.parquet
+    always_changed: true
+
   notify_team:
     cmd: python -m src.models.flow.notify
     deps: [src/models/flow/notify.py, src/pipeline/alerts.py]
+    always_changed: true
+
+  # --- Model decay monitoring (stoa_pipeline, Mondays; docs/models/monitoring.md) ---
+  # Both read the registry and runs in MLflow, so they always count as changed.
+
+  check_decay:
+    cmd: python -m src.models.flow.monitor
+    deps:
+      - data/processed/features/melbourne/counts_hourly.parquet
+      - data/processed/training/melbourne/splits.parquet
+      - src/models/flow/monitor.py
+      - src/models/flow/retrain_trigger.py
+      - configs/models.yaml
+    always_changed: true
+
+  request_retrain:
+    cmd: python -m src.models.flow.retrain_trigger
+    deps: [src/models/flow/retrain_trigger.py, src/pipeline/alerts.py, configs/models.yaml]
+    always_changed: true
+
+  # --- Simulation & STOA Dashboard (stoa_pipeline, stoa_train, stoa_site_build) ---
+
+  run_simulation:
+    cmd: >-
+      python -m src.simulation.marauders_map.predict &&
+      python -m src.simulation.marauders_chronicle.render
+    deps:
+      - src/simulation/marauders_map
+      - src/simulation/marauders_chronicle
+      - data/processed/features/melbourne/counts_hourly.parquet
+      - data/processed/features/melbourne/osm_segment_features.parquet
+    always_changed: true
+
+  build_dashboard:
+    cmd: python -m src.dashboard.build --sim-root data/simulation
+    deps:
+      - src/dashboard/build.py
+      - data/processed/features/melbourne/counts_hourly_meta.json
+      - data/processed/bias/melbourne/slice_errors.csv
+    always_changed: true
+
+  site_build_dashboard:
+    cmd: python -m src.dashboard.build --sim-root data/simulation
+    deps:
+      - src/dashboard/build.py
     always_changed: true

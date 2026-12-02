@@ -18,6 +18,15 @@
 set -euo pipefail
 cd /srv/stoa
 
+# Hold the VM's busy lock (shared) until this exits, so idle-stop.sh can't power the VM off
+# under it; refuse with 75 if the VM is already shutting down (vm.sh then waits and retries).
+exec 9>>"${STOA_RUN_DIR:-/run}/stoa-busy.lock"
+flock -s -w 60 9 || { echo "timed out waiting for the VM's busy lock" >&2; exit 75; }
+if [ -e "${STOA_RUN_DIR:-/run}/stoa-shutting-down" ]; then
+  echo "the VM is shutting down (idle stop); try again once it has stopped" >&2
+  exit 75
+fi
+
 TUNE=false
 [ "${1:-}" = --tune ] && TUNE=true
 WAIT_MIN=${STOA_TRAIN_WAIT:-90}

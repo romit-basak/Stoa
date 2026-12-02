@@ -32,12 +32,25 @@ TAG=stoa-ops
 SCHEDULE=stoa-ops-daily-start
 IAP_RANGE=35.235.240.0/20 # where IAP connections come from
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+POLL=${STOA_VM_POLL:-5} # seconds between state and SSH checks
 
 g() { gcloud --project "$PROJECT" "$@"; }
 vm_ssh() { g compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap "$@"; }
 vm_state() { g compute instances describe "$VM" --zone "$ZONE" --format='value(status)'; }
 
+# Wait (up to 5 minutes) until the VM has finished stopping.
+wait_stopped() {
+  for _ in $(seq 60); do
+    case "$(vm_state)" in TERMINATED | STOPPED | SUSPENDED) return 0 ;; esac
+    sleep "$POLL"
+  done
+  echo "$VM didn't finish stopping within 5 minutes." >&2
+  return 1
+}
+
 start() {
+  # Starting a VM that is still stopping (the idle stop) fails: let it finish first.
+  [ "$(vm_state)" = STOPPING ] && { echo "$VM is stopping; waiting..."; wait_stopped; }
   if [ "$(vm_state)" != RUNNING ]; then
     echo "Starting $VM..."
     g compute instances start "$VM" --zone "$ZONE" --quiet
@@ -52,10 +65,32 @@ start() {
         "(docs/pipeline/cloud_vm.md, setup step 3)." >&2
       return 1
     fi
-    sleep 5
+    sleep "$POLL"
   done
   echo "VM is running but SSH isn't answering yet; try again in a minute." >&2
   return 1
+}
+
+# Run a command on the VM (starting it if needed). The idle stop can begin just as a command
+# arrives: deploy.sh, train.sh and backup.sh then exit 75, or the connection drops (255) as the
+# VM powers off. Either way nothing ran to completion, so wait for the VM to stop, start it again
+# and retry once. A 255 on a VM that stays up is a real SSH error and is returned as is.
+on_vm() {
+  local rc=0
+  start && vm_ssh --command "$1" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  local went_down=""
+  if [ "$rc" -eq 75 ]; then
+    went_down=1
+  elif [ "$rc" -eq 255 ]; then
+    for _ in $(seq 24); do
+      [ "$(vm_state)" != RUNNING ] && { went_down=1; break; }
+      sleep "$POLL"
+    done
+  fi
+  [ -n "$went_down" ] || return "$rc"
+  echo "$VM was shutting down (idle stop) as the command arrived; starting it again and retrying..." >&2
+  wait_stopped && start && vm_ssh --command "$1"
 }
 
 create() {
@@ -124,22 +159,22 @@ case "${1:-}" in
   ssh) start && vm_ssh ;;
   tunnel)
     start
-    echo "Airflow: http://localhost:8080   MLflow: http://localhost:5001   (Ctrl-C to close)"
+    echo "Airflow: http://localhost:8080   MLflow: http://localhost:5001   Dashboard: http://localhost:8501   (Ctrl-C to close)"
     echo "The VM stays up while this tunnel is open and stops itself about 15 minutes after."
-    vm_ssh -- -N -L 8080:localhost:8080 -L 5001:localhost:5001
+    vm_ssh -- -N -L 8080:localhost:8080 -L 5001:localhost:5001 -L 8501:localhost:8501
     ;;
-  deploy) start && vm_ssh --command 'sudo bash /srv/stoa/ops/vm/deploy.sh' ;;
+  deploy) on_vm 'sudo bash /srv/stoa/ops/vm/deploy.sh' ;;
   train)
     [ "${2:-}" = "" ] || [ "$2" = --tune ] || { echo "usage: $0 train [--tune]" >&2; exit 1; }
     # Run train.sh as it is on main: the VM's checkout may predate it until train.sh deploys.
     # A fresh temp file each time: a fixed /tmp name left by another user (a teammate, or
     # the CI account) can't be overwritten, since /tmp is sticky.
-    start && vm_ssh --command "cd /srv/stoa && sudo -u stoa git fetch -q origin main &&
+    on_vm "cd /srv/stoa && sudo -u stoa git fetch -q origin main &&
       f=\$(mktemp /tmp/stoa-train.XXXXXX) &&
       sudo -u stoa git show origin/main:ops/vm/train.sh > \$f &&
       sudo bash \$f ${2:-} < /dev/null; rc=\$?; rm -f \$f; exit \$rc"
     ;;
-  backup) start && vm_ssh --command 'sudo bash /srv/stoa/ops/vm/backup.sh' ;;
+  backup) on_vm 'sudo bash /srv/stoa/ops/vm/backup.sh' ;;
   backups)
     # Read straight from the bucket with your own gcloud login: works while the VM is off.
     found=$(g storage ls "gs://stoa-dvc-data/backups/postgres/*/COMPLETE" 2>/dev/null) ||

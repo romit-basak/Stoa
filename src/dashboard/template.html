@@ -1,0 +1,1211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>STOA · Pedestrian Flow Monitoring, Real Map &amp; Hourly Forecast Playback</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <style>
+    :root {
+      --ink: #1E1338;
+      --ink-soft: #5E4E7A;
+      --blue: #7C3AED;
+      --sky: #F97316;
+      --cyan: #EA580C;
+      --indigo: #9333EA;
+      --emerald: #059669;
+      --rose: #E11D48;
+      --amber: #D97706;
+      --glass-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.74) 0%, rgba(248, 240, 255, 0.46) 56%, rgba(255, 243, 232, 0.46) 100%);
+      --glass-bg-strong: linear-gradient(145deg, rgba(255, 255, 255, 0.88) 0%, rgba(250, 243, 255, 0.66) 100%);
+      --glass-border: rgba(255, 255, 255, 0.84);
+      --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(124, 58, 237, 0.12);
+      --glass-shadow: 0 22px 54px rgba(49, 20, 96, 0.11), 0 2px 10px rgba(49, 20, 96, 0.05);
+      --hairline: rgba(124, 58, 237, 0.14);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(60% 52% at 8% 6%, rgba(196, 181, 253, 0.58) 0%, rgba(196, 181, 253, 0) 70%),
+        radial-gradient(54% 48% at 90% 10%, rgba(253, 186, 116, 0.54) 0%, rgba(253, 186, 116, 0) 72%),
+        radial-gradient(52% 52% at 82% 88%, rgba(216, 180, 254, 0.48) 0%, rgba(216, 180, 254, 0) 72%),
+        radial-gradient(55% 48% at 14% 84%, rgba(254, 215, 170, 0.52) 0%, rgba(254, 215, 170, 0) 72%),
+        #FBF7FF;
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 1460px; margin: 0 auto; padding: 30px 28px 64px;
+      display: flex; flex-direction: column; gap: 26px;
+    }
+    .glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      border-radius: 26px;
+      box-shadow: var(--glass-shadow), var(--glass-rim);
+    }
+    .glass-pill {
+      background: var(--glass-bg-strong);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+      border-radius: 999px;
+      box-shadow: 0 4px 16px rgba(49, 20, 96, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+    header.glass {
+      padding: 22px 28px; display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 18px;
+    }
+    .brand-row { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+    .brand-title {
+      font-size: 32px; font-weight: 800; letter-spacing: 0.10em; margin: 0; line-height: 1;
+      background: linear-gradient(135deg, #2E1065 0%, #7C3AED 54%, #F97316 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .brand-tag { font-size: 13px; font-weight: 600; color: var(--blue); letter-spacing: 0.03em; }
+    .brand-sub { font-size: 13px; color: var(--ink-soft); margin-top: 6px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .pill { padding: 7px 14px; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 1240px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 680px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .kpi { padding: 18px 20px; display: flex; flex-direction: column; gap: 5px; transition: transform 0.22s ease, box-shadow 0.22s ease; }
+    .kpi:hover { transform: translateY(-2px); box-shadow: 0 26px 56px rgba(124, 58, 237, 0.14), var(--glass-rim); }
+    .kpi-head { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
+    .kpi-val { font-size: 25px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 11.8px; color: var(--ink-soft); }
+
+    .stage-panel { padding: 26px 28px; display: flex; flex-direction: column; gap: 20px; }
+    .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .section-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--ink-soft); }
+    .segmented { display: inline-flex; flex-wrap: wrap; gap: 5px; padding: 5px; border-radius: 999px; background: rgba(124, 58, 237, 0.09); border: 1px solid rgba(255, 255, 255, 0.78); }
+    .seg-btn { font-family: inherit; font-size: 12.5px; font-weight: 600; border: none; background: transparent; color: var(--ink-soft); padding: 7px 16px; border-radius: 999px; cursor: pointer; transition: all 0.18s ease; }
+    .seg-btn.active { background: rgba(255, 255, 255, 0.94); color: var(--blue); box-shadow: 0 4px 14px rgba(124, 58, 237, 0.16); }
+
+    .stage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; align-items: stretch; }
+    .stage-grid.only-map, .stage-grid.only-video { grid-template-columns: 1fr; }
+    .stage-grid.only-map .video-card { display: none; }
+    .stage-grid.only-video .map-card { display: none; }
+    @media (max-width: 1080px) { .stage-grid { grid-template-columns: 1fr; } }
+
+    .stage-card {
+      background: rgba(255, 255, 255, 0.56); border: 1px solid rgba(255, 255, 255, 0.88);
+      border-radius: 22px; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94);
+    }
+    .card-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .card-label { font-size: 13px; font-weight: 700; color: var(--ink); }
+    .map-box { width: 100%; height: 440px; border-radius: 16px; overflow: hidden; border: 1px solid rgba(124, 58, 237, 0.20); position: relative; z-index: 1; background: #F3ECFA; }
+    .map-box.map-light .leaflet-tile-pane { filter: saturate(0.45) brightness(1.06) contrast(0.94); }
+    .map-box.map-dark .leaflet-tile-pane { filter: invert(100%) hue-rotate(225deg) brightness(90%) contrast(94%) saturate(0.90); }
+    .stage-grid.only-map .map-box { height: 540px; }
+    .video-box {
+      width: 100%; height: 440px; border-radius: 16px; overflow: hidden;
+      border: 1px solid rgba(249, 115, 22, 0.22); background: #F4ECD8;
+      position: relative; display: flex; align-items: center; justify-content: center;
+    }
+    .stage-grid.only-video .video-box { height: 540px; }
+    #simVideo { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+    .sim-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+      padding: 14px 20px; border-radius: 18px;
+      background: rgba(255, 255, 255, 0.62); border: 1px solid rgba(255, 255, 255, 0.88);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    .btn {
+      font-family: inherit; font-size: 12.5px; font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.9); background: rgba(255, 255, 255, 0.78);
+      color: var(--ink); padding: 8px 15px; border-radius: 999px; cursor: pointer;
+      transition: all 0.18s ease; box-shadow: 0 2px 8px rgba(49, 20, 96, 0.06);
+    }
+    .btn:hover { background: #fff; transform: translateY(-1px); color: var(--blue); }
+    .btn-primary { background: linear-gradient(135deg, #7C3AED, #F97316); color: #fff; border-color: transparent; }
+    .btn-primary:hover { color: #fff; filter: brightness(1.06); }
+    .chip-btn {
+      font-family: inherit; font-size: 11.5px; font-weight: 600; padding: 5px 11px;
+      border-radius: 999px; cursor: pointer; border: 1px solid rgba(124, 58, 237, 0.24);
+      background: rgba(245, 240, 255, 0.88); color: var(--blue); transition: all 0.16s ease;
+    }
+    .chip-btn:hover, .chip-btn.active { background: linear-gradient(135deg, #7C3AED, #F97316); color: #fff; border-color: transparent; }
+    select, input[type="search"] {
+      font-family: inherit; font-size: 12.5px; color: var(--ink);
+      background: rgba(255, 255, 255, 0.82); border: 1px solid rgba(255, 255, 255, 0.92);
+      border-radius: 999px; padding: 7px 13px; outline: none;
+      box-shadow: 0 2px 8px rgba(49, 20, 96, 0.05);
+    }
+    #scenarioSel { font-weight: 600; color: var(--blue); border-color: rgba(124, 58, 237, 0.28); }
+    .scrub-wrap { flex: 1; min-width: 180px; display: flex; align-items: center; gap: 10px; }
+    .scrub-wrap input[type="range"] { flex: 1; accent-color: var(--sky); cursor: pointer; }
+    .sync-clock { font-size: 21px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 60px; color: var(--blue); }
+    .quick-jumps { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .inspector {
+      display: none; padding: 20px 24px; border-radius: 20px;
+      background: rgba(255, 255, 255, 0.68); border: 1px solid rgba(249, 115, 22, 0.28);
+      gap: 20px; align-items: center;
+    }
+    .inspector.open { display: grid; grid-template-columns: 1fr 1.6fr; }
+    @media (max-width: 820px) { .inspector.open { grid-template-columns: 1fr; } }
+
+    .monitor-panel { padding: 26px 28px; display: flex; flex-direction: column; gap: 22px; }
+    .tab-body { display: none; }
+    .tab-body.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+    @media (max-width: 920px) { .grid-2 { grid-template-columns: 1fr; } }
+    .subcard {
+      background: rgba(255, 255, 255, 0.56); border: 1px solid rgba(255, 255, 255, 0.88);
+      border-radius: 20px; padding: 20px 22px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94);
+    }
+    .subcard-title { font-size: 14px; font-weight: 700; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .subcard-note { font-size: 12px; font-weight: 500; color: var(--ink-soft); }
+
+    .bar-row { margin-bottom: 12px; padding: 6px 8px; border-radius: 10px; cursor: pointer; transition: background 0.15s ease; }
+    .bar-row:hover { background: rgba(124, 58, 237, 0.08); }
+    .bar-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; }
+    .bar-track { position: relative; height: 8px; border-radius: 999px; background: rgba(49, 20, 96, 0.09); }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7C3AED, #C026D3, #F97316); }
+    .bar-obs { position: absolute; top: -3px; width: 3px; height: 14px; border-radius: 2px; background: var(--emerald); }
+
+    .table-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .table-wrap { overflow-x: auto; max-height: 420px; overflow-y: auto; border-radius: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 11px 13px; border-bottom: 1px solid var(--hairline); }
+    th {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase;
+      color: var(--ink-soft); position: sticky; top: 0; cursor: pointer; user-select: none;
+      background: rgba(248, 243, 255, 0.94); backdrop-filter: blur(12px);
+    }
+    tbody tr { cursor: pointer; transition: background 0.14s ease; }
+    tbody tr:hover { background: rgba(249, 115, 22, 0.08); }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+    .b-ok { background: rgba(5, 150, 105, 0.14); color: var(--emerald); }
+    .b-blue { background: rgba(124, 58, 237, 0.14); color: var(--blue); }
+    .b-warn { background: rgba(249, 115, 22, 0.18); color: var(--cyan); }
+    .b-err { background: rgba(225, 29, 72, 0.14); color: var(--rose); }
+    .b-off { background: rgba(49, 20, 96, 0.10); color: var(--ink-soft); }
+    .meta-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; font-size: 13px; }
+    footer { padding: 4px 8px; font-size: 12.5px; color: var(--ink-soft); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .api-bar { padding: 14px 22px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .api-input-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; flex: 1; min-width: 280px; }
+    .api-input-group input { flex: 1; min-width: 240px; }
+    .control-panel { padding: 24px 26px; display: flex; flex-direction: column; gap: 18px; }
+    .query-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: end; }
+    @media (max-width: 1080px) { .query-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .query-grid { grid-template-columns: 1fr; } }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); }
+    .field-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input[type="text"], input[type="url"], input[type="date"] {
+      font-family: inherit; font-size: 13px; color: var(--ink);
+      background: rgba(255, 255, 255, 0.86); border: 1px solid rgba(124, 58, 237, 0.22);
+      border-radius: 14px; padding: 8px 13px; outline: none; box-shadow: 0 2px 8px rgba(49, 20, 96, 0.05);
+    }
+    .loc-picker { background: rgba(255, 255, 255, 0.56); border: 1px solid rgba(255, 255, 255, 0.88); border-radius: 18px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .loc-chips { display: flex; flex-wrap: wrap; gap: 7px; max-height: 116px; overflow-y: auto; padding: 2px 0; }
+    .loc-chip { font-size: 12px; padding: 5px 11px; border-radius: 999px; cursor: pointer; border: 1px solid rgba(124, 58, 237, 0.20); background: rgba(255, 255, 255, 0.86); color: var(--ink); transition: all 0.15s ease; user-select: none; }
+    .loc-chip.selected { background: linear-gradient(135deg, #7C3AED, #F97316); color: #fff; border-color: transparent; }
+    .status-banner { display: none; padding: 12px 16px; border-radius: 14px; font-size: 13px; font-weight: 500; }
+    .status-banner.show { display: block; }
+    .status-banner.info { background: rgba(124, 58, 237, 0.10); color: var(--blue); border: 1px solid rgba(124, 58, 237, 0.24); }
+    .status-banner.err { background: rgba(225, 29, 72, 0.10); color: var(--rose); border: 1px solid rgba(225, 29, 72, 0.24); }
+    .status-banner.ok { background: rgba(5, 150, 105, 0.10); color: var(--emerald); border: 1px solid rgba(5, 150, 105, 0.24); }
+    .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 36px 20px; color: var(--ink-soft); gap: 8px; border: 1px dashed rgba(124, 58, 237, 0.28); border-radius: 16px; min-height: 220px; }
+    .empty-state strong { color: var(--ink); font-size: 15px; }
+    .leaflet-popup-content-wrapper {
+      background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(16px);
+      border-radius: 14px; box-shadow: 0 12px 30px rgba(49, 20, 96, 0.18); color: var(--ink);
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header class="glass">
+    <div>
+      <div class="brand-row">
+        <h1 class="brand-title">STOA</h1>
+        <span class="brand-tag" id="hdrSiteTag">Live Pedestrian Flow Intelligence</span>
+      </div>
+      <div class="brand-sub" id="hdrSub">Connecting to live stoa-api…</div>
+    </div>
+    <div class="pills" id="hdrPills">
+      <span class="glass-pill pill"><span class="dot" id="apiDot" style="background:var(--sky);"></span><span id="apiStatusText">Connecting…</span></span>
+    </div>
+  </header>
+
+  <section class="glass api-bar">
+    <div class="api-input-group">
+      <span class="section-title">Live API Endpoint</span>
+      <input id="apiUrlInput" type="url" placeholder="Enter your live stoa-api endpoint URL" aria-label="Live stoa-api URL" />
+      <button id="btnConnectApi" class="btn">Connect</button>
+    </div>
+    <div class="pills" id="modelMetaPills"></div>
+  </section>
+
+  <section class="glass control-panel">
+    <div class="section-head">
+      <div class="section-title">Interactive On-Demand Hourly Forecast Query</div>
+      <span class="subcard-note">Zero hardcoded predictions · Every run calls live <code>stoa-api /predict</code> with Open-Meteo forecast weather (past 92d – next 16d)</span>
+    </div>
+
+    <div class="query-grid">
+      <div class="field">
+        <label for="dateInput">Date (Local Site Clock · Forecast Window)</label>
+        <input id="dateInput" type="date" />
+      </div>
+
+      <div class="field">
+        <label for="timeModeSel">Time Window</label>
+        <select id="timeModeSel">
+          <option value="single">Single Hour</option>
+          <option value="range" selected>Custom Hour Range</option>
+          <option value="full24">Full 24-Hour Forecast Playback</option>
+        </select>
+      </div>
+
+      <div class="field" id="hourFields">
+        <label>Hour(s)</label>
+        <div class="field-row">
+          <select id="startHourSel" aria-label="Start hour" style="flex:1;"></select>
+          <span id="hourToLabel" style="color:var(--ink-soft);font-weight:600;">to</span>
+          <select id="endHourSel" aria-label="End hour" style="flex:1;"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="variantSel">Model Variant</label>
+        <div class="field-row">
+          <select id="variantSel" style="flex:1;"></select>
+          <button id="btnRunLive" class="btn btn-primary">Run Live Prediction</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="loc-picker">
+      <div class="section-head">
+        <div class="field-row">
+          <span class="section-title">Locations (<span id="selectedCount">0</span> selected)</span>
+          <input id="locSearch" type="search" placeholder="Search sensor name or segment ID…" style="padding:6px 12px;font-size:12.5px;" />
+          <input id="customSegInput" type="text" placeholder="Add custom segment_id…" style="padding:6px 12px;font-size:12.5px;width:190px;" />
+          <button id="btnAddCustomSeg" class="chip-btn">+ Add ID</button>
+        </div>
+        <div class="field-row">
+          <button id="btnSelect10" class="chip-btn">Select 10 Locations</button>
+          <button id="btnSelectAll" class="chip-btn">Select All Shown</button>
+          <button id="btnClearLocs" class="chip-btn">Clear</button>
+        </div>
+      </div>
+      <div class="loc-chips" id="locChips"></div>
+      <div class="subcard-note">Tip: Click any marker directly on the interactive map below to toggle it in your live query.</div>
+    </div>
+
+    <div id="statusBanner" class="status-banner"></div>
+  </section>
+
+  <section class="kpi-grid" id="kpiGrid"></section>
+
+  <section class="glass stage-panel">
+    <div class="section-head">
+      <div class="section-title">Interactive Real Map &amp; Hourly Forecast Playback</div>
+      <div class="field-row">
+        <select id="basemapSel" aria-label="Basemap style">
+          <option value="voyager" selected>Real Street Atlas</option>
+          <option value="positron">Clean Light Map</option>
+          <option value="dark">Blueprint Dark</option>
+        </select>
+        <button id="btnResetMap" class="chip-btn">Fit Map Bounds</button>
+      </div>
+    </div>
+
+    <div class="stage-grid">
+      <div class="stage-card">
+        <div class="card-bar">
+          <span class="card-label" id="mapLabel">Real Interactive Map (OpenStreetMap)</span>
+          <span class="subcard-note" id="mapHint">Click markers to select · Run a query to animate live predictions</span>
+        </div>
+        <div id="realMap" class="map-box"></div>
+      </div>
+
+      <div class="stage-card">
+        <div class="card-bar">
+          <span class="card-label" id="inspTitle">Live Location Forecast &amp; 80% Range</span>
+          <span class="subcard-note" id="inspSub">No live prediction loaded yet</span>
+        </div>
+        <div id="inspContainer">
+          <div class="empty-state">
+            <strong>No Default Predictions Shown</strong>
+            <span>Pick a Date, Time Window, and one or more Locations above, then click <b>Run Live Prediction</b> to query <code>stoa-api</code> in real time.</span>
+          </div>
+        </div>
+        <div id="liveLeaderboard" style="margin-top:4px;"></div>
+      </div>
+    </div>
+
+    <div class="sim-bar">
+      <button id="btnPlay" class="btn btn-primary" disabled>Play Forecast</button>
+      <div class="sync-clock" id="liveClock" style="min-width:155px;">—</div>
+      <div class="scrub-wrap">
+        <input id="timeRange" type="range" min="0" max="0" step="1" value="0" disabled />
+      </div>
+      <select id="selSpeed" aria-label="Playback speed">
+        <option value="1200">0.5×</option>
+        <option value="700" selected>1×</option>
+        <option value="400">1.5×</option>
+        <option value="220">2×</option>
+      </select>
+      <span class="subcard-note" id="simStepNote">Run a multi-hour query to play back hourly forecasts</span>
+    </div>
+  </section>
+
+  <section class="glass monitor-panel">
+    <div class="section-head">
+      <div class="section-title">Live Results, Provenance &amp; Diagnostics</div>
+      <div class="segmented" role="tablist">
+        <button class="seg-btn active" data-tab="tabResults">Live Predictions Table</button>
+        <button class="seg-btn" data-tab="tabSources">API Provenance &amp; Model Info</button>
+        <button class="seg-btn" data-tab="tabDiag">Pipeline Bias &amp; Health</button>
+      </div>
+    </div>
+
+    <div id="tabResults" class="tab-body active">
+      <div class="subcard">
+        <div class="table-tools">
+          <div class="field-row">
+            <input id="resultSearch" type="search" placeholder="Filter live results by location or hour…" />
+            <button id="btnExportCsv" class="chip-btn" disabled>Export CSV</button>
+          </div>
+          <span id="resultSummary" class="subcard-note">Run a live prediction to populate results</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-sort="label">Location</th>
+                <th data-sort="segment_id">Segment ID</th>
+                <th data-sort="hour">Local Hour</th>
+                <th data-sort="predicted_count">Predicted / hr</th>
+                <th data-sort="lower">80% Lower</th>
+                <th data-sort="upper">80% Upper</th>
+                <th data-sort="model_version">Model Version</th>
+              </tr>
+            </thead>
+            <tbody id="resultTableBody">
+              <tr><td colspan="7" style="text-align:center;color:var(--ink-soft);padding:24px;">No predictions yet — choose Date, Time &amp; Locations above and click Run Live Prediction.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="tabSources" class="tab-body">
+      <div class="grid-2">
+        <div class="subcard" id="liveModelCard">
+          <div class="subcard-title"><span>Live Model Registry State (<code>GET /model</code>)</span></div>
+          <div class="subcard-note">Connect to <code>stoa-api</code> to inspect live model versions and metrics.</div>
+        </div>
+        <div class="subcard" id="liveSourcesCard">
+          <div class="subcard-title"><span>Last Live Query Provenance</span></div>
+          <div class="subcard-note">Run a live prediction to inspect weather source, steepness provenance, and model notes.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tabDiag" class="tab-body">
+      <div class="grid-2">
+        <div class="subcard">
+          <div class="table-tools">
+            <div class="field-row">
+              <select id="biasDim" aria-label="Slice dimension"></select>
+              <select id="biasMit" aria-label="Mitigation">
+                <option value="calibrated">calibrated</option>
+                <option value="none">none (unmitigated)</option>
+              </select>
+            </div>
+            <span id="biasMeta" class="subcard-note"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Slice Group</th><th>WAPE</th><th>Bias</th><th>MAE</th><th>Flag</th></tr>
+              </thead>
+              <tbody id="biasTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="subcard" id="pipeDetails"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>STOA · Planning guidance, not a crowd-safety assessment.</span>
+    <span id="footerGen"></span>
+  </footer>
+</div>
+
+<script>
+const BUNDLE = __STOA_DATA_JSON__;
+const SCENARIO = (BUNDLE.scenarios && BUNDLE.scenarios[0]) ? BUNDLE.scenarios[0] : null;
+
+const fmt = (n) => (n == null || Number.isNaN(Number(n))) ? "—" : Math.round(Number(n)).toLocaleString();
+const fmt1 = (n) => (n == null || Number.isNaN(Number(n))) ? "—" : Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
+const fmtPct = (v) => (v == null || Number.isNaN(Number(v))) ? "—" : (Number(v) * 100).toFixed(1) + "%";
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+// Dynamic state — ZERO hardcoded default predictions
+let apiBaseUrl = "";
+let modelMeta = null;
+let locationCatalog = [];
+let locationBySeg = new Map();
+let selectedSegs = new Set();
+let liveResponse = null;
+let liveHours = [];
+let liveByHour = new Map();
+let liveBySeg = new Map();
+let activeHourIdx = 0;
+let activeInspectSeg = null;
+let simTimer = null;
+let sortKey = "predicted_count";
+let sortAsc = false;
+
+let map = null;
+let markerLayer = null;
+let markersBySeg = new Map();
+
+const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const OSM_ATTR = "&copy; <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noopener'>OpenStreetMap</a> contributors";
+
+function setStatus(kind, msg) {
+  const el = document.getElementById("statusBanner");
+  if (!msg) { el.className = "status-banner"; el.textContent = ""; return; }
+  el.className = `status-banner show ${kind}`;
+  el.textContent = msg;
+}
+
+function formatIsoDate(d) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function initTimeControls() {
+  const now = new Date();
+  const minDate = new Date(now.getTime() - 92 * 86400000);
+  const maxDate = new Date(now.getTime() + 16 * 86400000);
+  const dateEl = document.getElementById("dateInput");
+  dateEl.value = formatIsoDate(now);
+  dateEl.min = formatIsoDate(minDate);
+  dateEl.max = formatIsoDate(maxDate);
+
+  const opts = Array.from({ length: 24 }, (_, h) => {
+    const hh = String(h).padStart(2, "0");
+    return `<option value="${h}">${hh}:00</option>`;
+  }).join("");
+  const startSel = document.getElementById("startHourSel");
+  const endSel = document.getElementById("endHourSel");
+  startSel.innerHTML = opts;
+  endSel.innerHTML = opts;
+  const curH = now.getHours();
+  startSel.value = String(curH);
+  endSel.value = String(Math.min(23, curH + 6));
+
+  const syncTimeUI = () => {
+    const mode = document.getElementById("timeModeSel").value;
+    const hf = document.getElementById("hourFields");
+    const toLbl = document.getElementById("hourToLabel");
+    if (mode === "full24") {
+      hf.style.opacity = "0.45";
+      startSel.disabled = true;
+      endSel.disabled = true;
+      toLbl.style.display = "inline";
+      endSel.style.display = "inline-block";
+    } else if (mode === "single") {
+      hf.style.opacity = "1";
+      startSel.disabled = false;
+      endSel.disabled = true;
+      toLbl.style.display = "none";
+      endSel.style.display = "none";
+    } else {
+      hf.style.opacity = "1";
+      startSel.disabled = false;
+      endSel.disabled = false;
+      toLbl.style.display = "inline";
+      endSel.style.display = "inline-block";
+    }
+  };
+  document.getElementById("timeModeSel").addEventListener("change", syncTimeUI);
+  syncTimeUI();
+}
+
+function buildRequestedHours() {
+  const dateStr = document.getElementById("dateInput").value;
+  if (!dateStr) return [];
+  const mode = document.getElementById("timeModeSel").value;
+  let hStart = parseInt(document.getElementById("startHourSel").value, 10);
+  let hEnd = parseInt(document.getElementById("endHourSel").value, 10);
+  if (mode === "full24") { hStart = 0; hEnd = 23; }
+  else if (mode === "single") { hEnd = hStart; }
+  else if (hEnd < hStart) { const t = hStart; hStart = hEnd; hEnd = t; }
+  const out = [];
+  for (let h = hStart; h <= hEnd; h++) {
+    out.push(`${dateStr}T${String(h).padStart(2, "0")}:00`);
+  }
+  return out;
+}
+
+function isValidCenter(c) {
+  return Array.isArray(c) && c.length === 2 && !(Number(c[0]) === 0 && Number(c[1]) === 0);
+}
+
+function initMap() {
+  if (typeof L === "undefined") {
+    document.getElementById("realMap").textContent = "Connect to the internet to load OpenStreetMap tiles.";
+    return;
+  }
+  const hasScenarioCenter = SCENARIO && isValidCenter(SCENARIO.map_center);
+  const initCenter = hasScenarioCenter ? SCENARIO.map_center : [0, 0];
+  const initZoom = hasScenarioCenter ? 14 : 2;
+  map = L.map("realMap", { zoomControl: true, preferCanvas: true }).setView(initCenter, initZoom);
+  L.tileLayer(OSM_TILE_URL, { attribution: OSM_ATTR, maxZoom: 19 }).addTo(map);
+  markerLayer = L.layerGroup().addTo(map);
+
+  document.getElementById("basemapSel").addEventListener("change", (e) => {
+    const el = document.getElementById("realMap");
+    el.classList.remove("map-light", "map-dark");
+    if (e.target.value === "positron") el.classList.add("map-light");
+    else if (e.target.value === "dark") el.classList.add("map-dark");
+  });
+  document.getElementById("btnResetMap").addEventListener("click", fitMapToCatalog);
+}
+
+function fitMapToCatalog() {
+  if (!map) return;
+  const pts = locationCatalog.filter(l => l.lat != null && l.lon != null).map(l => [l.lat, l.lon]);
+  if (pts.length >= 2) {
+    map.fitBounds(pts, { padding: [28, 28], maxZoom: 16 });
+  } else if (pts.length === 1) {
+    map.setView(pts[0], 15);
+  } else if (modelMeta && isValidCenter(modelMeta.center)) {
+    map.setView([modelMeta.center[1], modelMeta.center[0]], 14);
+  } else if (SCENARIO && isValidCenter(SCENARIO.map_center)) {
+    map.setView(SCENARIO.map_center, 14);
+  }
+}
+
+function buildLocationCatalog(apiLocations) {
+  const mapBySeg = new Map();
+  if (SCENARIO && Array.isArray(SCENARIO.sensors)) {
+    SCENARIO.sensors.forEach(s => {
+      if (s.segment_id) {
+        mapBySeg.set(String(s.segment_id), {
+          segment_id: String(s.segment_id),
+          name: s.name || String(s.segment_id),
+          full_name: s.full_name || s.name || String(s.segment_id),
+          lat: s.lat,
+          lon: s.lon,
+          place_source: "sensor",
+        });
+      }
+    });
+  }
+  (apiLocations || []).forEach(loc => {
+    const sid = String(loc.segment_id);
+    if (mapBySeg.has(sid)) {
+      mapBySeg.get(sid).place_source = loc.place_source || mapBySeg.get(sid).place_source;
+    } else {
+      mapBySeg.set(sid, {
+        segment_id: sid,
+        name: `Segment ${sid}`,
+        full_name: `Segment ${sid} (${loc.place_source || "network"})`,
+        lat: null,
+        lon: null,
+        place_source: loc.place_source || "network",
+      });
+    }
+  });
+  locationBySeg = mapBySeg;
+  locationCatalog = Array.from(mapBySeg.values());
+  renderLocationChips();
+  renderMapMarkers();
+  fitMapToCatalog();
+}
+
+function renderLocationChips() {
+  const q = document.getElementById("locSearch").value.trim().toLowerCase();
+  const shown = locationCatalog.filter(l =>
+    !q || l.full_name.toLowerCase().includes(q) || l.segment_id.toLowerCase().includes(q)
+  ).slice(0, 120);
+  document.getElementById("selectedCount").textContent = String(selectedSegs.size);
+  const box = document.getElementById("locChips");
+  if (!shown.length) {
+    box.innerHTML = '<span class="subcard-note">No matching locations loaded yet. Connect to stoa-api or add a custom segment ID.</span>';
+    return;
+  }
+  box.innerHTML = shown.map(l => {
+    const sel = selectedSegs.has(l.segment_id) ? "selected" : "";
+    return `<span class="loc-chip ${sel}" data-seg="${esc(l.segment_id)}" title="${esc(l.full_name)} (${esc(l.segment_id)})">${esc(l.name)}</span>`;
+  }).join("");
+  box.querySelectorAll(".loc-chip").forEach(el => {
+    el.addEventListener("click", () => toggleLocation(el.dataset.seg));
+  });
+}
+
+function toggleLocation(segId) {
+  if (selectedSegs.has(segId)) selectedSegs.delete(segId);
+  else selectedSegs.add(segId);
+  renderLocationChips();
+  updateMapMarkers();
+}
+
+function renderMapMarkers() {
+  if (!map || !markerLayer) return;
+  markerLayer.clearLayers();
+  markersBySeg.clear();
+  locationCatalog.forEach(loc => {
+    if (loc.lat == null || loc.lon == null) return;
+    const m = L.circleMarker([loc.lat, loc.lon], {
+      radius: 6, color: "#6D28D9", weight: 1.6, fillColor: "#C4B5FD", fillOpacity: 0.45
+    }).addTo(markerLayer);
+    m.on("click", () => {
+      if (liveResponse && liveBySeg.has(loc.segment_id)) {
+        inspectLiveSegment(loc.segment_id, false);
+      } else {
+        toggleLocation(loc.segment_id);
+      }
+    });
+    m.bindTooltip(`<b>${esc(loc.name)}</b><br>Segment: ${esc(loc.segment_id)}`, { direction: "top", offset: [0, -6] });
+    markersBySeg.set(loc.segment_id, m);
+  });
+  updateMapMarkers();
+}
+
+function updateMapMarkers() {
+  if (!map) return;
+  const activeHour = liveHours[activeHourIdx] || null;
+  const hourMap = activeHour ? (liveByHour.get(activeHour) || new Map()) : new Map();
+  let maxVal = 1;
+  if (liveResponse && liveResponse.predictions) {
+    liveResponse.predictions.forEach(p => { if (p.predicted_count > maxVal) maxVal = p.predicted_count; });
+  }
+
+  markersBySeg.forEach((marker, segId) => {
+    const loc = locationBySeg.get(segId);
+    const pred = hourMap.get(segId);
+    if (pred) {
+      const ratio = Math.min(1, pred.predicted_count / maxVal);
+      const r = 6 + 20 * Math.sqrt(ratio);
+      const fill = ratio > 0.65 ? "#F97316" : ratio > 0.35 ? "#7C3AED" : "#A78BFA";
+      const stroke = ratio > 0.65 ? "#EA580C" : "#5B21B6";
+      marker.setRadius(r);
+      marker.setStyle({ fillColor: fill, color: stroke, weight: 2.2, fillOpacity: 0.72 });
+      marker.bindPopup(
+        `<strong>${esc(loc ? loc.full_name : segId)}</strong><br>`
+        + `Hour: <b>${esc(pred.hour)}</b><br>`
+        + `Live Predicted: <b style="color:#7C3AED;">${esc(fmt1(pred.predicted_count))} / hr</b><br>`
+        + `80% Range: <b style="color:#EA580C;">${esc(fmt1(pred.lower))} – ${esc(fmt1(pred.upper))}</b><br>`
+        + `Model: <code>${esc(pred.model_version)}</code>`
+      );
+    } else if (selectedSegs.has(segId)) {
+      marker.setRadius(8);
+      marker.setStyle({ fillColor: "#7C3AED", color: "#F97316", weight: 2.4, fillOpacity: 0.78 });
+      marker.unbindPopup();
+    } else {
+      marker.setRadius(5.5);
+      marker.setStyle({ fillColor: "#C4B5FD", color: "#6D28D9", weight: 1.4, fillOpacity: 0.38 });
+      marker.unbindPopup();
+    }
+  });
+}
+
+function renderEmptyKpis() {
+  const activeVariants = modelMeta ? (Object.keys(modelMeta.models || {}).join(" / ") || "—") : "—";
+  const releaseLabel = modelMeta && modelMeta.release ? modelMeta.release : "Live stoa-api";
+  const cards = [
+    { id: "kpiPeak", label: "Peak Predicted (Live)", val: "—", sub: "Run live query to compute", color: "var(--blue)" },
+    { id: "kpiMean", label: "Mean Predicted (Live)", val: "—", sub: "Across selected locations", color: "var(--sky)" },
+    { id: "kpiTotal", label: "Total Selected Flow", val: "—", sub: "Sum at active forecast hour", color: "var(--indigo)" },
+    { id: "kpiLocs", label: "Locations Scored", val: "0", sub: "Select on map or chips", color: "var(--emerald)" },
+    { id: "kpiModel", label: "Active Model", val: activeVariants, sub: releaseLabel, color: "var(--blue)" },
+    { id: "kpiBand", label: "Median 80% Range", val: "—", sub: "Upper minus lower bound", color: "var(--cyan)" },
+  ];
+  document.getElementById("kpiGrid").innerHTML = cards.map(k => `
+    <div class="glass kpi">
+      <div class="kpi-head"><span>${esc(k.label)}</span><span class="dot" style="background:${k.color};"></span></div>
+      <div class="kpi-val" id="${k.id}">${esc(k.val)}</div>
+      <div class="kpi-sub" id="${k.id}Sub">${esc(k.sub)}</div>
+    </div>`).join("");
+}
+
+function updateLiveFrame(idx) {
+  if (!liveHours.length) return;
+  activeHourIdx = Math.max(0, Math.min(liveHours.length - 1, idx));
+  const hr = liveHours[activeHourIdx];
+  document.getElementById("timeRange").value = String(activeHourIdx);
+  document.getElementById("liveClock").textContent = hr.replace("T", " ");
+  document.getElementById("simStepNote").textContent = `Hour ${activeHourIdx + 1} of ${liveHours.length} · Live model ${liveResponse.model_version}`;
+
+  const hourMap = liveByHour.get(hr) || new Map();
+  const vals = Array.from(hourMap.values());
+  const peak = vals.length ? Math.max(...vals.map(v => v.predicted_count)) : 0;
+  const total = vals.reduce((a, v) => a + v.predicted_count, 0);
+  const mean = vals.length ? total / vals.length : 0;
+  const widths = vals.map(v => Math.max(0, v.upper - v.lower)).sort((a, b) => a - b);
+  const medWidth = widths.length ? widths[Math.floor(widths.length / 2)] : 0;
+
+  document.getElementById("kpiPeak").textContent = `${fmt1(peak)} / hr`;
+  document.getElementById("kpiPeakSub").textContent = `Live peak at ${hr.slice(11)}`;
+  document.getElementById("kpiMean").textContent = `${fmt1(mean)} / hr`;
+  document.getElementById("kpiMeanSub").textContent = `Mean across ${vals.length} location(s)`;
+  document.getElementById("kpiTotal").textContent = fmt(total);
+  document.getElementById("kpiTotalSub").textContent = `Combined flow at ${hr.slice(11)}`;
+  document.getElementById("kpiLocs").textContent = String(liveBySeg.size);
+  document.getElementById("kpiLocsSub").textContent = `${liveResponse.predictions.length} segment-hours scored`;
+  document.getElementById("kpiModel").textContent = liveResponse.model_version;
+  document.getElementById("kpiModelSub").textContent = `Variant: ${liveResponse.variant} · Site: ${liveResponse.site}`;
+  document.getElementById("kpiBand").textContent = `±${fmt(medWidth / 2)}`;
+  document.getElementById("kpiBandSub").textContent = `Median 80% interval width: ${fmt(medWidth)}`;
+
+  updateMapMarkers();
+
+  const ranked = vals.slice().sort((a, b) => b.predicted_count - a.predicted_count).slice(0, 6);
+  const maxR = Math.max(ranked[0] ? ranked[0].predicted_count : 1, 1);
+  const lb = document.getElementById("liveLeaderboard");
+  lb.innerHTML = ranked.length ? (
+    `<div class="section-title" style="margin:6px 0 8px;">Busiest Selected Locations at ${esc(hr.slice(11))}</div>`
+    + ranked.map(p => {
+        const loc = locationBySeg.get(p.segment_id);
+        const w = Math.min(100, (p.predicted_count / maxR) * 100).toFixed(1);
+        return `
+          <div class="bar-row" data-seg="${esc(p.segment_id)}">
+            <div class="bar-head">
+              <span><strong>${esc(loc ? loc.name : p.segment_id)}</strong></span>
+              <span><strong style="color:var(--blue);">${esc(fmt1(p.predicted_count))}</strong> <span style="color:var(--ink-soft);">[${esc(fmt(p.lower))}–${esc(fmt(p.upper))}]</span></span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${w}%;"></div></div>
+          </div>`;
+      }).join("")
+  ) : "";
+  lb.querySelectorAll(".bar-row").forEach(row => {
+    row.addEventListener("click", () => inspectLiveSegment(row.dataset.seg, true));
+  });
+
+  if (activeInspectSeg && liveBySeg.has(activeInspectSeg)) {
+    inspectLiveSegment(activeInspectSeg, false);
+  }
+}
+
+function inspectLiveSegment(segId, flyTo) {
+  const series = liveBySeg.get(segId);
+  if (!series || !series.length) return;
+  activeInspectSeg = segId;
+  const loc = locationBySeg.get(segId);
+  document.getElementById("inspTitle").textContent = loc ? loc.full_name : `Segment ${segId}`;
+  document.getElementById("inspSub").textContent = `Segment ${segId} · ${series.length} live hour(s) · Purple: predicted · Shaded: 80% interval`;
+
+  const maxV = Math.max(...series.map(p => p.upper), 1);
+  const n = series.length;
+  const xFor = (i) => n === 1 ? 270 : (36 + (468 * i) / (n - 1));
+  const yFor = (v) => 148 - (124 * v) / maxV;
+
+  const predPts = series.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.predicted_count).toFixed(1)}`).join(" ");
+  const upperPts = series.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.upper).toFixed(1)}`);
+  const lowerPts = series.slice().reverse().map((p, ri) => {
+    const i = n - 1 - ri;
+    return `${xFor(i).toFixed(1)},${yFor(p.lower).toFixed(1)}`;
+  });
+  const bandPoly = [...upperPts, ...lowerPts].join(" ");
+  const dots = series.map((p, i) => {
+    const isCur = i === activeHourIdx;
+    return `<circle data-idx="${i}" cx="${xFor(i).toFixed(1)}" cy="${yFor(p.predicted_count).toFixed(1)}" r="${isCur ? 5.5 : 3.5}" fill="${isCur ? "#F97316" : "#7C3AED"}" style="cursor:pointer;"><title>${esc(p.hour)}: ${esc(fmt1(p.predicted_count))}/hr [80%: ${esc(fmt1(p.lower))}–${esc(fmt1(p.upper))}]</title></circle>`;
+  }).join("");
+  const labels = series.map((p, i) => {
+    const step = Math.max(1, Math.ceil(n / 6));
+    if (i % step !== 0 && i !== n - 1) return "";
+    return `<text x="${xFor(i).toFixed(1)}" y="166" text-anchor="middle" font-size="10" fill="#5E4E7A">${esc(p.hour.slice(11))}</text>`;
+  }).join("");
+
+  const box = document.getElementById("inspContainer");
+  box.innerHTML = `
+    <svg viewBox="0 0 540 176" style="width:100%;height:auto;">
+      <line x1="36" y1="148" x2="504" y2="148" stroke="rgba(124,58,237,0.28)" />
+      <text x="4" y="28" font-size="10" fill="#5E4E7A">${esc(fmt(maxV))}</text>
+      <text x="4" y="148" font-size="10" fill="#5E4E7A">0</text>
+      ${n > 1 ? `<polygon points="${bandPoly}" fill="rgba(249, 115, 22, 0.16)" />` : ""}
+      ${n > 1 ? `<polyline fill="none" stroke="#7C3AED" stroke-width="2.6" points="${predPts}" />` : ""}
+      ${dots}
+      ${labels}
+    </svg>`;
+  box.querySelectorAll("circle[data-idx]").forEach(c => {
+    c.addEventListener("click", () => updateLiveFrame(parseInt(c.dataset.idx, 10)));
+  });
+
+  if (flyTo && map && markersBySeg.has(segId) && loc && loc.lat != null) {
+    map.flyTo([loc.lat, loc.lon], 16, { duration: 0.55 });
+    markersBySeg.get(segId).openPopup();
+  }
+}
+
+function renderResultsTable() {
+  const body = document.getElementById("resultTableBody");
+  if (!liveResponse || !liveResponse.predictions.length) {
+    body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--ink-soft);padding:24px;">No predictions yet — choose Date, Time &amp; Locations above and click Run Live Prediction.</td></tr>';
+    document.getElementById("resultSummary").textContent = "Run a live prediction to populate results";
+    document.getElementById("btnExportCsv").disabled = true;
+    return;
+  }
+  const q = document.getElementById("resultSearch").value.trim().toLowerCase();
+  const rows = liveResponse.predictions
+    .map(p => ({ ...p, label: (locationBySeg.get(p.segment_id) || {}).name || p.segment_id }))
+    .filter(r => !q || r.label.toLowerCase().includes(q) || r.segment_id.toLowerCase().includes(q) || r.hour.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const va = a[sortKey], vb = b[sortKey];
+      return sortAsc ? (va > vb ? 1 : -1) : (va < vb ? 1 : -1);
+    });
+  document.getElementById("resultSummary").textContent = `Showing ${rows.length} of ${liveResponse.predictions.length} live predictions · Click any row to inspect`;
+  document.getElementById("btnExportCsv").disabled = false;
+  body.innerHTML = rows.map(r => `
+    <tr data-seg="${esc(r.segment_id)}">
+      <td><strong>${esc(r.label)}</strong></td>
+      <td><code>${esc(r.segment_id)}</code></td>
+      <td>${esc(r.hour.replace("T", " "))}</td>
+      <td><strong style="color:var(--blue);">${esc(fmt1(r.predicted_count))}</strong></td>
+      <td>${esc(fmt1(r.lower))}</td>
+      <td>${esc(fmt1(r.upper))}</td>
+      <td><span class="badge b-blue">${esc(r.model_version)}</span></td>
+    </tr>`).join("");
+  body.querySelectorAll("tr[data-seg]").forEach(tr => {
+    tr.addEventListener("click", () => inspectLiveSegment(tr.dataset.seg, true));
+  });
+}
+
+function stopSim() {
+  if (simTimer) { clearInterval(simTimer); simTimer = null; }
+  document.getElementById("btnPlay").textContent = "Play Forecast";
+}
+
+function toggleSimPlay() {
+  if (liveHours.length <= 1) return;
+  if (simTimer) { stopSim(); return; }
+  document.getElementById("btnPlay").textContent = "Pause Playback";
+  const delay = parseInt(document.getElementById("selSpeed").value, 10) || 700;
+  simTimer = setInterval(() => {
+    updateLiveFrame((activeHourIdx + 1) % liveHours.length);
+  }, delay);
+}
+
+async function runLivePrediction() {
+  if (!apiBaseUrl) {
+    setStatus("err", "Please enter and connect a live stoa-api URL first.");
+    return;
+  }
+  const hours = buildRequestedHours();
+  if (!hours.length) {
+    setStatus("err", "Please select a valid date and time window.");
+    return;
+  }
+  const segs = Array.from(selectedSegs);
+  if (!segs.length) {
+    setStatus("err", "Please select at least one location (click map markers, chips, or click 'Select 10 Locations').");
+    return;
+  }
+  const variant = document.getElementById("variantSel").value || "rich";
+  const btn = document.getElementById("btnRunLive");
+  btn.disabled = true;
+  btn.textContent = "Querying Live Model…";
+  stopSim();
+  setStatus("info", `Calling live POST ${apiBaseUrl}/predict for ${segs.length} location(s) × ${hours.length} hour(s)…`);
+
+  try {
+    const resp = await fetch(`${apiBaseUrl}/predict`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ variant, segment_ids: segs, hours }),
+    });
+    const rawText = await resp.text();
+    let data = {};
+    try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) { data = { detail: rawText }; }
+    if (!resp.ok) {
+      const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
+      throw new Error(detail ? `HTTP ${resp.status}: ${detail}` : `HTTP ${resp.status}`);
+    }
+    liveResponse = data;
+    liveHours = Array.from(new Set(data.predictions.map(p => p.hour))).sort();
+    liveByHour = new Map();
+    liveBySeg = new Map();
+    data.predictions.forEach(p => {
+      if (!liveByHour.has(p.hour)) liveByHour.set(p.hour, new Map());
+      liveByHour.get(p.hour).set(p.segment_id, p);
+      if (!liveBySeg.has(p.segment_id)) liveBySeg.set(p.segment_id, []);
+      liveBySeg.get(p.segment_id).push(p);
+    });
+    liveBySeg.forEach(arr => arr.sort((a, b) => a.hour.localeCompare(b.hour)));
+
+    const range = document.getElementById("timeRange");
+    range.min = "0";
+    range.max = String(Math.max(0, liveHours.length - 1));
+    range.disabled = liveHours.length <= 1;
+    document.getElementById("btnPlay").disabled = liveHours.length <= 1;
+
+    activeInspectSeg = data.predictions[0] ? data.predictions[0].segment_id : null;
+    updateLiveFrame(0);
+    renderResultsTable();
+    renderLiveSources();
+    setStatus("ok", `Live forecast received: ${data.predictions.length} predictions from ${data.model_version} (${(data.sources && data.sources.weather) || "live forecast"}).`);
+  } catch (err) {
+    setStatus("err", `Live prediction failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Run Live Prediction";
+  }
+}
+
+function renderLiveSources() {
+  if (!liveResponse) return;
+  const s = liveResponse.sources || {};
+  const steepCounts = {};
+  Object.values(s.steepness || {}).forEach(v => { steepCounts[v] = (steepCounts[v] || 0) + 1; });
+  const steepText = Object.entries(steepCounts).map(([k, v]) => `${k}: ${v}`).join(" · ") || "—";
+  document.getElementById("liveSourcesCard").innerHTML = `
+    <div class="subcard-title"><span>Last Live Query Provenance</span><span class="badge b-ok">Live</span></div>
+    <ul class="meta-list">
+      <li><strong>Model Version:</strong> <code>${esc(liveResponse.model_version)}</code> (${esc(liveResponse.variant)})</li>
+      <li><strong>Site:</strong> ${esc(liveResponse.site)}</li>
+      <li><strong>Weather Source:</strong> ${esc(s.weather || "—")}</li>
+      <li><strong>Segment Features:</strong> ${esc(s.segment_features || "—")}</li>
+      <li><strong>Steepness Provenance:</strong> ${esc(steepText)}</li>
+      <li><strong>Note:</strong> ${esc(liveResponse.note || "Planning guidance, not a measured count.")}</li>
+    </ul>`;
+}
+
+async function connectToApi(rawUrl) {
+  const cleaned = (rawUrl || "").trim().replace(/\/+$/, "");
+  apiBaseUrl = cleaned;
+  document.getElementById("apiUrlInput").value = cleaned;
+  if (cleaned) {
+    try { localStorage.setItem("stoa_api_url", cleaned); } catch (_) {}
+  }
+  if (!cleaned) {
+    document.getElementById("apiDot").style.background = "var(--sky)";
+    document.getElementById("apiStatusText").textContent = "Enter stoa-api URL";
+    document.getElementById("hdrSub").textContent = "Enter your live stoa-api URL above to enable on-demand predictions.";
+    buildLocationCatalog([]);
+    renderEmptyKpis();
+    return;
+  }
+
+  document.getElementById("apiDot").style.background = "var(--sky)";
+  document.getElementById("apiStatusText").textContent = "Connecting…";
+  try {
+    const modelRes = await fetch(`${cleaned}/model`);
+    if (!modelRes.ok) throw new Error(`GET /model returned HTTP ${modelRes.status}`);
+    modelMeta = await modelRes.json();
+
+    const loadedVariants = Object.entries(modelMeta.models || {})
+      .filter(([, v]) => v && !v.error)
+      .map(([k]) => k);
+    document.getElementById("variantSel").innerHTML = (loadedVariants.length ? loadedVariants : ["rich"])
+      .map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+
+    document.getElementById("apiDot").style.background = "var(--emerald)";
+    document.getElementById("apiStatusText").textContent = `Connected · ${modelMeta.site}`;
+    document.getElementById("hdrSiteTag").textContent = `${String(modelMeta.site || "STOA").toUpperCase()} · Live Forecasting`;
+    document.getElementById("hdrSub").textContent =
+      `Live API connected (${modelMeta.timezone || "local time"}) · ${loadedVariants.join(" & ")} champion model(s) ready`;
+
+    const metaPills = [];
+    if (modelMeta.release) metaPills.push(`<span class="glass-pill pill"><span class="dot" style="background:var(--blue);"></span>Release ${esc(modelMeta.release)}</span>`);
+    if (modelMeta.commit) metaPills.push(`<span class="glass-pill pill"><span class="dot" style="background:var(--sky);"></span>Commit ${esc(modelMeta.commit)}</span>`);
+    document.getElementById("modelMetaPills").innerHTML = metaPills.join("");
+
+    const modelItems = Object.entries(modelMeta.models || {}).map(([k, v]) =>
+      v.error
+        ? `<li><strong>${esc(k)}:</strong> <span style="color:var(--rose);">${esc(v.error)}</span></li>`
+        : `<li><strong>${esc(v.name || k)} v${esc(v.version || "?")}</strong> (${esc(v.features)} features) — log_mae_cv: ${v.metrics && v.metrics.log_mae_cv != null ? Number(v.metrics.log_mae_cv).toFixed(3) : "—"}, wape_cv: ${v.metrics && v.metrics.wape_cv != null ? esc(fmtPct(v.metrics.wape_cv)) : "—"}</li>`
+    ).join("");
+    document.getElementById("liveModelCard").innerHTML = `
+      <div class="subcard-title"><span>Live Model Registry State (<code>GET /model</code>)</span><span class="badge b-ok">Online</span></div>
+      <ul class="meta-list">
+        <li><strong>Site:</strong> ${esc(modelMeta.site)} (${esc(modelMeta.timezone || "—")})</li>
+        <li><strong>Release:</strong> <code>${esc(modelMeta.release || "registry")}</code></li>
+        <li><strong>Commit:</strong> <code>${esc(modelMeta.commit || "local")}</code></li>
+        ${modelItems}
+      </ul>`;
+
+    let apiLocs = [];
+    try {
+      const locRes = await fetch(`${cleaned}/locations?limit=250`);
+      if (locRes.ok) {
+        const locJson = await locRes.json();
+        apiLocs = locJson.locations || [];
+      }
+    } catch (_) {}
+    buildLocationCatalog(apiLocs);
+    renderEmptyKpis();
+    setStatus("ok", `Connected to live stoa-api (${cleaned}). Select Date, Time, and Location(s), then click Run Live Prediction.`);
+  } catch (err) {
+    document.getElementById("apiDot").style.background = "var(--rose)";
+    document.getElementById("apiStatusText").textContent = "API Unreachable";
+    setStatus("err", `Could not connect to ${cleaned}: ${err.message}`);
+    buildLocationCatalog([]);
+    renderEmptyKpis();
+  }
+}
+
+function renderDiagnosticsTab() {
+  if (!SCENARIO) {
+    document.getElementById("biasMeta").textContent = "No pipeline diagnostics bundle loaded";
+    document.getElementById("pipeDetails").innerHTML =
+      '<div class="subcard-title"><span>Pipeline Provenance</span></div><div class="subcard-note">Live API mode active (no static scenario bundle present).</div>';
+    return;
+  }
+  const dims = [...new Set((SCENARIO.bias_slices || []).map(r => r.dimension))];
+  const biasSel = document.getElementById("biasDim");
+  biasSel.innerHTML = dims.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+  if (dims.includes("precinct")) biasSel.value = "precinct";
+
+  const drawBias = () => {
+    const d = biasSel.value, m = document.getElementById("biasMit").value;
+    const rows = (SCENARIO.bias_slices || []).filter(r => r.dimension === d && r.mitigation === m).sort((a, b) => b.wape - a.wape);
+    document.getElementById("biasMeta").textContent = rows.length ? `${rows.length} slices · disparity ${rows[0].disparity_ratio.toFixed(3)}` : "No bias slices";
+    document.getElementById("biasTableBody").innerHTML = rows.map(r => `
+      <tr>
+        <td><strong>${esc(r.group)}</strong></td>
+        <td>${esc(fmtPct(r.wape))}</td>
+        <td>${esc((r.bias >= 0 ? "+" : "") + fmtPct(r.bias))}</td>
+        <td>${esc(fmt(r.mae))}</td>
+        <td>${r.worse ? '<span class="badge b-err">Worse</span>' : '<span class="badge b-ok">OK</span>'}</td>
+      </tr>`).join("");
+  };
+  biasSel.addEventListener("change", drawBias);
+  document.getElementById("biasMit").addEventListener("change", drawBias);
+  drawBias();
+
+  const ph = SCENARIO.pipeline_health || {};
+  const srcList = Object.entries(ph.rows_by_source || {}).map(([k, v]) => `<li><strong>${esc(k)}</strong>: ${esc(Number(v).toLocaleString())} rows</li>`).join("");
+  document.getElementById("pipeDetails").innerHTML = `
+    <div class="subcard-title"><span>Pipeline Data Health</span><span class="subcard-note">${esc(SCENARIO.site_label)}</span></div>
+    <ul class="meta-list" style="margin-bottom:14px;">
+      <li><strong>Historical Table:</strong> ${ph.rows ? esc(ph.rows.toLocaleString()) + " rows" : "—"}</li>
+      <li><strong>Latest Ingest:</strong> ${esc(ph.last_hour_local || "—")}</li>
+      <li><strong>Outage Zeros Flagged:</strong> ${ph.rows_suspect_outage_zero != null ? esc(ph.rows_suspect_outage_zero.toLocaleString()) : "—"}</li>
+    </ul>
+    <div class="section-title" style="margin-bottom:6px;">Ingest Sources</div>
+    <ul class="meta-list" style="color:var(--ink-soft);">${srcList || "<li>Live API serving mode</li>"}</ul>`;
+}
+
+document.querySelectorAll("[data-tab]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-tab]").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-body").forEach(t => t.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(btn.dataset.tab).classList.add("active");
+  });
+});
+
+document.getElementById("btnConnectApi").addEventListener("click", () => {
+  connectToApi(document.getElementById("apiUrlInput").value);
+});
+document.getElementById("btnRunLive").addEventListener("click", runLivePrediction);
+document.getElementById("locSearch").addEventListener("input", renderLocationChips);
+document.getElementById("btnAddCustomSeg").addEventListener("click", () => {
+  const sid = document.getElementById("customSegInput").value.trim();
+  if (!sid) return;
+  if (!locationBySeg.has(sid)) {
+    const item = { segment_id: sid, name: `Segment ${sid}`, full_name: `Segment ${sid}`, lat: null, lon: null, place_source: "custom" };
+    locationBySeg.set(sid, item);
+    locationCatalog.unshift(item);
+  }
+  selectedSegs.add(sid);
+  document.getElementById("customSegInput").value = "";
+  renderLocationChips();
+  updateMapMarkers();
+});
+document.getElementById("btnSelect10").addEventListener("click", () => {
+  locationCatalog.slice(0, 10).forEach(l => selectedSegs.add(l.segment_id));
+  renderLocationChips();
+  updateMapMarkers();
+});
+document.getElementById("btnSelectAll").addEventListener("click", () => {
+  const q = document.getElementById("locSearch").value.trim().toLowerCase();
+  locationCatalog
+    .filter(l => !q || l.full_name.toLowerCase().includes(q) || l.segment_id.toLowerCase().includes(q))
+    .slice(0, 100)
+    .forEach(l => selectedSegs.add(l.segment_id));
+  renderLocationChips();
+  updateMapMarkers();
+});
+document.getElementById("btnClearLocs").addEventListener("click", () => {
+  selectedSegs.clear();
+  renderLocationChips();
+  updateMapMarkers();
+});
+document.getElementById("btnPlay").addEventListener("click", toggleSimPlay);
+document.getElementById("selSpeed").addEventListener("change", () => {
+  if (simTimer) { stopSim(); toggleSimPlay(); }
+});
+document.getElementById("timeRange").addEventListener("input", (e) => {
+  stopSim();
+  updateLiveFrame(parseInt(e.target.value, 10));
+});
+document.getElementById("resultSearch").addEventListener("input", renderResultsTable);
+document.querySelectorAll("th[data-sort]").forEach(th => {
+  th.addEventListener("click", () => {
+    if (sortKey === th.dataset.sort) sortAsc = !sortAsc;
+    else { sortKey = th.dataset.sort; sortAsc = false; }
+    renderResultsTable();
+  });
+});
+document.getElementById("btnExportCsv").addEventListener("click", () => {
+  if (!liveResponse || !liveResponse.predictions.length) return;
+  const header = ["location", "segment_id", "hour", "predicted_count", "lower", "upper", "model_version"];
+  const lines = [header.join(",")].concat(
+    liveResponse.predictions.map(p => {
+      const name = ((locationBySeg.get(p.segment_id) || {}).name || p.segment_id).replace(/"/g, '""');
+      return `"${name}","${p.segment_id}","${p.hour}",${p.predicted_count},${p.lower},${p.upper},"${p.model_version}"`;
+    })
+  );
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `stoa_live_predictions_${document.getElementById("dateInput").value || "export"}.csv`;
+  a.click();
+});
+
+document.getElementById("footerGen").textContent = `Dashboard built ${BUNDLE.generated_at}`;
+
+(async function bootstrap() {
+  initTimeControls();
+  initMap();
+  renderEmptyKpis();
+  renderDiagnosticsTab();
+
+  let discoveredUrl = "";
+  try {
+    const cfgRes = await fetch("/api-config.json", { cache: "no-store" });
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      if (cfg && cfg.api_url) discoveredUrl = cfg.api_url;
+    }
+  } catch (_) {}
+  if (!discoveredUrl) {
+    try { discoveredUrl = localStorage.getItem("stoa_api_url") || ""; } catch (_) {}
+  }
+  await connectToApi(discoveredUrl);
+})();
+</script>
+</body>
+</html>

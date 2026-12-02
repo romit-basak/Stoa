@@ -1,7 +1,7 @@
 [project]
 name = "stoa"
 version = "0.1.0"
-description = "Pedestrian flow prediction and scenario planning (IE7374)"
+description = "STOA — Pedestrian flow prediction, simulation, and monitoring (IE7374)"
 requires-python = ">=3.11"
 dependencies = [
     "dvc[gs]>=3.50",  # data versioning; gs = Google Cloud Storage remote
@@ -11,6 +11,8 @@ dependencies = [
     # Data validation. <2: GX 2.0 changes the API; >=1.9 has the Condition objects we use.
     "great-expectations>=1.9,<2",
     "holidays==0.105",  # pinned: holiday rules change between releases
+    "imageio>=2.34",  # MP4 encoding for STOA simulation rendering (BSD-2)
+    "imageio-ffmpeg>=0.5",  # imageio's ffmpeg plugin, needed to write MP4 (BSD-2)
     "lightgbm>=4.5",  # flow-model candidate (MIT)
     "matplotlib>=3.8",  # bias figures and the flow model's comparison charts (PSF/BSD-style)
     # Experiment tracking client (Apache-2.0); same version as the server in ops/mlflow.
@@ -21,6 +23,7 @@ dependencies = [
     "osmium>=4.0",
     "pandas>=2.2",
     "pyarrow>=15",
+    "pydantic>=2.7",  # the intake agent's event and adjustment specs (MIT)
     "pyogrio>=0.9",
     "pyyaml>=6",
     "rasterio>=1.4",
@@ -34,7 +37,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27"]  # httpx: FastAPI's TestClient (BSD)
+# The prediction API (src/api/): FastAPI (MIT) served by uvicorn (BSD).
+# The intake agent calls Gemini with google-genai (Apache-2.0).
+api = ["fastapi>=0.115", "uvicorn>=0.30", "google-genai>=3.6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

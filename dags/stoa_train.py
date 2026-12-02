@@ -13,7 +13,12 @@ after a good stoa_pipeline run. Runs and models go to the MLflow service in dock
   intervals miss 75-85% coverage, so nothing below the bar is registered;
 - register_model: registers both variants and moves `champion` to them (the version it
   replaces becomes `previous`, for `src.models.flow.registry --rollback`). A new version
-  worse than the current champion is registered as `challenger` and not served;
+  worse than the current champion is registered as `challenger` and not served. A run whose
+  `reason` is "decay" (set by stoa_pipeline's retrain trigger) may also replace the champion
+  when it is clearly better on the recent holdout window (src/models/flow/registry.py);
+- publish_champion: exports the champions and the API's tables to the bucket as a serving
+  release (src/serving/publish.py); when it is new, deploy-api.yml redeploys the prediction
+  API on Cloud Run with it (docs/api/deployment.md);
 - notify_team: emails the team what was registered and promoted (a failed gate emails the
   reasons from check_gates; any failed task sends the failure email).
 """
@@ -25,6 +30,7 @@ from airflow.providers.smtp.notifications.smtp import SmtpNotifier
 from airflow.sdk import Param, dag, task
 
 STOA = "cd /opt/stoa && python -m"
+REASONS = ("routine", "decay", "drift")
 
 # The same alert as stoa_pipeline: email the team when a task fails.
 ALERT_EMAILS = [
@@ -65,7 +71,15 @@ on_failure_alert = (
             False,
             type="boolean",
             description="Run an Optuna search per candidate family before training.",
-        )
+        ),
+        # Set by stoa_pipeline's retrain trigger (src/models/flow/retrain_trigger.py). A
+        # "decay" run may also replace the champion on the recent holdout window
+        # (src/models/flow/registry.py); the others use the usual comparison only.
+        "reason": Param(
+            "routine",
+            enum=list(REASONS),
+            description="Why this run started: routine, decay or drift.",
+        ),
     },
 )
 def stoa_train():
@@ -93,21 +107,47 @@ def stoa_train():
         return f"{STOA} src.models.flow.registry --check"
 
     @task.bash
-    def register_model():
-        return f"{STOA} src.models.flow.registry --promote"
+    def register_model(params=None):
+        reason = (params or {}).get("reason", "routine")
+        if reason not in REASONS:  # never put unchecked conf text in a shell command
+            reason = "routine"
+        return f"{STOA} src.models.flow.registry --promote --reason {reason}"
+
+    @task.bash
+    def publish_champion():
+        # Export the champions and the API's tables as a serving release in the bucket
+        # (src/serving/publish.py); a moved CURRENT makes deploy-api.yml redeploy the API.
+        # A no-op when the champions and tables haven't changed.
+        return f"{STOA} src.serving.publish"
+
+    @task.bash
+    def run_simulation():
+        return (
+            f"{STOA} src.simulation.marauders_map.predict && "
+            f"{STOA} src.simulation.marauders_chronicle.render"
+        )
+
+    @task.bash
+    def build_dashboard():
+        return f"{STOA} src.dashboard.build --sim-root data/simulation"
 
     @task.bash
     def notify_team():
         return f"{STOA} src.models.flow.notify"
 
-    (
+    registered = (
         train_candidates()
         >> select_model()
         >> mitigate_bias()
         >> check_gates()
         >> register_model()
-        >> notify_team()
     )
+    # Publishing and the simulation both follow registration, side by side, so a bucket
+    # error in publish_champion doesn't skip the simulation and dashboard (its failure
+    # email still goes out); the team email waits for both.
+    notify = notify_team()
+    registered >> publish_champion() >> notify
+    registered >> run_simulation() >> build_dashboard() >> notify
 
 
 stoa_train()

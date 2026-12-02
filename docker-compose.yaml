@@ -31,6 +31,10 @@ x-airflow-common: &airflow-common
     AIRFLOW_CONN_SMTP_DEFAULT: '{"conn_type": "smtp", "host": "smtp.gmail.com", "port": 587, "login": "${STOA_SMTP_USER:-}", "password": "${STOA_SMTP_PASSWORD:-}", "extra": {"disable_ssl": true}}'
     # Training tasks log their runs to the mlflow service below (src/models/tracking.py).
     MLFLOW_TRACKING_URI: http://mlflow:5000
+    # Optional: a GitHub token with only Actions: read and write on the repo. With it,
+    # stoa_train's publish_champion starts deploy-api.yml at once; without it, the workflow's
+    # six-hourly check deploys the new release (docs/api/deployment.md).
+    STOA_GITHUB_DISPATCH_TOKEN: ${STOA_GITHUB_DISPATCH_TOKEN:-}
   volumes:
     - ./dags:/opt/airflow/dags
     - .:/opt/stoa # whole repo: tasks run src/ and write to data/ on the host
@@ -140,6 +144,22 @@ services:
     restart: always
     depends_on:
       <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # STOA monitoring & real-time simulation web dashboard at http://localhost:8501
+  dashboard:
+    image: stoa-airflow:latest
+    working_dir: /opt/stoa
+    entrypoint: ["python", "-m", "src.dashboard.serve", "--host", "0.0.0.0", "--port", "8501"]
+    environment:
+      STOA_API_URL: ${STOA_API_URL:-}
+    volumes:
+      - .:/opt/stoa
+    ports:
+      - "8501:8501"
+    restart: always
+    depends_on:
       airflow-init:
         condition: service_completed_successfully
 

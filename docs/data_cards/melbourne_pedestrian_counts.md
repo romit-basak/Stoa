@@ -29,7 +29,7 @@ Both Wayback copies are the City's own files, so the City's CC BY 4.0 applies (`
 
 **Archive:** `ID`, `Date_Time` (text, local), `Year`, `Month` (name), `Mdate`, `Day`, `Time` (0–23), `Sensor_ID`, `Sensor_Name`, `Hourly_Counts`. There are no directional counts.
 
-**Direction:** labels are per sensor in the locations file (`direction_1`/`direction_2`): 53 sensors North/South, 47 East/West, indoor sensors none. Directional counts exist on every live-window row but **not at all in the archive**, so directional data starts 2024-10-04.
+**Direction:** labels are per sensor in the locations file (`direction_1`/`direction_2`): 53 sensors North/South, 47 East/West, indoor sensors none. Directional counts exist on every live-window row and in the Wayback copy, but **not at all in the archive**, so directional data starts 2022-11-01 (checked in `counts_hourly.parquet`: 2,913,304 rows with directions).
 
 **Active periods:** the locations file lists only active sensors (all status `A`; installation date present for 98%). Retired sensors' active periods must be inferred from their first and last count dates.
 

@@ -4,11 +4,21 @@ closure engine (src/scenarios/closures.py).
 Predictions are made exactly as the API makes them (src/api/features.py build_features, then
 the model). With confirmed closures, the closure engine first recomputes the network features
 they change; the closed segments themselves are reported as closed, not predicted.
+
+Trips are conserved around a closure (configs/agents.yaml, `closures.conserve_trips`). The flow
+model predicts each segment from its surroundings and doesn't keep the number of trips fixed:
+closing a busy path lowers the whole area's total. A closure changes where people walk, not how
+many come, so for each hour the open segments the closure affected (those whose features
+changed) are scaled together so that their total equals the base total over the same area,
+closed segments included. The model still decides which streets gain and which lose; the
+scaling is a labelled assumption. Recomputed tables are cached per edit list, so only the
+first run of a scenario's closures pays for the recompute.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
 
@@ -42,6 +52,13 @@ class FlowRuntime:
         ).set_index("segment_id")
         self._gaz: gpd.GeoDataFrame | None = None
         self._weather: dict[dt.date, pd.DataFrame] = {}
+        from src.agents.event_spec import agents_config
+
+        ccfg = agents_config().get("closures", {})
+        self.conserve_trips = bool(ccfg.get("conserve_trips", True))
+        self._cache_size = int(ccfg.get("cache_size", 8))
+        self._edited: OrderedDict[tuple, Any] = OrderedDict()
+        self.cache_hits = 0
 
     @classmethod
     def load(
@@ -89,21 +106,31 @@ class FlowRuntime:
             self._weather[day] = weather_for(self.tables, day)
         return self._weather[day]
 
-    def predict(
-        self,
-        edits: Sequence[NetworkEdit],
-        segment_ids: list[str],
-        hours: list[pd.Timestamp],
+    def edited_tables(self, edits: Sequence[NetworkEdit]) -> Any:
+        """The closure engine's tables for an edit list, cached (the recompute takes ~35 s)."""
+        from src.scenarios.closures import Edit, apply_edits
+
+        key = tuple((e.kind, tuple(e.segment_ids)) for e in edits)
+        if key in self._edited:
+            self._edited.move_to_end(key)
+            self.cache_hits += 1
+            return self._edited[key]
+        edited = apply_edits(
+            self.tables, [Edit(kind=e.kind, segment_ids=e.segment_ids) for e in edits]
+        )
+        self._edited[key] = edited
+        while len(self._edited) > self._cache_size:
+            self._edited.popitem(last=False)
+        return edited
+
+    def _predict(
+        self, tables: Any, segment_ids: list[str], hours: list[pd.Timestamp]
     ) -> pd.DataFrame:
         from src.api.features import build_features
 
-        tables = self.tables
-        if edits:
-            from src.scenarios.closures import Edit, apply_edits
-
-            tables = apply_edits(
-                self.tables,
-                [Edit(kind=e.kind, segment_ids=e.segment_ids) for e in edits],
+        if not segment_ids:
+            return pd.DataFrame(
+                columns=["segment_id", "hour", "predicted", "lower", "upper"]
             )
         weather = self._weather_for(hours)
         rows, feats, _ = build_features(
@@ -120,6 +147,25 @@ class FlowRuntime:
                 "lower": pred["lower"].to_numpy(),
                 "upper": pred["upper"].to_numpy(),
             }
+        )
+
+    def predict(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+    ) -> pd.DataFrame:
+        if not edits:
+            return self._predict(self.tables, segment_ids, hours)
+        edited = self.edited_tables(edits)
+        if not self.conserve_trips or not edited.closed:
+            return self._predict(edited, segment_ids, hours)
+        return conserve(
+            lambda ids: self._predict(self.tables, ids, hours),
+            lambda ids: self._predict(edited, ids, hours),
+            set(edited.closed),
+            set(edited.changed["segment_id"]),
+            segment_ids,
         )
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
@@ -142,3 +188,33 @@ class FlowRuntime:
             }
             for i, c in enumerate(top)
         ]
+
+
+def conserve(base, edited, closed: set[str], changed: set[str], segment_ids: list[str]):
+    """Edited predictions for `segment_ids`, with the affected area's total kept at its base
+    total in every hour.
+
+    `base(ids)` and `edited(ids)` predict on the base and edited tables. The affected area is
+    the closed segments plus the segments whose features changed. Each hour, the open affected
+    segments' predictions (and their ranges) are scaled by base total over the whole area,
+    closed segments included, divided by the edited total over the open ones. Segments outside
+    the area are predicted on the edited tables and left as they are.
+    """
+    area = sorted(closed | changed)
+    open_area = [s for s in area if s not in closed]
+    b = base(area).groupby("hour")["predicted"].sum()
+    e_area = edited(open_area)
+    e = e_area.groupby("hour")["predicted"].sum()
+    factor = (b / e).replace([float("inf")], 1.0).fillna(1.0)
+    inside = [s for s in segment_ids if s in changed and s not in closed]
+    outside = [s for s in segment_ids if s not in changed and s not in closed]
+    scaled = e_area[e_area["segment_id"].isin(inside)].copy()
+    f = scaled["hour"].map(factor).to_numpy()
+    for c in ("predicted", "lower", "upper"):
+        scaled[c] = scaled[c].to_numpy() * f
+    out = pd.concat([scaled, edited(outside)], ignore_index=True)
+    order = {s: i for i, s in enumerate(segment_ids)}
+    return out.sort_values(
+        ["segment_id", "hour"],
+        key=lambda c: c.map(order) if c.name == "segment_id" else c,
+    ).reset_index(drop=True)

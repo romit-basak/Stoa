@@ -3,7 +3,8 @@
 Trigger it by hand with `site` set (neu_boston for the demonstration, nyc for the cross-city
 transfer test). It pulls the site's OSM extract, DEM, land cover, weather and calendars, plus
 any extra layers the site has (building heights and imagery for NEU Boston), runs the OSM
-feature stages, checks the segment table and saves it as a new DVC version. Melbourne is built
+feature stages and the intake agent's place table (src/agents/gazetteer.py), checks the
+segment table and saves it as a new DVC version. Melbourne is built
 by stoa_pipeline, which also needs its counts.
 
 The OSM extract is pinned per site, as in stoa_pipeline; the OSM stages skip themselves when
@@ -78,6 +79,11 @@ def stoa_site_build():
     def site_osm_shade():
         return f"{STOA} src.features.osm --site {SITE} --only shade --if-stale"
 
+    @task.bash
+    def site_gazetteer():
+        # The places a planner can name, for the intake agent (src/agents/gazetteer.py).
+        return f"{STOA} src.agents.gazetteer --site {SITE}"
+
     @task.bash(retries=0)
     def site_validate_segments():
         # Fails on any error-level check, so a broken segment table is never versioned.
@@ -98,6 +104,8 @@ def stoa_site_build():
     site_pull_osm() >> extract >> built >> features
     shaded = site_osm_shade()
     built >> shaded
+    places = site_gazetteer()
+    built >> places
     checked = site_validate_segments()
     features >> checked
     pulls = [
@@ -107,7 +115,7 @@ def stoa_site_build():
         site_pull_calendars(),
         site_pull_extras(),
     ]
-    [checked, shaded, *pulls] >> site_dvc_push() >> site_build_dashboard()
+    [checked, shaded, places, *pulls] >> site_dvc_push() >> site_build_dashboard()
 
 
 stoa_site_build()

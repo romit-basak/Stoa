@@ -31,11 +31,16 @@ sites:
     # Flinders) run at about 70 degrees in the pinned OSM graph, so grid north is 340.
     # Planners may mean either, so a direction matches on the compass or on the grid.
     grid_north_deg: 340
-    # Names people use that OSM doesn't carry, by venue key in configs/events.yaml.
+    # Names people use that OSM doesn't carry, keyed by the place's name in the place table
+    # (a venue's is its name in configs/events.yaml). Every place with that name gets them.
     aliases:
-      marvel: [Docklands Stadium, Etihad Stadium]
-      mcg: [MCG, the G]
-      rod_laver_arena: [Rod Laver]
+      Marvel Stadium: [Docklands Stadium, Etihad Stadium]
+      Melbourne Cricket Ground: [MCG, the G]
+      Rod Laver Arena: [Rod Laver]
+      Federation Square: [Fed Square]
+  neu_boston:
+    aliases:
+      Massachusetts Avenue: [Mass Ave]
 
 places:
   max_candidates: 5

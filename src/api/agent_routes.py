@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.agents import intake, tools
+from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.bundle import PLANNING_CAVEAT
 from src.agents.event_spec import (
     PLACE_FIELDS,
@@ -131,6 +132,11 @@ class Confirm(_Body):
 class PlaceConfirm(_Body):
     field: str
     index: int = Field(0, ge=0)
+    change_id: str | None = Field(
+        None,
+        description="A pending adjustment whose place this is (field 'places'); without "
+        "it, the place is the event's",
+    )
     place_id: str | None = None
     point: tuple[float, float] | None = Field(None, description="[lon, lat]")
     segment_ids: list[str] | None = None
@@ -210,7 +216,64 @@ def scenario_view(a: AgentSession) -> dict[str, Any]:
         missing(s.event) if s.event else list(agents_config()["event_spec"]["required"])
     )
     view["annotations"] = list(a.annotations.values())
+    view["pending_adjustments"] = pending_adjustments(s)
     return view
+
+
+def pending_adjustments(s: Any) -> list[dict[str, Any]]:
+    """Each pending adjustment's places, so the UI can ask the user to confirm them."""
+    out = []
+    for c in s.pending():
+        if c.kind != "adjustment":
+            continue
+        spec = AdjustmentSpec.model_validate(c.payload)
+        out.append(
+            {
+                "change_id": c.change_id,
+                "statement": spec.statement,
+                "direction": spec.direction.value,
+                "places": [
+                    {
+                        "index": i,
+                        "mention": p.value.query.mention,
+                        "segment_ids": list(p.value.confirmed.segment_ids)
+                        if p.value.confirmed
+                        else None,
+                    }
+                    for i, p in enumerate(spec.places)
+                ],
+            }
+        )
+    return out
+
+
+def confirm_adjustment_place(
+    a: AgentSession, body: PlaceConfirm, place: ConfirmedPlace
+) -> None:
+    """Record the user's segments for a place of a pending adjustment. An adjustment
+    multiplies predictions on segments, so its places are confirmed as segments."""
+    s = a.session.scenarios[a.scenario_id]
+    try:
+        c = s.change(body.change_id)
+    except KeyError as e:
+        raise HTTPException(404, f"no change {body.change_id}") from e
+    if c.kind != "adjustment" or c.status != "pending":
+        raise HTTPException(409, "only a pending adjustment's places can be confirmed")
+    if body.field != "places":
+        raise HTTPException(
+            422, "an adjustment's places are confirmed as field 'places'"
+        )
+    if not place.segment_ids:
+        raise HTTPException(
+            422, "an adjustment applies to segments: confirm its place with segment_ids"
+        )
+    spec = AdjustmentSpec.model_validate(c.payload)
+    if body.index >= len(spec.places):
+        raise HTTPException(422, f"the adjustment has {len(spec.places)} place(s)")
+    new = spec.confirm(body.index, place)
+    a.session.scenarios[a.scenario_id] = s.update_pending(
+        c.change_id, new.model_dump(mode="json")
+    )
 
 
 def pending_event(a: AgentSession) -> str | None:
@@ -418,6 +481,9 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 or ", ".join(sorted({deps.runtime.segment_label(x) for x in ids})),
                 segment_ids=ids,
             )
+        if body.change_id is not None:
+            confirm_adjustment_place(a, body, place)
+            return scenario_view(a)
         s = sess.scenarios[a.scenario_id]
         cid = pending_event(a)
         try:

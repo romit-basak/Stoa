@@ -3,8 +3,9 @@
 #
 # The release is what stoa_train's publish_champion task (src/serving/publish.py) put in
 # gs://stoa-dvc-data/serving/<site>/CURRENT: the registry's champions plus the tables the API
-# reads. This job pulls it, builds ops/gcp/api.Dockerfile, pushes the image to Artifact
-# Registry and deploys it as a new revision that gets no traffic yet. Only when the smoke test
+# reads. This job runs ops/gcp/deploy_api.sh (which anyone can run by hand too): it pulls the
+# release, builds ops/gcp/api.Dockerfile, pushes the image to Artifact Registry and deploys it
+# as a new revision that gets no traffic yet. Only when the smoke test
 # (ops/gcp/smoke_api.sh) passes against that revision's own URL does traffic move to it; if
 # the check after the switch fails, traffic goes back to the previous revision. A revision
 # that fails either check is left with no traffic and no URL (Cloud Run doesn't let the newest
@@ -49,6 +50,7 @@ on:
       - "ops/gcp/api-requirements.txt"
       - "ops/gcp/build_api_context.sh"
       - "ops/gcp/smoke_api.sh"
+      - "ops/gcp/deploy_api.sh"
       - ".github/workflows/deploy-api.yml"
   workflow_dispatch:
     inputs:
@@ -73,9 +75,13 @@ env:
   PROJECT: stoa-511822
   REGION: us-east1
   SERVICE: stoa-api
-  SITE: melbourne
-  BUCKET: stoa-dvc-data
-  IMAGE: us-east1-docker.pkg.dev/stoa-511822/stoa/stoa-api
+  # The same settings, as ops/gcp/deploy_api.sh reads them.
+  STOA_GCP_PROJECT: stoa-511822
+  STOA_API_REGION: us-east1
+  STOA_API_SERVICE: stoa-api
+  STOA_SITE: melbourne
+  STOA_SERVING_BUCKET: stoa-dvc-data
+  STOA_API_IMAGE: us-east1-docker.pkg.dev/stoa-511822/stoa/stoa-api
 
 jobs:
   deploy:
@@ -99,8 +105,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         if: env.HAS_KEY == 'true'
 
-      - name: Decide what to deploy
-        id: plan
+      # Plan, build, deploy without traffic, smoke test, switch, check, roll back: all in
+      # ops/gcp/deploy_api.sh, the same script a teammate runs by hand. It writes each value
+      # to $GITHUB_OUTPUT as soon as it knows it, for the email and summary below.
+      - name: Deploy
+        id: deploy
         if: env.HAS_KEY == 'true'
         env:
           # Through env, never pasted into the script: it is text from whoever triggered the run.
@@ -109,185 +118,47 @@ jobs:
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
-          root="gs://$BUCKET/serving/$SITE"
-          release=${INPUT_RELEASE:-}
-          if [ -z "$release" ]; then
-            release=$(gcloud storage cat "$root/CURRENT" | tr -d '[:space:]')
-          fi
-          # The only shape src/serving/publish.py writes; anything else stops here.
-          if ! [[ "$release" =~ ^rich-v[0-9]+_portable-v[0-9]+_t[0-9a-f]{8}$ ]]; then
-            echo "::error::not a release name: '$release'"
-            exit 1
-          fi
-          gcloud storage ls "$root/releases/$release/COMPLETE" >/dev/null \
-            || { echo "::error::release $release isn't complete in $root/releases/"; exit 1; }
-          commit=$(git rev-parse --short=7 HEAD)
-
-          # What the live API serves, asked of the API itself.
-          url=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
-            --format='value(status.url)' 2>/dev/null || true)
-          live_release=""; live_commit=""
-          if [ -n "$url" ]; then
-            model=$(curl -sS --max-time 120 --retry 3 --retry-all-errors "$url/model" || true)
-            live_release=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("release") or "")' <<<"$model" || true)
-            live_commit=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("commit") or "")' <<<"$model" || true)
-          fi
-          echo "release=$release (live: ${live_release:-none}), commit=$commit (live: ${live_commit:-none})"
-
-          deploy=true
+          args=()
+          [ -n "${INPUT_RELEASE:-}" ] && args+=(--release "$INPUT_RELEASE")
           case "$EVENT" in
-            schedule) [ "$live_release" = "$release" ] && deploy=false ;;
-            workflow_dispatch)
-              [ "$FORCE" != true ] && [ "$live_release" = "$release" ] \
-                && [ "$live_commit" = "$commit" ] && deploy=false ;;
+            schedule) args+=(--skip-same-release) ;;  # code changes deploy on their own push
+            push) args+=(--force) ;;                  # the code changed: always redeploy
+            workflow_dispatch) [ "$FORCE" = true ] && args+=(--force) ;;
           esac
-          [ "$deploy" = false ] && echo "The live API already serves $release at $commit: nothing to deploy."
-          {
-            echo "release=$release"
-            echo "commit=$commit"
-            echo "deploy=$deploy"
-            echo "exists=$([ -n "$url" ] && echo true || echo false)"
-            echo "live_release=$live_release"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build and push the image
-        id: image
-        if: steps.plan.outputs.deploy == 'true'
-        env:
-          RELEASE: ${{ steps.plan.outputs.release }}
-          COMMIT: ${{ steps.plan.outputs.commit }}
-          # Whole-file downloads: sliced ones of the larger tables can fail their checksum.
-          CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD: "0"
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/dl"
-          gcloud storage cp -r "gs://$BUCKET/serving/$SITE/releases/$RELEASE" "$RUNNER_TEMP/dl/"
-          ops/gcp/build_api_context.sh "$RUNNER_TEMP/dl/$RELEASE" "$RUNNER_TEMP/ctx"
-          tag="$IMAGE:$RELEASE-$COMMIT"
-          gcloud auth configure-docker us-east1-docker.pkg.dev --quiet
-          docker build --platform linux/amd64 -f "$RUNNER_TEMP/ctx/ops/gcp/api.Dockerfile" \
-            --build-arg STOA_RELEASE="$RELEASE" --build-arg STOA_COMMIT="$COMMIT" \
-            -t "$tag" "$RUNNER_TEMP/ctx"
-          docker push "$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy a revision without traffic
-        id: deploy
-        if: steps.plan.outputs.deploy == 'true'
-        env:
-          RELEASE: ${{ steps.plan.outputs.release }}
-          COMMIT: ${{ steps.plan.outputs.commit }}
-          TAG: ${{ steps.image.outputs.tag }}
-          EXISTS: ${{ steps.plan.outputs.exists }}
-        run: |
-          set -euo pipefail
-          describe() { gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" "$@"; }
-          previous=""
-          if [ "$EXISTS" = true ]; then
-            previous=$(describe --format=json | python3 -c '
-          import json, sys
-          t = [x for x in json.load(sys.stdin)["status"]["traffic"] if x.get("percent")]
-          print(max(t, key=lambda x: x["percent"])["revisionName"])')
-            no_traffic=(--no-traffic --tag candidate)
-          else
-            no_traffic=() # a new service can't start without traffic; nothing is serving yet
-          fi
-          # 1 vCPU / 2 GiB: the tables take ~600 MiB. min 0 keeps idle cost at zero (a cold
-          # start loads in seconds); max 2 caps the bill on a public URL. --clear-env-vars:
-          # gcloud otherwise keeps env vars set on the service earlier, which would override
-          # the image's settings; each revision runs exactly what its image says.
-          gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$TAG" \
-            --cpu 1 --memory 2Gi --min-instances 0 --max-instances 2 --concurrency 8 \
-            --timeout 120 --cpu-boost --port 8080 --allow-unauthenticated \
-            --clear-env-vars \
-            --labels "stoa-release=$RELEASE,stoa-commit=$COMMIT" \
-            ${no_traffic[@]+"${no_traffic[@]}"} --quiet
-          revision=$(describe --format='value(status.latestCreatedRevisionName)')
-          url=$(describe --format='value(status.url)')
-          candidate_url=$url
-          if [ -n "$previous" ]; then
-            candidate_url=$(describe --format=json | python3 -c '
-          import json, sys
-          print(next(x["url"] for x in json.load(sys.stdin)["status"]["traffic"] if x.get("tag") == "candidate"))')
-          fi
-          {
-            echo "previous=$previous"
-            echo "revision=$revision"
-            echo "url=$url"
-            echo "candidate_url=$candidate_url"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Smoke test the new revision
-        if: steps.plan.outputs.deploy == 'true'
-        env:
-          URL: ${{ steps.deploy.outputs.candidate_url }}
-          RELEASE: ${{ steps.plan.outputs.release }}
-        run: ops/gcp/smoke_api.sh "$URL" "$RELEASE"
-
-      - name: Move traffic to the new revision
-        if: steps.plan.outputs.deploy == 'true' && steps.deploy.outputs.previous != ''
-        env:
-          REVISION: ${{ steps.deploy.outputs.revision }}
-        run: |
-          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
-            --to-revisions "$REVISION=100" --quiet
-
-      - name: Check the live URL, roll back if it fails
-        if: steps.plan.outputs.deploy == 'true'
-        env:
-          URL: ${{ steps.deploy.outputs.url }}
-          RELEASE: ${{ steps.plan.outputs.release }}
-          PREVIOUS: ${{ steps.deploy.outputs.previous }}
-        run: |
-          if ops/gcp/smoke_api.sh "$URL" "$RELEASE"; then
-            exit 0
-          fi
-          if [ -n "$PREVIOUS" ]; then
-            echo "::error::the live URL failed its check: moving traffic back to $PREVIOUS"
-            gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
-              --to-revisions "$PREVIOUS=100" --quiet
-          fi
-          exit 1
-
-      # The candidate tag goes after every run, so the next deploy assigns it afresh and a
-      # failed revision keeps no URL. (A first deploy has no tag: it serves directly.)
-      - name: Remove the candidate tag
-        if: always() && steps.deploy.outputs.previous != ''
-        run: |
-          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
-            --remove-tags candidate --quiet || echo "::warning::couldn't remove the candidate tag"
+          ops/gcp/deploy_api.sh ${args[@]+"${args[@]}"}
 
       # "New model deployed" or "deploy failed" to the team (src/pipeline/ci_notify.py), from
       # the repo secrets the VM's emails use. Without them it logs and passes.
       - name: Email the team
-        if: always() && steps.plan.outputs.deploy == 'true'
+        if: always() && steps.deploy.outputs.deploy == 'true'
         env:
           STOA_ALERT_EMAILS: ${{ secrets.STOA_ALERT_EMAILS }}
           STOA_SMTP_USER: ${{ secrets.STOA_SMTP_USER }}
           STOA_SMTP_PASSWORD: ${{ secrets.STOA_SMTP_PASSWORD }}
           RESULT: ${{ job.status }}
-          RELEASE: ${{ steps.plan.outputs.release }}
-          LIVE_RELEASE: ${{ steps.plan.outputs.live_release }}
-          COMMIT: ${{ steps.plan.outputs.commit }}
+          RELEASE: ${{ steps.deploy.outputs.release }}
+          LIVE_RELEASE: ${{ steps.deploy.outputs.live_release }}
+          COMMIT: ${{ steps.deploy.outputs.commit }}
           REVISION: ${{ steps.deploy.outputs.revision }}
           PREVIOUS: ${{ steps.deploy.outputs.previous }}
           URL: ${{ steps.deploy.outputs.url }}
           EVENT: ${{ github.event_name }}
+          RELEASE_JSON: ${{ steps.deploy.outputs.release_json }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           kind=deployed
           [ "$RESULT" = success ] || kind=deploy-failed
           python3 -m src.pipeline.ci_notify "$kind" --release "$RELEASE" \
-            --live-release "$LIVE_RELEASE" --release-json "$RUNNER_TEMP/dl/$RELEASE/release.json" \
+            --live-release "$LIVE_RELEASE" --release-json "$RELEASE_JSON" \
             --revision "$REVISION" --previous-revision "$PREVIOUS" --url "$URL" \
             --commit "$COMMIT" --event "$EVENT" --run-url "$RUN_URL"
 
       - name: Summary
-        if: always() && steps.plan.outputs.deploy == 'true'
+        if: always() && steps.deploy.outputs.deploy == 'true'
         env:
-          RELEASE: ${{ steps.plan.outputs.release }}
-          COMMIT: ${{ steps.plan.outputs.commit }}
-          TAG: ${{ steps.image.outputs.tag }}
+          RELEASE: ${{ steps.deploy.outputs.release }}
+          COMMIT: ${{ steps.deploy.outputs.commit }}
+          TAG: ${{ steps.deploy.outputs.tag }}
           REVISION: ${{ steps.deploy.outputs.revision }}
           PREVIOUS: ${{ steps.deploy.outputs.previous || 'none (first deploy)' }}
           URL: ${{ steps.deploy.outputs.url }}

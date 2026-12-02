@@ -487,7 +487,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     ]
     caveats = [PLANNING_CAVEAT]
     labels = []
-    if s.closes_or_reopens():
+    if s.closed():
         caveats.append(CLOSURE_CAVEAT)
         labels.append("closure")
     if s.entrances():
@@ -731,7 +731,7 @@ def query_graph(session: Session, a: QueryGraph) -> dict[str, Any]:
                 ref=seg, label=rt.segment_label(seg), kind="new_segment"
             )
     labels = ["route"]
-    if s.closes_or_reopens():
+    if s.closed():
         labels.append("closure")
     if s.entrances():
         labels.append("entrance")

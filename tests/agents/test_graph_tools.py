@@ -334,3 +334,14 @@ def test_the_new_tools_are_declared():
     ]
     assert "add_entrance" in actions
     assert pd.Timestamp  # pandas imported for the run fixtures
+
+
+def test_a_closure_undone_leaves_no_closure_caveat(session):
+    from src.agents.bundle import CLOSURE_CAVEAT
+
+    s, sid = session
+    s.scenarios[sid] = (
+        s.scenarios[sid].apply_edit("close", ("b",)).apply_edit("reopen", ("b",))
+    )
+    bid = run(s, sid)
+    assert CLOSURE_CAVEAT not in s.bundles[bid].caveats

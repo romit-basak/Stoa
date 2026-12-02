@@ -130,6 +130,8 @@ class FlowRuntime:
             self.cache_hits += 1
             return self._edited[key]
         edited = apply_edits(self.tables, engine_edits(edits))
+        if getattr(edited, "added", None) is not None and len(edited.added):
+            self._name_new(edited, edits)
         self._edited[key] = edited
         while len(self._edited) > self._cache_size:
             self._edited.popitem(last=False)

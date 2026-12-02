@@ -84,9 +84,6 @@ class Scenario(BaseModel):
         """The added entrances, in the order confirmed."""
         return [e for e in self.edits if e.kind == "add_entrance"]
 
-    def closes_or_reopens(self) -> bool:
-        return any(e.kind in ("close", "reopen") for e in self.edits)
-
     # The UI calls these; no tool does.
     def confirm(self, change_id: str, strength: str | None = None) -> Scenario:
         """Confirm a pending change. An adjustment needs the strength the user picked."""

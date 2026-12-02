@@ -229,6 +229,8 @@ areas:
 # labels them as assumptions.
 forecast:
   transit_layer: data/interim/osm/{site}/transit.parquet
+  # The pinned extract, read for its public transport route relations (access: by_line).
+  lines_extract: data/raw/osm/{site}.osm.pbf
   block_minutes: 5
   speed_mps: 1.3
   # Blocks start this long before gates open and run this long past the departures, so a
@@ -249,8 +251,14 @@ forecast:
     # Train: the extract keeps a station as one point, its middle, so the access point is
     # the station's mapped entrance nearest the venue, within exit_radius_m of that point.
     train: {transit_modes: [rail_station], radius_m: 1500, exit_radius_m: 150}
-    tram: {transit_modes: [tram_stop], radius_m: 800}
-    bus: {transit_modes: [bus_stop], radius_m: 600}
+    # by_line: each line's riders get off at its stop nearest the venue (lines from the
+    # extract's route relations, `route`), each line counting the same; off, the nearest
+    # max_points stops by straight-line distance. On for trams since 1 December 2026: at
+    # Marvel, by distance sent tram riders to Lonsdale Street (Spencer Street), a stop on
+    # route 86 short of Docklands Stadium, and they crossed sensor 134 (forecast.md,
+    # "Validation"). Off for buses: no bus share has been checked.
+    tram: {transit_modes: [tram_stop], radius_m: 800, route: tram, by_line: true}
+    bus: {transit_modes: [bus_stop], radius_m: 600, route: bus, by_line: false}
     walk: {ring_m: 1000, width_m: 150}
     bike: {ring_m: 1500, width_m: 200}
   # Arrivals through the gates: a beta(a, b) curve between gates opening and the start (b < a

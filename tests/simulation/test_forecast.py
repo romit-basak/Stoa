@@ -234,3 +234,58 @@ def test_stations_move_to_their_exit_facing_the_venue_and_busy_streets_cost_less
     assert f["busy"] < f["mid"] < f["quiet"]
     assert f["mid"] == pytest.approx(1.0)
     assert fv.busy_factor(pred, 0.0) == {}
+
+
+def test_by_line_riders_get_off_at_their_lines_nearest_stop():
+    c = cfg()
+    c = {
+        **c,
+        "max_points": 4,
+        "access": {
+            **c["access"],
+            "tram": {**c["access"]["tram"], "radius_m": 900, "by_line": True},
+        },
+    }
+    g, ends = grid()
+    ids, tree = fc.node_index(ends)
+    stops = pd.DataFrame(
+        {
+            "name": ["Stop 1: Near", "Stop 2: Far", "Stop 2: Far", "Stop 3: Other"],
+            "mode": ["tram_stop"] * 4,
+            "x": [600.0, 900.0, 900.0, 500.0],
+            "y": [500.0, 500.0, 500.0, 1100.0],
+            "line": ["tram:1", "tram:1", "tram:2", "tram:3"],
+        }
+    )
+    pts = fc.transit_points(stops, (500.0, 500.0), c, ids, tree)
+    names = {p.name: p.weight for p in pts}
+    # Line 1 also serves the nearer Stop 1, so Stop 2 keeps only line 2's riders.
+    assert set(names) == {"Stop 1: Near", "Stop 2: Far", "Stop 3: Other"}
+    d = np.hypot(stops["x"] - 500, stops["y"] - 500)
+    lines = fc.line_stops(stops.assign(stem=stops["name"], d=d))["lines"]
+    assert lines.to_dict() == {"Stop 1: Near": 1, "Stop 2: Far": 1, "Stop 3: Other": 1}
+    assert sum(names.values()) == pytest.approx(1.0)
+    off = {
+        **c,
+        "access": {**c["access"], "tram": {**c["access"]["tram"], "by_line": False}},
+    }
+    by_distance = {
+        p.name for p in fc.transit_points(stops, (500.0, 500.0), off, ids, tree)
+    }
+    assert by_distance == set(names)  # same places, weighted by distance only
+
+
+def test_one_name_on_two_streets_makes_two_places():
+    t = pd.DataFrame(
+        {
+            "stem": ["Stop 1", "Stop 1", "Stop 1"],
+            "line": ["tram:86", "tram:96", "tram:12"],
+            "x": [0.0, 20.0, 300.0],
+            "y": [0.0, 0.0, 0.0],
+            "d": [500.0, 510.0, 700.0],
+        }
+    )
+    places = fc.line_stops(t, merge_m=100)
+    assert places.loc["Stop 1", "lines"] == 2
+    assert places.loc["Stop 1", "x"] == pytest.approx(10.0)
+    assert places.loc["Stop 1 #2", "lines"] == 1

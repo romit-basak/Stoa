@@ -140,7 +140,9 @@ def path_recall(
     radius: int,
     region: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Length-weighted recall of OSM paths in one split, overall, by type and for informal ones."""
+    """Length-weighted recall of OSM paths in one split, overall, by type and for informal ones.
+
+    `region` limits the samples to a mask (the model's predicted area, and any eval region)."""
     rows, cols = grid.rowcol(samples.x.to_numpy(), samples.y.to_numpy())
     inside = (rows >= 0) & (rows < grid.height) & (cols >= 0) & (cols < grid.width)
     s = samples[inside].copy()
@@ -172,13 +174,17 @@ def path_recall(
     return out
 
 
-def region_masks(scfg: dict[str, Any], grid: Grid) -> dict[str, np.ndarray]:
-    """Boolean masks of the grid covered by each configured evaluation region's tiles."""
+def region_masks(scfg: dict[str, Any], grid: Grid, paths=None) -> dict[str, np.ndarray]:
+    """Boolean masks of the evaluation regions: the grid covered by a list of tile globs, or
+    "naip" for the footprint of the NAIP clip put on the grid by prepare --naip."""
     out = {}
-    for name, globs in (scfg.get("eval_regions") or {}).items():
+    for name, spec in (scfg.get("eval_regions") or {}).items():
+        if spec == "naip":
+            if paths is not None and paths.naip.exists():
+                out[name] = imagery.read_raster(paths.naip)[1]
+            continue
         m = np.zeros(grid.shape, dtype=bool)
-        tiles = imagery_tiles(globs)
-        for t in tiles:
+        for t in imagery_tiles(spec):
             with rasterio.open(t) as src:
                 b = src.bounds
             r0, c0 = grid.rowcol(b.left, b.top)
@@ -291,7 +297,8 @@ def evaluate_model(
     )
     rp = relaxed_p[0] / max(relaxed_p[1], 1)
     rr = relaxed_r[0] / max(relaxed_r[1], 1)
-    recall = path_recall(ctx["samples"], binary, split, code, grid, radius, m_reg)
+    area = pmask if m_reg is None else pmask & m_reg
+    recall = path_recall(ctx["samples"], binary, split, code, grid, radius, area)
     lc_scores = {
         g: {**scores(c), "path_px": int(c[0] + c[2])} for g, c in by_lc.items()
     }
@@ -335,7 +342,7 @@ def context(cfg: dict[str, Any], site: str | None) -> dict[str, Any]:
         "blocks": gpd.read_parquet(paths.blocks),
         "samples": line_samples(ways, cfg["evaluate"]["sample_step_m"]),
         "land_cover": land_cover_on_grid(resolve(scfg["worldcover"]), grid),
-        "regions": region_masks(scfg, grid),
+        "regions": region_masks(scfg, grid, paths),
     }
 
 

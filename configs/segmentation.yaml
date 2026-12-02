@@ -23,6 +23,9 @@ sites:
     worldcover: data/raw/worldcover/neu_boston_worldcover_2021.tif
     # Campus core (lon_min, lat_min, lon_max, lat_max). Every block touching it goes to test.
     test_core_bbox: [-71.0935, 42.3370, -71.0855, 42.3420]
+    # Metrics are also reported inside each of these regions (tile globs, or "naip" for the
+    # NAIP footprint), so models trained on different imagery compare on the same pixels.
+    eval_regions: {naip_footprint: naip}
   boston_ext:
     # The NEU tiles plus 12 MassGIS 2025 tiles south and west of them (same dataset): Boston
     # University, the Riverway, Olmsted Park, Jamaica Pond, the Arnold Arboretum and Franklin
@@ -39,6 +42,9 @@ sites:
     graph_dir: data/interim/osm/neu_boston/graph
     worldcover: data/raw/worldcover/neu_boston_worldcover_2021.tif
     test_core_bbox: [-71.0935, 42.3370, -71.0855, 42.3420]
+    eval_regions:
+      neu_tiles: [data/raw/imagery/oq25_*.zip]
+      extra_tiles: [data/raw/imagery_extra/oq25_*.zip]
 
 # All rasters share one grid in the imagery CRS, snapped to multiples of res_m.
 crs: 6348  # NAD83(2011) / UTM 19N, the MassGIS CRS; OSM is reprojected to it
@@ -171,7 +177,9 @@ vectorize:
   existing_buffer_m: 4.0
   existing_overlap_max: 0.3
   min_length_m: 12.0
-  snap_m: 6.0
+  # Skeleton ends stop short of the mapped way they meet (the existing-way buffer plus half
+  # the blob width), so the snap distance is larger than existing_buffer_m.
+  snap_m: 10.0
   # Also drop pieces running inside a road polygon (road class rasterized from OSM).
   max_road_overlap: 0.3
 

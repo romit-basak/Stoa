@@ -8,10 +8,10 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <style>
     :root {
-      --canvas: #FAF7F2;
+      --canvas: #F3EEFA;
       --surface: #FFFFFF;
-      --surface-warm: #FFFDF9;
-      --surface-tint: #F4EFE7;
+      --surface-warm: #FAF8FE;
+      --surface-tint: #EAE2F6;
       --ink: #1C2430;
       --ink-soft: #5C6473;
       --blue: #E85D3F;
@@ -24,9 +24,9 @@
       --emerald: #059669;
       --rose: #DC2626;
       --amber: #D97706;
-      --border: #E8E0D4;
-      --hairline: #EFE8DD;
-      --shadow: 0 10px 28px rgba(28, 36, 48, 0.06), 0 2px 6px rgba(28, 36, 48, 0.04);
+      --border: #E0D6EE;
+      --hairline: #ECE5F5;
+      --shadow: 0 10px 28px rgba(46, 26, 86, 0.07), 0 2px 6px rgba(46, 26, 86, 0.04);
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
@@ -36,8 +36,8 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
       color: var(--ink);
       background-color: var(--canvas);
-      /* Lively repeating Footsteps trail motif on flat solid warm-ivory canvas (zero gradients) */
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%23E85D3F' fill-opacity='0.065'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E");
+      /* Lively repeating Footsteps trail motif on flat solid soft-purple canvas (zero gradients) */
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%237C3AED' fill-opacity='0.075'%3E%3Cellipse cx='38' cy='46' rx='6' ry='11' transform='rotate(-22 38 46)'/%3E%3Ccircle cx='44' cy='61' r='4.2'/%3E%3Cellipse cx='72' cy='24' rx='6' ry='11' transform='rotate(-22 72 24)'/%3E%3Ccircle cx='78' cy='39' r='4.2'/%3E%3Cellipse cx='122' cy='132' rx='6' ry='11' transform='rotate(24 122 132)'/%3E%3Ccircle cx='116' cy='147' r='4.2'/%3E%3Cellipse cx='152' cy='106' rx='6' ry='11' transform='rotate(24 152 106)'/%3E%3Ccircle cx='146' cy='121' r='4.2'/%3E%3C/g%3E%3C/svg%3E");
       background-size: 180px 180px;
       -webkit-font-smoothing: antialiased;
       line-height: 1.5;

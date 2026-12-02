@@ -155,6 +155,19 @@ stages:
       - src/features/sensor_steepness.py
       - configs/features.yaml
 
+  # The intake agent's place table: venues, entrances, stations, stops, plazas and streets.
+  gazetteer:
+    cmd: python -m src.agents.gazetteer --site melbourne
+    deps:
+      - data/raw/osm/melbourne.osm.pbf
+      - data/interim/osm/melbourne/entrances.parquet
+      - data/interim/osm/melbourne/transit.parquet
+      - data/interim/osm/melbourne/plazas.parquet
+      - data/interim/osm/melbourne/graph
+      - src/agents/gazetteer.py
+      - configs/agents.yaml
+      - configs/events.yaml
+
   # --- Hourly table, then its checks ---
 
   join_all:
@@ -347,6 +360,12 @@ stages:
     do:
       cmd: python -m src.features.osm --site ${item} --only shade --if-stale
       deps: [src/features, configs/features.yaml]
+
+  site_gazetteer:
+    foreach: [neu_boston, nyc]
+    do:
+      cmd: python -m src.agents.gazetteer --site ${item}
+      deps: [src/agents/gazetteer.py, configs/agents.yaml, configs/events.yaml]
 
   # --- Monitoring (stoa_osm_watch) ---
 

@@ -167,6 +167,10 @@ def test_a_message_proposes_and_only_the_user_confirms(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["reply"]["from"] == "template"
+    # Plain words for the planner: no field names, and it asks to confirm, not "set".
+    reply = body["reply"]["text"]
+    assert reply.startswith("I've noted ") and "confirm" in reply
+    assert "_" not in reply and "expected_crowd" not in reply
     [change] = body["pending_changes"]
     assert change["kind"] == "event_fields"
     [place] = body["places_to_confirm"]

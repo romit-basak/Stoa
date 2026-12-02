@@ -247,6 +247,38 @@ def edit_graph(session: Session, a: EditGraph) -> dict[str, Any]:
     return _proposed(session, s, change)
 
 
+# How the event's fields are named to a planner, in the form's order.
+FIELD_WORDS = {
+    "kind": "the kind of event",
+    "venue": "the venue",
+    "date": "the date",
+    "gates_open": "when the gates open",
+    "start": "the start time",
+    "end": "the end time",
+    "expected_crowd": "the crowd size",
+    "gates": "the gates",
+    "arrival_modes": "how people arrive",
+    "parking": "parking",
+    "rideshare": "drop-off points",
+    "closures": "closures",
+    "barriers": "barriers",
+    "fan_zones": "fan zones",
+    "vendors": "vendors",
+}
+
+
+def event_fields_text(ex: EventExtraction) -> str:
+    """The fields an extraction fills, in plain words: 'the date, the start time and the venue'."""
+    words = [
+        w
+        for name, w in FIELD_WORDS.items()
+        if name in ex.model_fields_set and getattr(ex, name)
+    ]
+    if not words:
+        return "nothing new"
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
 def set_event_fields(session: Session, a: SetEventFields) -> dict[str, Any]:
     s = _scenario(session, a.scenario_id)
     try:
@@ -257,11 +289,10 @@ def set_event_fields(session: Session, a: SetEventFields) -> dict[str, Any]:
         spec = with_defaults(spec)
     except (ValidationError, ValueError) as e:
         raise ToolError(f"the event fields don't fit the spec: {e}") from None
-    filled = [k for k in a.fields.model_fields_set if getattr(a.fields, k)]
     change = Change(
         change_id=session.new_id("chg"),
         kind="event_fields",
-        summary=f"Set the event's {', '.join(sorted(filled)) or 'fields'}",
+        summary=f"Event details from your message: {event_fields_text(a.fields)}",
         payload=spec.model_dump(mode="json"),
     )
     return _proposed(session, s, change)

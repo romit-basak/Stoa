@@ -356,8 +356,8 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         ]
         out["questions"] = qs
         out["reply"] = {
-            "text": f"{change.summary}. "
-            + (qs[0] if qs else "Check the details and confirm them."),
+            "text": f"I've noted {tools.event_fields_text(ex)}. Please check them and "
+            "confirm. " + (qs[0] if qs else ""),
             "from": "template",
             "grounded": True,
         }

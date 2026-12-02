@@ -220,3 +220,28 @@ def test_template_rounding():
         round_count(7.4) == 7 and round_count(147) == 150 and round_count(1249) == 1200
     )
     assert count_text(12345) == "12,300"
+
+
+def test_event_fields_are_named_in_plain_words():
+    from src.agents.event_spec import EventExtraction
+
+    text = "The concert starts at 7:30pm on Saturday, about 5,000 people, half by train"
+    ex = EventExtraction.model_validate(
+        {
+            "start": {"value": "19:30", "source": "user_text", "evidence": "7:30pm"},
+            "expected_crowd": {
+                "value": 5000,
+                "source": "user_text",
+                "evidence": "5,000",
+            },
+            "arrival_modes": {
+                "value": {"train": 0.5},
+                "source": "user_text",
+                "evidence": "half by train",
+            },
+        },
+        context={"text": text},
+    )
+    assert tools.event_fields_text(ex) == (
+        "the start time, the crowd size and how people arrive"
+    )

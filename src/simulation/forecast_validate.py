@@ -14,9 +14,10 @@ are scored in the hours around the game. Per sensor-hour:
 
 A sensor sees the walkers on its own segment and on parallel segments next to it, each route
 counted once: with `sensor_rule: screen`, the segments crossing a line through the sensor's
-surveyed position; with `corridor`, the segments near its matched segment's middle. The settings in `tuning` (how strongly nearer stations
-are preferred, when gates open, how strongly routes favour busy streets) and the factor k are
-chosen on the games before `split_date`; only the games after it are reported as the test.
+surveyed position; with `corridor`, the segments near its matched segment's middle. The
+settings in `tuning` (how strongly nearer stations are preferred, when gates open, how strongly
+routes favour busy streets) and the factor k are chosen on the games before `split_date`; only
+the games after it are reported as the test.
 k absorbs, for example, a sensor counting one footpath while walkers fill the corridor.
 
 Caveat: the flow model was trained on these sensors and these game days, so `model` is scored

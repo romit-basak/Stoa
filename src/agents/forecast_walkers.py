@@ -136,6 +136,9 @@ def walker_bundle_parts(
     `labels_of(segment_id)` names a segment. Every figure's text is the template's.
     """
     h = run.hourly[run.hourly["segment_id"].isin(segment_ids)]
+    h = h.assign(hour=pd.to_datetime(h["hour"]))
+    # The closure engine's frames can come back with the hour as objects.
+    background = background.assign(hour=pd.to_datetime(background["hour"]))
     bg = background.rename(
         columns={
             "predicted": "background",

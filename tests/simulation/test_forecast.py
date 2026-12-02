@@ -273,7 +273,7 @@ def test_by_line_riders_get_off_at_their_lines_nearest_stop():
             "tram": {**c["access"]["tram"], "radius_m": 900, "by_line": True},
         },
     }
-    g, ends = grid()
+    _, ends = grid()
     ids, tree = fc.node_index(ends)
     stops = pd.DataFrame(
         {

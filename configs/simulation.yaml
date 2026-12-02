@@ -222,3 +222,108 @@ areas:
       check_s: 0.5
       max_minutes: 240
       seed: 7
+
+# Forecast mode: an event a planner describes, with no counts to fit (src/simulation/forecast.py).
+# Every number below is an assumption, not learned from data. They are to be checked against
+# past AFL games at Marvel Stadium (published attendance, 7 sensors within 500 m), and the UI
+# labels them as assumptions.
+forecast:
+  transit_layer: data/interim/osm/{site}/transit.parquet
+  block_minutes: 5
+  speed_mps: 1.3
+  # Blocks start this long before gates open and run this long past the departures, so a
+  # walker still a few minutes out is counted.
+  lead_minutes: 30
+  route_draws: 10
+  route_noise: 0.6
+  length_beta: 3.0
+  seed: 7
+  # Per mode, which access points the share goes to. Transit: the extract's stops within
+  # radius_m of the venue, the nearest max_points places (platforms and bays merged by name),
+  # nearer ones taking more: 1 / (1 + d / distance_decay_m). Walk and bike: graph nodes
+  # ring_m to ring_m + width_m along the network from the nearest gate, equal shares. Car and
+  # rideshare: the parking and drop-off points the user confirms on the map.
+  max_points: 4
+  distance_decay_m: 400
+  access:
+    # Train: the extract keeps a station as one point, its middle, so the access point is
+    # the station's mapped entrance nearest the venue, within exit_radius_m of that point.
+    train: {transit_modes: [rail_station], radius_m: 1500, exit_radius_m: 150}
+    tram: {transit_modes: [tram_stop], radius_m: 800}
+    bus: {transit_modes: [bus_stop], radius_m: 600}
+    walk: {ring_m: 1000, width_m: 150}
+    bike: {ring_m: 1500, width_m: 200}
+  # Arrivals through the gates: a beta(a, b) curve between gates opening and the start (b < a
+  # puts most of it in the last part), plus late_share arriving evenly in the late_minutes
+  # after the start.
+  arrival: {shape: [3.0, 1.5], late_share: 0.1, late_minutes: 30}
+  # Departures: a beta(a, b) curve over `minutes` after the end (a < b: most leave early).
+  departure: {shape: [1.2, 3.0], minutes: 60}
+
+# Checking the forecast mode against past AFL games (src/simulation/forecast_validate.py).
+# Each game is forecast from its published attendance (AFL Tables) and start time, and the
+# sensors near the venue are scored in the hours around it. Nothing is fitted to the games
+# except one optional scale on the event walkers, fitted on games before split_date and
+# scored on the games after.
+forecast_validation:
+  venue: marvel               # a venue key in configs/events.yaml
+  afl_venue: Docklands        # its name in data/raw/events/afl_attendance.csv
+  # The venue's gates in the pinned OSM extract (all nine named gates).
+  gates: [node/1879018380, node/1879018375, node/1879018378, node/1879018382, node/711713647,
+          node/1879018381, node/1879018374, node/1879018377, node/1879018376]
+  sensor_radius_m: 500        # walking distance from the venue (osm_segment_venue_dist)
+  seasons: [2023, 2024, 2025, 2026]
+  # Assumptions, the same for every game: gates open 90 minutes before the start, and a game
+  # lasts 3 hours (events.default_hours.afl in configs/features.yaml).
+  gates_open_minutes: 90
+  game_hours: 3
+  # Hours scored: from this many before the start to this many after the end.
+  hours_before: 2
+  hours_after: 1
+  split_date: "2025-01-01"
+  # A sensor sees walkers on its own segment and on segments within corridor_m of it that run
+  # within corridor_bearing_deg of the same direction (a parallel footway or carriageway);
+  # each route counts once per sensor.
+  corridor_m: 20
+  corridor_bearing_deg: 30
+  # Route choice can favour streets the flow model predicts are busy: a segment's cost is
+  # its length x (median prediction / its prediction) ^ route_alpha, clipped to 0.25-4,
+  # with predictions at this hour (a Saturday evening, event features off).
+  route_reference_hour: "2024-05-04 18:00"
+  # Settings tried on the games before split_date (balanced shares); the one with the lowest
+  # log MAE there, after its fitted scale, is scored on the games after.
+  tuning:
+    distance_decay_m: [400, 150]
+    gates_open_minutes: [90, 120]
+    route_alpha: [0.0, 0.5, 1.0]
+  tuning_scenario: balanced
+  # The setting the tuning grid chose on the games before split_date (29 November 2026);
+  # --shares measured runs at it without tuning again.
+  chosen: {distance_decay_m: 150, gates_open_minutes: 120, route_alpha: 0.5}
+  # Measured train shares (src/simulation/train_shares.py, --shares measured): each game's
+  # extra riders at these stations, from Transport Victoria's train passenger counts
+  # (docs/data_cards/train_service_passenger_counts.md; they end in June 2025).
+  measured_shares:
+    train_counts: data/raw/train_counts   # where src.ingest.train_counts writes; --train-counts overrides
+    # Station in the counts -> the access point (OSM station name) its riders walk to. The
+    # other city stations show about no extra riders after Marvel games, so they're left out.
+    stations: {Southern Cross: Southern Cross, Flinders Street: Flinders Street}
+    include_vline: true
+    arrive_window_min: [-120, 15]   # alightings, minutes from the start
+    depart_window_min: [-15, 90]    # boardings, minutes from the end
+    # Usual nights: same weekday and day type, within within_days, at least min_usual_nights,
+    # and no game at afl_venues ending within clear_hours of this one's end.
+    within_days: 42
+    min_usual_nights: 3
+    clear_hours: 3
+    afl_venues: [Docklands, M.C.G.]
+    # A game with another venue's game starting within overlap_hours shares its stations, so
+    # it counts as unmeasured and gets the median shares.
+    overlap_hours: 4
+    # Assumption: the crowd not on trains splits between tram and walk as in this scenario.
+    rest_scenario: balanced
+  # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
+  share_scenarios:
+    rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}
+    balanced: {train: 0.45, tram: 0.3, walk: 0.25}
+    walk_heavy: {train: 0.3, tram: 0.3, walk: 0.4}

@@ -1,0 +1,276 @@
+"""Run the forecast mode from a confirmed event spec (src/simulation/forecast.py).
+
+    python -m src.simulation.forecast_run --spec spec.json [--today 2026-11-30]
+        [--model-uri models:/stoa-flow-rich@champion] [--out data/simulation/forecast/<name>]
+
+`spec.json` is a stored `EventSpec` (src/agents/event_spec.py) whose venue and gates are
+confirmed on the map. Code resolves its times, snaps the gates and the confirmed parking and
+drop-off points to the routing graph, and forecasts the crowd's walk in and out. With
+`--model-uri`, the flow model's prediction for the same segments and hours, with the event
+flags off, is added as the background; without it, only the event crowd is reported.
+
+Outputs (not DVC-tracked): blocks.parquet, hourly.parquet, routes.parquet, access.csv and
+meta.json, which records every input with its source and every assumption used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import yaml
+from pyproj import Transformer
+
+from src.ingest.common import REPO_ROOT, load_config
+from src.simulation import forecast as fc
+from src.simulation import walkers
+
+log = logging.getLogger("stoa.simulation.forecast_run")
+
+
+def settings() -> dict[str, Any]:
+    with open(REPO_ROOT / "configs" / "simulation.yaml") as f:
+        return yaml.safe_load(f)
+
+
+def load_graph(
+    s: dict[str, Any], centre: tuple[float, float], radius_m: float
+) -> tuple[gpd.GeoDataFrame, Any, dict[Any, tuple[float, float]]]:
+    """The routing graph within `radius_m` of the venue, and each node's coordinates."""
+    edges = gpd.read_parquet(REPO_ROOT / s["routing_edges"])
+    edges = edges[edges["in_main_component"].fillna(False).astype(bool)]
+    x, y = centre
+    edges = edges.cx[x - radius_m : x + radius_m, y - radius_m : y + radius_m]
+    ends: dict[Any, tuple[float, float]] = {}
+    for u, v, geom in edges[["u", "v", "geometry"]].itertuples(index=False):
+        coords = list(geom.coords)
+        ends.setdefault(u, coords[0])
+        ends.setdefault(v, coords[-1])
+    return edges, walkers.build_graph(edges), ends
+
+
+def transit_table(path: Path, crs: Any) -> pd.DataFrame:
+    t = gpd.read_parquet(path).to_crs(crs)
+    pt = t.geometry.representative_point()
+    return pd.DataFrame({"name": t["name"], "mode": t["mode"], "x": pt.x, "y": pt.y})
+
+
+def point_table(path: Path, crs: Any) -> pd.DataFrame:
+    """x, y of every feature in an extract layer (site CRS)."""
+    g = gpd.read_parquet(path).to_crs(crs)
+    pt = g.geometry.representative_point()
+    return pd.DataFrame({"x": pt.x.to_numpy(), "y": pt.y.to_numpy()})
+
+
+def access_transit(site: str, crs: Any, fcfg: dict[str, Any], venue_xy) -> pd.DataFrame:
+    """The transit layer, with stations moved to their exit facing the venue."""
+    transit = transit_table(REPO_ROOT / fcfg["transit_layer"].format(site=site), crs)
+    train = fcfg["access"]["train"]
+    entrances = point_table(
+        REPO_ROOT / f"data/interim/osm/{site}/entrances.parquet", crs
+    )
+    return fc.exits_towards(
+        transit,
+        entrances,
+        venue_xy,
+        train["transit_modes"],
+        train.get("exit_radius_m", 0),
+    )
+
+
+def osm_points(paths: list[Path], crs: Any) -> dict[str, tuple[float, float]]:
+    """'node/123' -> x, y for the extract's entrances and stops, to place confirmed gates."""
+    out: dict[str, tuple[float, float]] = {}
+    for p in paths:
+        if p.exists():
+            g = gpd.read_parquet(p).to_crs(crs)
+            pt = g.geometry.representative_point()
+            keys = g["osm_type"] + "/" + g["osm_id"].astype(str)
+            out.update(zip(keys, zip(pt.x, pt.y)))
+    return out
+
+
+def locator(crs: Any, known: dict[str, tuple[float, float]]):
+    to_grid = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+
+    def locate(place) -> tuple[float, float]:
+        """A confirmed place's position: its map point, else its OSM object."""
+        if place.point is not None:
+            return to_grid.transform(*place.point)
+        if place.osm in known:
+            return known[place.osm]
+        raise ValueError(
+            f"can't place {place.label!r}: no map point and no known OSM object"
+        )
+
+    return locate
+
+
+def plan_from_spec(spec, today: dt.date, tz: str, locate, ids, tree) -> fc.EventPlan:
+    """The forecast's inputs from a confirmed spec. Refuses anything unconfirmed or unknown."""
+    from src.agents.event_spec import missing, resolve_times
+    from src.agents.venues import crowd_size
+
+    gaps = [g for g in missing(spec) if not g.startswith(("closures", "barriers"))]
+    if gaps:
+        raise ValueError(f"the spec isn't ready: {gaps}")
+    # A sellout becomes the venue's listed capacity for the event's kind (configs/venues.yaml);
+    # CapacityMissing, a ValueError, when there's none: the agent asks for a number.
+    size = crowd_size(spec)
+    crowd = size.value
+    log.info("crowd %d (%s: %s)", crowd, size.source, size.evidence)
+    times = resolve_times(spec, today)
+
+    def node(place_v):
+        return fc.snap(np.array([locate(place_v.value.confirmed)]), ids, tree)[0]
+
+    places = {
+        "car": [(p.value.confirmed.label, node(p)) for p in spec.parking],
+        "rideshare": [(p.value.confirmed.label, node(p)) for p in spec.rideshare],
+    }
+    return fc.EventPlan(
+        crowd=float(crowd),
+        gate_nodes=list(dict.fromkeys(node(g) for g in spec.gates)),
+        shares=dict(spec.arrival_modes.value),
+        gates_open=pd.Timestamp(times["gates_open"], tz=tz),
+        start=pd.Timestamp(times["start"], tz=tz),
+        end=pd.Timestamp(times["end"], tz=tz),
+        places={k: v for k, v in places.items() if v},
+    )
+
+
+def model_background(model, tables, weather: pd.DataFrame, variant: str, cap_m: float):
+    """fc.Background from the flow model, with the event flags off (core rule 1: the
+    numbers come from the model)."""
+    from src.api.features import build_features
+
+    def background(segments: list[str], hours: list[pd.Timestamp]) -> pd.DataFrame:
+        known = [s for s in segments if s in tables.segments.index]
+        if len(known) < len(segments):
+            log.warning(
+                "%d segments have no features; no background for them",
+                len(segments) - len(known),
+            )
+        naive = [h.tz_localize(None) for h in hours]
+        rows, feats, _ = build_features(tables, known, naive, weather, variant)
+        pred = model.predict(fc.without_events(feats, cap_m))
+        return pd.DataFrame(
+            {
+                "segment_id": rows["segment_id"].to_numpy(),
+                "hour": pd.to_datetime(rows["ts_local"]).to_numpy(),
+                "background": pred["predicted"].to_numpy(),
+                "background_lower": pred["lower"].to_numpy(),
+                "background_upper": pred["upper"].to_numpy(),
+            }
+        ).assign(
+            hour=lambda d: (
+                pd.to_datetime(d["hour"])
+                .dt.tz_localize(None)
+                .dt.tz_localize(hours[0].tz)
+            )
+        )
+
+    return background
+
+
+def weather_for(tables, day: dt.date) -> pd.DataFrame:
+    """Archive weather for a past day (as replays use), the forecast for a future one."""
+    from src.api.weather import ForecastWeather
+    from src.features import counts_hourly as ch
+
+    if day < dt.date.today() - dt.timedelta(days=5):
+        return ch.read_weather(
+            REPO_ROOT / tables.data_cfg["raw_dir"] / "weather", tables.site
+        )
+    return ForecastWeather(tables.data_cfg, tables.site).table()
+
+
+def main() -> None:
+    from src.agents.event_spec import EventSpec
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--spec", required=True, help="a stored EventSpec as JSON")
+    ap.add_argument("--today", default=str(dt.date.today()), help="for relative dates")
+    ap.add_argument("--model-uri", default=None, help="add the flow model's background")
+    ap.add_argument("--variant", default="rich")
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+
+    spec = EventSpec.model_validate_json(Path(args.spec).read_text())
+    site = spec.site.value
+    s, fcfg = settings(), settings()["forecast"]
+    from src.features.common import site_settings
+
+    site_cfg = load_config()["sites"][site]
+    crs = site_settings(site).crs
+    known = osm_points(
+        [
+            REPO_ROOT / f"data/interim/osm/{site}/entrances.parquet",
+            REPO_ROOT / fcfg["transit_layer"].format(site=site),
+        ],
+        crs,
+    )
+    locate = locator(crs, known)
+    venue_xy = locate(spec.venue.value.confirmed)
+    radius = (
+        max(
+            m.get("radius_m", m.get("ring_m", 0) + m.get("width_m", 0))
+            for m in fcfg["access"].values()
+        )
+        + 500
+    )
+    _, graph, ends = load_graph(s, venue_xy, radius)
+    ids, tree = fc.node_index(ends)
+    plan = plan_from_spec(
+        spec, dt.date.fromisoformat(args.today), site_cfg["timezone"], locate, ids, tree
+    )
+    transit = access_transit(site, crs, fcfg, venue_xy)
+
+    background = None
+    if args.model_uri:
+        from src.api import model as model_mod
+        from src.api.features import SiteTables
+
+        tables = SiteTables.load(site)
+        model = model_mod.load(args.variant, args.model_uri)
+        cap = float(tables.fcfg["events"].get("max_distance_m", 3000))
+        background = model_background(
+            model, tables, weather_for(tables, plan.start.date()), args.variant, cap
+        )
+    out = fc.forecast(plan, graph, transit, venue_xy, fcfg, ends, background=background)
+
+    dest = Path(
+        args.out or REPO_ROOT / s["output_dir"] / "forecast" / Path(args.spec).stem
+    )
+    dest.mkdir(parents=True, exist_ok=True)
+    out.blocks.to_parquet(dest / "blocks.parquet", index=False)
+    out.hourly.to_parquet(dest / "hourly.parquet", index=False)
+    out.routes.to_parquet(dest / "routes.parquet", index=False)
+    out.access.to_csv(dest / "access.csv", index=False)
+    meta = {
+        "spec": json.loads(spec.model_dump_json(exclude={"text"})),
+        "model_uri": args.model_uri,
+        "assumptions": out.assumptions,
+        "caveat": "Planning guidance, not a crowd-safety assessment (core rule 7).",
+    }
+    (dest / "meta.json").write_text(json.dumps(meta, indent=2, default=str) + "\n")
+    log.info(
+        "forecast for %d walkers on %d segments -> %s",
+        int(plan.crowd),
+        out.blocks["segment_id"].nunique(),
+        dest,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,468 @@
+"""Forecast an event crowd's walk to and from a venue (docs/agents/build_plan.md, step 4).
+
+The route-sampling walkers in walkers.py reconstruct a past night: they are fitted to what the
+sensors counted. This module forecasts an event a planner describes, with no counts to fit:
+
+1. How many: the event's expected crowd.
+2. From where: the arrival shares by mode. Each mode's share goes to its access points near
+   the venue: rail stations, tram and bus stops within the mode's catchment (nearer ones take
+   more), the parking and drop-off points the user confirmed for car and rideshare, and a ring
+   of graph nodes at walking distance for people on foot or by bike.
+3. To where: each access point's walkers go to the nearest open gate, over several noisy
+   shortest paths (walkers.sample_routes), shorter ones favoured (walkers.route_prior).
+4. When: arrivals at the gates spread between gates opening and the start, with a share
+   arriving late; departures spread after the end. Both curves are labelled assumptions in
+   configs/simulation.yaml (forecast), to be checked against past games.
+5. On top of what: the flow model's prediction for those hours with the event flags off, so
+   the event crowd isn't counted twice.
+
+Counts are expected values (crowd x shares x curve), not random draws, so the same inputs give
+the same forecast. The result is one plausible set of movements consistent with the inputs,
+not a prediction of anyone's route, and it is planning guidance, never a crowd-safety
+assessment (CLAUDE.md core rule 7).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from itertools import pairwise
+from typing import Any
+
+import networkx as nx
+import numpy as np
+import pandas as pd
+from scipy.spatial import cKDTree
+from scipy.stats import beta as beta_dist
+
+from src.simulation import walkers
+
+TRANSIT_MODES = ("train", "tram", "bus")
+RING_MODES = ("walk", "bike")
+PLACE_MODES = {"car": "parking", "rideshare": "rideshare"}
+Background = Callable[[list[str], list[pd.Timestamp]], pd.DataFrame]
+
+
+@dataclass
+class AccessPoint:
+    name: str
+    mode: str
+    node: Any
+    weight: float  # share of the mode's walkers
+
+
+@dataclass
+class EventPlan:
+    """What the forecast needs, already resolved: graph nodes, local times, shares that add up."""
+
+    crowd: float
+    gate_nodes: list[Any]
+    shares: dict[str, float]
+    gates_open: pd.Timestamp
+    start: pd.Timestamp
+    end: pd.Timestamp
+    # Confirmed points for car and rideshare: mode -> [(name, node)].
+    places: dict[str, list[tuple[str, Any]]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.crowd <= 0:
+            raise ValueError("the expected crowd must be positive")
+        if not self.gate_nodes:
+            raise ValueError("at least one gate is needed")
+        total = sum(self.shares.values())
+        if abs(total - 1) > 0.01:
+            raise ValueError(
+                f"arrival shares add up to {total:.0%}: the rest must be asked for, "
+                "not guessed (core rule 3)"
+            )
+        if not self.gates_open <= self.start < self.end:
+            raise ValueError("needs gates_open <= start < end")
+
+
+def name_stem(name: str) -> str:
+    """'Southern Cross Coach Terminal (Bay 71)' and '(Bay 72)' are one place."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", str(name)).strip()
+
+
+def node_index(ends: dict[Any, tuple[float, float]]) -> tuple[np.ndarray, cKDTree]:
+    keys = list(ends)
+    ids = np.empty(len(keys), dtype=object)
+    ids[:] = keys  # node ids may be tuples; keep them as objects, not array rows
+    return ids, cKDTree(np.array([ends[n] for n in keys]))
+
+
+def snap(xy: np.ndarray, ids: np.ndarray, tree: cKDTree) -> list[Any]:
+    """The nearest graph node to each point (site CRS)."""
+    _, idx = tree.query(np.atleast_2d(xy))
+    return [ids[i] for i in np.atleast_1d(idx)]
+
+
+def exits_towards(
+    transit: pd.DataFrame,
+    entrances: pd.DataFrame,
+    venue_xy: tuple[float, float],
+    modes: list[str],
+    radius_m: float,
+) -> pd.DataFrame:
+    """Move each station of `modes` to its mapped entrance nearest the venue.
+
+    The extract keeps a station as one point, its middle. People leave by the exit facing
+    where they're going, so a station's access point is the entrance within `radius_m` of
+    that point that is nearest the venue; a station with no entrance in reach stays put.
+    `entrances` has x, y in the site CRS.
+    """
+    out = transit.copy()
+    if entrances.empty:
+        return out
+    ex, ey = entrances["x"].to_numpy(), entrances["y"].to_numpy()
+    to_venue = np.hypot(ex - venue_xy[0], ey - venue_xy[1])
+    for i in out.index[out["mode"].isin(modes)]:
+        near = np.hypot(ex - out.at[i, "x"], ey - out.at[i, "y"]) <= radius_m
+        if near.any():
+            j = np.flatnonzero(near)[np.argmin(to_venue[near])]
+            out.at[i, "x"], out.at[i, "y"] = ex[j], ey[j]
+    return out
+
+
+def transit_points(
+    transit: pd.DataFrame,
+    venue_xy: tuple[float, float],
+    cfg: dict[str, Any],
+    ids: np.ndarray,
+    tree: cKDTree,
+) -> list[AccessPoint]:
+    """Stations and stops near the venue, per mode, weighted by nearness.
+
+    `transit` has name, mode (the extract's rail_station, tram_stop, bus_stop) and x, y in
+    the site CRS. Platforms and bays of one place merge by name; the nearest `max_points`
+    places per mode are kept, and each gets a share 1 / (1 + d / distance_decay_m).
+    """
+    out: list[AccessPoint] = []
+    decay = cfg["distance_decay_m"]
+    for mode in TRANSIT_MODES:
+        mcfg = cfg["access"][mode]
+        t = transit[
+            transit["mode"].isin(mcfg["transit_modes"]) & transit["name"].notna()
+        ]
+        if t.empty:
+            continue
+        t = t.assign(
+            stem=t["name"].map(name_stem),
+            d=np.hypot(t["x"] - venue_xy[0], t["y"] - venue_xy[1]),
+        )
+        t = t[t["d"] <= mcfg["radius_m"]]
+        places = (
+            t.sort_values("d")
+            .groupby("stem", sort=False)
+            .agg(x=("x", "mean"), y=("y", "mean"), d=("d", "min"))
+        )
+        places = places.sort_values("d").head(cfg["max_points"])
+        if places.empty:
+            continue
+        w = 1 / (1 + places["d"].to_numpy() / decay)
+        nodes = snap(places[["x", "y"]].to_numpy(), ids, tree)
+        out += [
+            AccessPoint(name, mode, node, float(wi / w.sum()))
+            for name, node, wi in zip(places.index, nodes, w)
+        ]
+    return out
+
+
+def ring_points(
+    graph: nx.Graph, gate_nodes: list[Any], ring_m: float, width_m: float, mode: str
+) -> list[AccessPoint]:
+    """Nodes about `ring_m` along the network from the nearest gate, equal shares."""
+    dist = nx.multi_source_dijkstra_path_length(
+        graph, set(gate_nodes), cutoff=ring_m + width_m, weight="length_m"
+    )
+    ring = sorted(n for n, d in dist.items() if d >= ring_m)
+    if not ring:
+        raise ValueError(f"no graph nodes {ring_m:.0f} m from the gates for {mode}")
+    return [AccessPoint(f"{mode} ring {n}", mode, n, 1 / len(ring)) for n in ring]
+
+
+def access_points(
+    plan: EventPlan,
+    graph: nx.Graph,
+    transit: pd.DataFrame,
+    venue_xy: tuple[float, float],
+    cfg: dict[str, Any],
+    ids: np.ndarray,
+    tree: cKDTree,
+) -> list[AccessPoint]:
+    """Every origin with its share of the whole crowd (shares x within-mode weights)."""
+    by_mode: dict[str, list[AccessPoint]] = {}
+    for p in transit_points(transit, venue_xy, cfg, ids, tree):
+        by_mode.setdefault(p.mode, []).append(p)
+    for mode in RING_MODES:
+        if plan.shares.get(mode, 0) > 0:
+            ring = cfg["access"][mode]
+            by_mode[mode] = ring_points(
+                graph, plan.gate_nodes, ring["ring_m"], ring["width_m"], mode
+            )
+    for mode in PLACE_MODES:
+        pts = plan.places.get(mode, [])
+        if pts:
+            by_mode[mode] = [
+                AccessPoint(n, mode, node, 1 / len(pts)) for n, node in pts
+            ]
+    out = []
+    for mode, share in plan.shares.items():
+        if share <= 0:
+            continue
+        if mode not in by_mode:
+            raise ValueError(
+                f"{share:.0%} arrive by {mode}, but there's no {mode} access point: "
+                + (
+                    f"confirm the {PLACE_MODES[mode]} on the map"
+                    if mode in PLACE_MODES
+                    else f"none within {cfg['access'][mode]['radius_m']} m of the venue"
+                )
+            )
+        out += [
+            AccessPoint(p.name, mode, p.node, share * p.weight) for p in by_mode[mode]
+        ]
+    return out
+
+
+def arrival_cdf(
+    plan: EventPlan, cfg: dict[str, Any]
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Share of the crowd through the gates by each time (minutes since gates open)."""
+    window = (plan.start - plan.gates_open).total_seconds() / 60
+    a, b = cfg["shape"]
+    late, late_min = cfg["late_share"], cfg["late_minutes"]
+
+    def cdf(t: np.ndarray) -> np.ndarray:
+        on_time = beta_dist.cdf(np.clip(t / max(window, 1), 0, 1), a, b)
+        after = np.clip((t - window) / late_min, 0, 1)
+        return (1 - late) * on_time + late * after
+
+    return cdf
+
+
+def departure_cdf(cfg: dict[str, Any]) -> Callable[[np.ndarray], np.ndarray]:
+    """Share of the crowd out of the gates by each time (minutes since the end)."""
+    a, b = cfg["shape"]
+    span = cfg["minutes"]
+    return lambda t: beta_dist.cdf(np.clip(t / span, 0, 1), a, b)
+
+
+def sample_routes(
+    graph: nx.Graph,
+    gates: list[Any],
+    origins: dict[str, Any],
+    draws: int,
+    noise: float,
+    seed: int,
+    cost_factor: dict[str, float] | None = None,
+) -> list[walkers.Route]:
+    """Distinct routes from the nearest gate to every origin, from noisy shortest paths.
+
+    The same idea as walkers.sample_routes, but one search per draw reaches every origin
+    (walkers.sample_routes runs one per origin per draw, too slow for a walk-in ring of
+    hundreds of nodes). Routes start at the gate. `cost_factor` multiplies a segment's
+    length in the cost (below 1 makes it more attractive); missing segments keep 1.
+    """
+    rng = np.random.default_rng(seed)
+    edges = list(graph.edges())
+    base = np.array(
+        [
+            graph[u][v]["length_m"]
+            * (cost_factor or {}).get(graph[u][v]["segment_id"], 1.0)
+            for u, v in edges
+        ]
+    )
+    seen: set[tuple[str, tuple]] = set()
+    routes = []
+    for _ in range(draws):
+        factor = 1.0 + noise * rng.random(len(edges))
+        for (u, v), c in zip(edges, base * factor):
+            graph[u][v]["_cost"] = c
+        _, paths = nx.multi_source_dijkstra(graph, set(gates), weight="_cost")
+        for name, node in origins.items():
+            path = paths.get(node)
+            if path is None or (name, tuple(path)) in seen:
+                continue
+            seen.add((name, tuple(path)))
+            segments, offsets, distance = [], [], 0.0
+            for a, b in pairwise(path):
+                data = graph[a][b]
+                segments.append(data["segment_id"])
+                offsets.append(distance + data["length_m"] / 2)
+                distance += data["length_m"]
+            routes.append(walkers.Route(name, segments, offsets, distance))
+    for u, v in edges:
+        graph[u][v].pop("_cost", None)
+    return routes
+
+
+def route_walkers(
+    routes: list[walkers.Route], points: list[AccessPoint], crowd: float, beta: float
+) -> np.ndarray:
+    """Walkers per route: each access point's share of the crowd, shorter routes favoured."""
+    share = {p.name: p.weight for p in points}
+    return walkers.route_prior(routes, share, crowd, beta)
+
+
+def flows(
+    routes: list[walkers.Route],
+    n_route: np.ndarray,
+    cdf: Callable[[np.ndarray], np.ndarray],
+    t0: pd.Timestamp,
+    blocks: pd.DatetimeIndex,
+    block_minutes: int,
+    speed: float,
+    sign: int,
+) -> pd.DataFrame:
+    """Expected walkers on each segment in each block.
+
+    Routes run from the gate outwards, so a segment `offset` metres along is passed
+    offset / speed earlier than the gate on the way in (sign -1) and later on the way out
+    (sign +1). The count in a block is the walkers times the curve's share in that block,
+    shifted by that lag.
+    """
+    edges = (blocks - t0).total_seconds().to_numpy() / 60
+    edges = np.append(edges, edges[-1] + block_minutes)
+    acc: dict[str, np.ndarray] = {}
+    for route, n in zip(routes, n_route):
+        if n <= 0:
+            continue
+        for seg, off in zip(route.segments, route.offsets_m):
+            lag = sign * off / speed / 60
+            share = np.diff(cdf(edges - lag))
+            acc[seg] = acc.get(seg, 0) + n * share
+    if not acc:
+        return pd.DataFrame(columns=["segment_id", "block", "walkers"])
+    segs = list(acc)
+    mat = np.vstack([acc[s] for s in segs])
+    return pd.DataFrame(
+        {
+            "segment_id": np.repeat(segs, len(blocks)),
+            "block": np.tile(blocks, len(segs)),
+            "walkers": mat.ravel(),
+        }
+    )
+
+
+def without_events(features: pd.DataFrame, cap_m: float) -> pd.DataFrame:
+    """The flow model's features with every event flag off (no event near, distance capped)."""
+    out = features.copy()
+    for col in ("event_pre", "event_during", "event_post"):
+        if col in out:
+            out[col] = 0.0
+    for col in ("event_dist_m", "event_day_dist_m"):
+        if col in out:
+            out[col] = cap_m
+    return out
+
+
+@dataclass
+class Forecast:
+    blocks: pd.DataFrame  # segment_id, block, to_venue, from_venue
+    hourly: (
+        pd.DataFrame
+    )  # segment_id, hour, event_walkers, background(+lower, upper), total
+    routes: pd.DataFrame  # route, phase, destination (access point), length_m, walkers
+    access: pd.DataFrame  # name, mode, share of the crowd
+    assumptions: dict[str, Any]
+
+
+def forecast(
+    plan: EventPlan,
+    graph: nx.Graph,
+    transit: pd.DataFrame,
+    venue_xy: tuple[float, float],
+    cfg: dict[str, Any],
+    ends: dict[Any, tuple[float, float]],
+    background: Background | None = None,
+    cost_factor: dict[str, float] | None = None,
+) -> Forecast:
+    """The event crowd's walk in and out, per segment and block, plus the background."""
+    ids, tree = node_index(ends)
+    points = access_points(plan, graph, transit, venue_xy, cfg, ids, tree)
+    origins = {p.name: p.node for p in points}
+    routes = sample_routes(
+        graph,
+        plan.gate_nodes,
+        origins,
+        cfg["route_draws"],
+        cfg["route_noise"],
+        cfg["seed"],
+        cost_factor,
+    )
+    reached = {r.destination for r in routes}
+    lost = sum(p.weight for p in points if p.name not in reached)
+    if lost > 0.01:
+        raise ValueError(
+            f"{lost:.0%} of the crowd starts where no route reaches a gate"
+        )
+    n_route = route_walkers(routes, points, plan.crowd, cfg["length_beta"])
+
+    bm = cfg["block_minutes"]
+    first = plan.gates_open - pd.Timedelta(minutes=cfg["lead_minutes"])
+    last = plan.end + pd.Timedelta(
+        minutes=cfg["departure"]["minutes"] + cfg["lead_minutes"]
+    )
+    blocks = pd.date_range(
+        first.floor(f"{bm}min"), last, freq=f"{bm}min", inclusive="left"
+    )
+    speed = cfg["speed_mps"]
+    arrive = flows(
+        routes,
+        n_route,
+        arrival_cdf(plan, cfg["arrival"]),
+        plan.gates_open,
+        blocks,
+        bm,
+        speed,
+        -1,
+    )
+    leave = flows(
+        routes,
+        n_route,
+        departure_cdf(cfg["departure"]),
+        plan.end,
+        blocks,
+        bm,
+        speed,
+        +1,
+    )
+    by_block = (
+        arrive.rename(columns={"walkers": "to_venue"})
+        .merge(leave.rename(columns={"walkers": "from_venue"}), how="outer")
+        .fillna(0.0)
+    )
+    by_block = by_block[(by_block["to_venue"] + by_block["from_venue"]) > 1e-6]
+
+    hourly = (
+        by_block.assign(
+            hour=by_block["block"].dt.floor("h"),
+            event_walkers=by_block["to_venue"] + by_block["from_venue"],
+        )
+        .groupby(["segment_id", "hour"], as_index=False)["event_walkers"]
+        .sum()
+    )
+    if background is not None and not hourly.empty:
+        bg = background(
+            sorted(hourly["segment_id"].unique()), sorted(hourly["hour"].unique())
+        )
+        hourly = hourly.merge(bg, on=["segment_id", "hour"], how="left")
+        hourly["total"] = hourly["event_walkers"] + hourly["background"]
+
+    route_rows = walkers.route_table(routes, n_route).drop(columns="segments")
+    access = pd.DataFrame(
+        [{"name": p.name, "mode": p.mode, "share": p.weight} for p in points]
+    )
+    assumptions = {
+        "arrival": cfg["arrival"],
+        "departure": cfg["departure"],
+        "speed_mps": speed,
+        "access": cfg["access"],
+        "note": "Arrival and departure curves and access-point weights are assumptions "
+        "(configs/simulation.yaml, forecast), not learned from data.",
+    }
+    return Forecast(
+        by_block.reset_index(drop=True), hourly, route_rows, access, assumptions
+    )

@@ -5,7 +5,11 @@
 Endpoints:
 - GET  /health   200 once at least one model is loaded, 503 before;
 - GET  /model    which model version serves each variant, and its training metrics;
-- POST /predict  predicted pedestrians per segment and hour, with an 80% range.
+- POST /predict  predicted pedestrians per segment and hour, with an 80% range;
+- /map/... and /agent/...  the map layers and the planning agent's sessions, for the dashboard
+  (src/api/agent_routes.py, docs/api/agent_api.md). The agent's messages use Gemini on
+  Vertex AI with the service's own credentials; STOA_AGENT_LLM=off turns it off, and then
+  /agent/.../messages answers 503 and the rest still works.
 
 Settings (environment):
 - STOA_MODEL_URI_RICH, STOA_MODEL_URI_PORTABLE: where to load each variant from (default the
@@ -33,6 +37,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
+from src.api import agent_routes
 from src.api import model as model_mod
 from src.api.features import BadHours, SiteTables, UnknownSegments, build_features
 from src.api.weather import ForecastWeather, WeatherUnavailable
@@ -127,8 +132,9 @@ def create_app(
     tables: SiteTables | None = None,
     models: dict[str, model_mod.LoadedModel | str] | None = None,
     weather: ForecastWeather | None = None,
+    agent: agent_routes.AgentDeps | None = None,
 ) -> FastAPI:
-    state: dict[str, Any] = {}
+    state: dict[str, Any] = {"agent": agent}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -283,7 +289,44 @@ def create_app(
             sources=sources,
         )
 
+    def agent_deps() -> agent_routes.AgentDeps:
+        """The agent's runtime and map, built on first use from the loaded tables and model."""
+        if state.get("agent") is None:
+            m = ready().get("rich")
+            if m is None:
+                raise HTTPException(503, "the rich model isn't loaded")
+            from src.agents.runtime import FlowRuntime
+
+            runtime = FlowRuntime(state["tables"], m, "rich", state.get("weather"))
+            state["agent"] = agent_routes.AgentDeps(
+                runtime=runtime,
+                map=agent_routes.GraphMapData(runtime),
+                site=state["tables"].site,
+                generate=gemini_generate(),
+            )
+        return state["agent"]
+
+    app.include_router(agent_routes.router(agent_deps))
     return app
+
+
+def gemini_generate():
+    """Gemini on Vertex AI for the agent's messages (src/agents/intake.py), or None when
+    STOA_AGENT_LLM=off, or when its SDK or the service's credentials are missing."""
+    if os.environ.get("STOA_AGENT_LLM", "on").lower() == "off":
+        return None
+    try:
+        from src.agents.event_spec import agents_config
+        from src.agents.intake import ModelUnavailable, gemini
+
+        try:
+            return gemini(agents_config()["llm"])
+        except ModelUnavailable as e:
+            log.error("no Gemini client (credentials): %s", e)
+            return None
+    except ImportError as e:
+        log.error("no Gemini client: %s", e)
+        return None
 
 
 app = create_app()

@@ -68,3 +68,20 @@ llm:
   temperature: 0
   timeout_s: 60   # real Gemini calls took 17-67 s (Arshmehar's runs, 1 December 2026)
   max_input_chars: 2000
+
+# Closures in a scenario (src/agents/runtime.py, src/scenarios/closures.py).
+closures:
+  # Keep the number of trips fixed around a closure: each hour, the open segments whose
+  # features the closure changed are scaled together so their total equals the base total
+  # over the same area, closed segments included. A closure changes how people spread, not
+  # how many come (the team's decision, 2 December 2026); the flow model alone doesn't keep
+  # the total and loses trips. An assumption, labelled in every result.
+  conserve_trips: true
+  # Only segments within this straight-line distance of a closed segment are scaled; null
+  # scales every segment whose features changed. Betweenness shifts slightly out to the
+  # 1,600 m metric radius (about 13,000 segments for one CBD closure), and scaling all of them
+  # put most of a Degraves Street closure's trips back 800 m to 1.6 km away. At 400 m (the
+  # smallest metric radius) they came back on the streets 100 to 300 m from it.
+  conserve_radius_m: 400
+  # Recomputed tables kept per edit list, so repeated runs of a scenario are fast.
+  cache_size: 8

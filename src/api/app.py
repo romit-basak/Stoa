@@ -308,19 +308,32 @@ def create_app(
         return state["storefronts"]
 
     def weather_for(hours: list[pd.Timestamp]) -> pd.DataFrame:
-        """The forecast when it covers the hours, else the archive (past weeks)."""
+        """The forecast when it covers the hours, else the archive (past weeks). Hours
+        neither covers are refused, never predicted without weather."""
         from src.api.features import localize
+        from src.features import counts_hourly as ch
 
+        tables = state["tables"]
+        times = localize(hours, tables.timezone)
         try:
-            times = localize(hours, state["tables"].timezone)
             return state["weather"].for_hours(times["ts_utc"])
-        except (BadHours, WeatherUnavailable):
-            from src.features import counts_hourly as ch
-
-            tables = state["tables"]
-            return ch.read_weather(
-                REPO_ROOT / tables.data_cfg["raw_dir"] / "weather", tables.site
+        except (BadHours, WeatherUnavailable) as e:
+            path = REPO_ROOT / tables.data_cfg["raw_dir"] / "weather"
+            try:
+                archive = ch.read_weather(path, tables.site)
+            except (FileNotFoundError, OSError, ValueError):
+                raise BadHours(f"{e}; and no weather archive is held") from e
+            got = ch.weather_for_counts(
+                times["ts_utc"],
+                archive,
+                tables.fcfg["counts_hourly"]["weather_interval_vars"],
             )
+            if got.isna().any(axis=1).any():
+                raise BadHours(
+                    f"{e}; the weather archive ends {archive.index.max():%Y-%m-%d %H:%M} "
+                    "UTC, so some hours have no weather"
+                ) from e
+            return archive
 
     @app.post("/storefronts/compare")
     def storefronts_compare(req: storefronts.CompareRequest) -> dict[str, Any]:

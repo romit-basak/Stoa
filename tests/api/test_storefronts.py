@@ -169,3 +169,9 @@ def test_no_links_is_503(tables, monkeypatch):  # noqa: F811
     with TestClient(app) as c:
         r = c.post("/storefronts/compare", json=body())
     assert r.status_code == 503
+
+
+def test_hours_without_weather_are_422(client):
+    # Beyond the fake forecast and beyond any archive: refused, not predicted without weather.
+    r = client.post("/storefronts/compare", json=body(date="2031-03-01"))
+    assert r.status_code == 422 and "weather" in r.json()["detail"]

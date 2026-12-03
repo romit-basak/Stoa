@@ -311,3 +311,28 @@ def test_an_alias_is_resolved_to_its_version_before_loading(monkeypatch):
     assert (uri, name, version) == ("models:/stoa-flow-rich/7", "stoa-flow-rich", "7")
     assert metrics == {"log_mae_cv": 0.86}
     assert model_mod.resolve("/models/rich")[:3] == ("/models/rich", None, None)
+
+
+def test_a_site_served_portable_only_refuses_rich(tables):
+    tables.variants = ("portable",)
+    app = create_app(
+        tables,
+        {"rich": loaded(), "portable": loaded("portable")},
+        fake_weather(tables.data_cfg),
+    )
+    with TestClient(app) as c:
+        assert c.get("/model").json()["variants_served"] == ["portable"]
+        r = c.post(
+            "/predict",
+            json={"segment_ids": SEGMENTS[:1], "hours": ["2026-11-24T08:00"]},
+        )
+        assert r.status_code == 422 and "portable only" in r.json()["detail"]
+        r = c.post(
+            "/predict",
+            json={
+                "variant": "portable",
+                "segment_ids": SEGMENTS[:1],
+                "hours": ["2026-11-24T08:00"],
+            },
+        )
+        assert r.status_code == 200, r.text

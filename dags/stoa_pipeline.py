@@ -195,6 +195,12 @@ def stoa_pipeline():
         return f"{STOA} src.features.segment_steepness"
 
     @task.bash
+    def osm_tables():
+        # What serving reads from the extract, so the image needn't carry it
+        # (src/features/osm_tables.py).
+        return f"{STOA} src.features.osm_tables --site melbourne"
+
+    @task.bash
     def gazetteer():
         # The places a planner can name, for the intake agent (src/agents/gazetteer.py).
         return f"{STOA} src.agents.gazetteer --site melbourne"
@@ -323,8 +329,11 @@ def stoa_pipeline():
     seg_steepness = segment_steepness()
     [sensors, steepness] >> seg_steepness
     # Rebuilt with the graph so place IDs and streets match the extract it was built from.
+    tables = osm_tables()
+    extract >> tables
+    # The gazetteer reads the venue outlines from the tables.
     places = gazetteer()
-    built >> places
+    [built, tables] >> places
 
     joined = join_all()
     [sensors, steepness, counts, pull_weather(), pull_calendars()] >> joined
@@ -352,7 +361,7 @@ def stoa_pipeline():
     covered = minute_coverage()
     [profiles, slices] >> covered
     pushed = dvc_push()
-    [checked, errors, covered, seg_steepness, places] >> pushed
+    [checked, errors, covered, seg_steepness, tables, places] >> pushed
     dashboard = build_dashboard()
     pushed >> run_simulation() >> dashboard
     decay = check_decay()

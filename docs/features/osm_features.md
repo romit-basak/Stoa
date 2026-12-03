@@ -68,6 +68,25 @@ Station entrances are also rail access points: `rail_station_dist_m` measures to
 
 **Detected paths.** If `data/interim/osm/<site>/detected_paths.parquet` exists (lines, with an optional `surface_class`), each line becomes a `det-<n>` edge flagged `is_detected`, its ends joined to the nearest node within 5 m. This is where the path segmentation model's output will enter; nothing writes the file yet.
 
+## Tables for serving without the extract
+
+The serving image doesn't carry the extract (85 MB for Melbourne). Three things the API reads from it at request time are written as small tables by `python -m src.features.osm_tables --site <site>` (DVC stages `osm_tables` and `site_osm_tables`, task `osm_tables` in `stoa_pipeline` and `site_osm_tables` in `stoa_site_build`). It runs after the extract stage, takes about 12 s for Melbourne, and writes to `data/interim/osm/<site>/`:
+
+| File | Rows (Melbourne, 2 Dec 2026) | Columns | What it replaces | Read by |
+|---|---|---|---|---|
+| `venues.parquet` (28 KB) | 9 of the 9 venues in `configs/events.yaml` | `venue`, `geometry` (GeoParquet, site CRS) | `src.features.events.venue_geometries` on the extract | the closure and entrance engine (`src/scenarios/closures.py`), the gazetteer |
+| `transit_lines.parquet` (126 KB) | 17,568 stops on 283 lines (tram and bus) | `route`, `line` (`tram:96`), `osm` (`node/<id>`) | `src.simulation.forecast_run.transit_lines` | the forecast mode's `by_line` access (`forecast_run.with_lines`) |
+| `osm_refs.parquet` (4 KB) | 21 of 21 | `osm`, `lon`, `lat` | `src.simulation.walkers.osm_points` | the walkers' destinations named by an OSM object (`walkers.destination_points`) |
+
+What gets a row:
+- `transit_lines` takes every `route` under `forecast.access` in `configs/simulation.yaml`, with `by_line` on or off, so switching a mode to `by_line` needs no rebuild.
+- `osm_refs` takes the `osm` refs of every walker area's `destinations` and `other_destinations`, whether `use_other_destinations` is on or not.
+- A key that isn't in the extract gets no row, as the extract readers leave it out.
+
+Each file's Parquet metadata (key `stoa`) lists the keys it was built for and the extract's SHA-256. The readers (`venue_outlines`, `stop_lines`, `ref_points` in `src/features/osm_tables.py`) prefer the table. A table that is missing falls back to the extract when it is there, with one warning per table; with neither, the reader raises `TableMissing` naming the build command. Asking for a key the table wasn't built for (a venue or destination added to a config since) also raises `TableMissing`, so a stale table is never read as "not in the extract".
+
+The build stages that run before these tables (the event venue distances in `segment_features.py`) still read the extract.
+
 ## Melbourne run (extract of 2026-09-26)
 
 | | |

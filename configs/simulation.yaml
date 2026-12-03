@@ -5,7 +5,9 @@ minute_feed_dir: data/raw/melbourne_portal/minute_feed
 events_config: configs/events.yaml
 # Inputs for the walkers.
 routing_edges: data/interim/osm/melbourne/graph/routing_edges.parquet
-# The pinned OSM extract, for destinations named by their OSM object.
+# Destinations named by their OSM object are placed from the site build's table
+# (src/features/osm_tables.py), else from the pinned extract.
+osm_refs: data/interim/osm/melbourne/osm_refs.parquet
 osm_extract: data/raw/osm/melbourne.osm.pbf
 sensor_segment_map: data/processed/features/melbourne/sensor_segment_map.parquet
 venue_dist: data/processed/features/melbourne/osm_segment_venue_dist.parquet
@@ -229,6 +231,8 @@ areas:
 # labels them as assumptions.
 forecast:
   transit_layer: data/interim/osm/{site}/transit.parquet
+  # Each site's own walking graph (the event spec names the site).
+  routing_edges: data/interim/osm/{site}/graph/routing_edges.parquet
   block_minutes: 5
   speed_mps: 1.3
   # Blocks start this long before gates open and run this long past the departures, so a
@@ -249,8 +253,14 @@ forecast:
     # Train: the extract keeps a station as one point, its middle, so the access point is
     # the station's mapped entrance nearest the venue, within exit_radius_m of that point.
     train: {transit_modes: [rail_station], radius_m: 1500, exit_radius_m: 150}
-    tram: {transit_modes: [tram_stop], radius_m: 800}
-    bus: {transit_modes: [bus_stop], radius_m: 600}
+    # by_line: each line's riders get off at its stop nearest the venue (lines from the
+    # extract's route relations, `route`), each line counting the same; off, the nearest
+    # max_points stops by straight-line distance. On for trams since 1 December 2026: at
+    # Marvel, by distance sent tram riders to Lonsdale Street (Spencer Street), a stop on
+    # route 86 short of Docklands Stadium, and they crossed sensor 134 (forecast.md,
+    # "Validation"). Off for buses: no bus share has been checked.
+    tram: {transit_modes: [tram_stop], radius_m: 800, route: tram, by_line: true}
+    bus: {transit_modes: [bus_stop], radius_m: 600, route: bus, by_line: false}
     walk: {ring_m: 1000, width_m: 150}
     bike: {ring_m: 1500, width_m: 200}
   # Arrivals through the gates: a beta(a, b) curve between gates opening and the start (b < a
@@ -286,6 +296,14 @@ forecast_validation:
   # each route counts once per sensor.
   corridor_m: 20
   corridor_bearing_deg: 30
+  # Which segments a sensor sees. corridor: the rule above, from the matched segment's middle.
+  # screen: segments crossing a line through the sensor's surveyed position, at right angles
+  # to its segment, screen_half_width_m either side, running within corridor_bearing_deg (a
+  # counter counts people crossing a line). The corridor rule counted short footpath pieces
+  # that end near a sensor without reaching it, such as walkers turning onto the Bourke Street
+  # bridge just short of sensor 134 (1 December 2026).
+  sensor_rule: screen
+  screen_half_width_m: 20
   # Route choice can favour streets the flow model predicts are busy: a segment's cost is
   # its length x (median prediction / its prediction) ^ route_alpha, clipped to 0.25-4,
   # with predictions at this hour (a Saturday evening, event features off).
@@ -322,6 +340,14 @@ forecast_validation:
     overlap_hours: 4
     # Assumption: the crowd not on trains splits between tram and walk as in this scenario.
     rest_scenario: balanced
+  # --shares fit_split: one free split of the crowd not on trains between tram and walk,
+  # chosen on the games before split_date by the mean error over the route seeds (the noisy
+  # shortest paths take a seed; the team compares by the mean over three or more), then scored
+  # once per seed on the games after. objective: unscaled (what a planner sees) or scaled.
+  split_fit:
+    seeds: [7, 11, 23]
+    tram_shares: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    objective: unscaled
   # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
   share_scenarios:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}

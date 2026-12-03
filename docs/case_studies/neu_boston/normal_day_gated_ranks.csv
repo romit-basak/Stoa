@@ -1,0 +1,5 @@
+station,day,day_type,segments_within_m,segments,hours_compared,spearman_hourly,pred_peak_hour,entries_peak_hour
+Ruggles,2026-09-15,weekday,120,131,24,0.845,8,16
+Ruggles,2026-09-19,saturday,120,131,24,0.97,12,15
+Massachusetts Avenue,2026-09-15,weekday,120,93,24,0.923,17,17
+Massachusetts Avenue,2026-09-19,saturday,120,93,23,0.862,12,15

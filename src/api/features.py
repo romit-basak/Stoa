@@ -17,6 +17,11 @@ calls the training code itself rather than re-implementing it:
 Every response says where its inputs came from (CLAUDE.md core rule 3): the weather source,
 calendar years the school and university calendars don't cover, and how each segment's slope
 was found.
+
+Any built site can be served, not only the training site. Its school and university calendars
+come from `calendars.terms` in configs/data.yaml, and `sites.<site>.serve_variants` limits the
+variants it serves: a site without Melbourne's own layers or slope table is served with the
+portable model only, and its predictions are an unvalidated transfer.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from src.features import counts_hourly as ch
 from src.features import training_frame as tf
@@ -34,6 +40,11 @@ from src.features.common import load_features_config
 from src.ingest.common import REPO_ROOT, load_config
 
 STEEPNESS = ["slope_pct", "slope_pct_local_mean", "elevation_m"]
+VARIANTS = ("rich", "portable")
+CALENDAR_FLAGS = {
+    "school": ["school_term"],
+    "university": ["uni_teaching", "uni_exams"],
+}
 
 
 class UnknownSegments(LookupError):
@@ -44,6 +55,80 @@ class UnknownSegments(LookupError):
 
 class BadHours(ValueError):
     pass
+
+
+class VariantNotServed(ValueError):
+    pass
+
+
+def named_semester_ranges(
+    path: Path, prefixes: list[str] | None = None
+) -> tuple[dict[str, list[tuple[str, str]]], set[int]]:
+    """counts_hourly.uni_ranges for a calendar keyed by semester name (fall_2026: {...}).
+
+    Keeps semesters whose name starts with one of `prefixes` (all when None). The years are
+    left empty: such a calendar bounds what it describes with `covers` (site_calendars).
+    """
+    sems = yaml.safe_load(path.read_text())["semesters"]
+    out: dict[str, list[tuple[str, str]]] = {"teaching": [], "break": [], "exams": []}
+    for name, sem in sems.items():
+        if prefixes and not str(name).startswith(tuple(prefixes)):
+            continue
+        for key, ranges in out.items():
+            if key in sem:
+                start, end = sem[key]
+                ranges.append((str(start), str(end)))
+    return out, set()
+
+
+def site_calendars(
+    site: str, data_cfg: dict[str, Any]
+) -> tuple[tuple, tuple, set[int], dict[str, tuple[str, str]]]:
+    """(school, uni, years both cover, covers) for a site, from `calendars.terms`.
+
+    school and uni are what counts_hourly.time_features takes. `covers` maps "school" and
+    "university" to the date range a file describes, for files that give one; the flags are
+    missing outside it. A site with no entry gets empty calendars, so its flags are missing.
+    """
+    spec = data_cfg.get("calendars", {}).get("terms", {}).get(site, {})
+    school: tuple = ([], set())
+    uni: tuple = ({"teaching": [], "break": [], "exams": []}, set())
+    covers: dict[str, tuple[str, str]] = {}
+    for kind in ("school", "university"):
+        c = spec.get(kind)
+        if not c:
+            continue
+        path = REPO_ROOT / c["file"]
+        if kind == "school":
+            school = ch.school_term_ranges(path)
+        elif c.get("format", "by_year") == "named":
+            uni = named_semester_ranges(path, c.get("semesters"))
+        else:
+            uni = ch.uni_ranges(path)
+        rng = yaml.safe_load(path.read_text()).get("covers")
+        if rng:
+            covers[kind] = (str(rng[0]), str(rng[1]))
+            # Every year the range touches, so time_features keeps the flags; the range
+            # itself then masks the dates outside it (features_for_rows).
+            span = set(range(int(str(rng[0])[:4]), int(str(rng[1])[:4]) + 1))
+            if kind == "school":
+                school = (school[0], set(school[1]) | span)
+            else:
+                uni = (uni[0], set(uni[1]) | span)
+    years = set(school[1]) & set(uni[1])
+    return school, uni, years, covers
+
+
+def mask_uncovered(
+    time: pd.DataFrame, covers: dict[str, tuple[str, str]]
+) -> pd.DataFrame:
+    """time_features' output with each calendar's flags missing outside its `covers` range."""
+    day = time["date_local"]
+    for kind, (start, end) in covers.items():
+        outside = (day < pd.Timestamp(start)) | (day > pd.Timestamp(end))
+        for col in CALENDAR_FLAGS[kind]:
+            time[col] = time[col].mask(outside)
+    return time
 
 
 @dataclass
@@ -64,29 +149,51 @@ class SiteTables:
     timezone: str
     station_cap_m: float
     calendar_years: set[int] = field(default_factory=set)
+    # Date ranges (inclusive) a calendar describes, for calendars given that way.
+    calendar_covers: dict[str, tuple[str, str]] = field(default_factory=dict)
+    variants: tuple[str, ...] = VARIANTS
 
     @classmethod
     def load(cls, site: str | None = None) -> SiteTables:
-        """The tables for `site` (default the training site, counts_hourly.site)."""
+        """The tables for `site` (default the training site, counts_hourly.site).
+
+        Serving reads a site's built tables only; it never trains, so training's check_site
+        doesn't apply. A site without segment_steepness.parquet (no slope survey or sensors)
+        gets missing slope and is served portable only.
+        """
         data_cfg, fcfg = load_config(), load_features_config()
         site = site or fcfg["counts_hourly"]["site"]
-        tf.check_site(site, data_cfg, fcfg)
+        if site not in data_cfg["sites"]:
+            raise ValueError(
+                f"unknown site {site!r}: one of {sorted(data_cfg['sites'])}"
+            )
+        s = data_cfg["sites"][site]
+        variants = tuple(s.get("serve_variants", VARIANTS))
         feats = REPO_ROOT / fcfg["processed_dir"] / "features" / site
-        wanted = tf.segment_features("rich")
+        wanted = tf.segment_features("rich" if "rich" in variants else "portable")
         segments = pd.read_parquet(
             feats / "osm_segment_features.parquet", columns=["segment_id", *wanted]
         ).set_index("segment_id")
         segments = segments[wanted].astype("float32")
-        steepness = pd.read_parquet(
-            feats / "segment_steepness.parquet",
-            columns=["segment_id", *STEEPNESS, "place_source"],
-        ).set_index("segment_id")
+        steep_path = feats / "segment_steepness.parquet"
+        if steep_path.exists():
+            steepness = pd.read_parquet(
+                steep_path, columns=["segment_id", *STEEPNESS, "place_source"]
+            ).set_index("segment_id")
+        elif "rich" in variants:
+            raise FileNotFoundError(
+                f"{steep_path} is missing; the rich variant needs it "
+                f"(or set sites.{site}.serve_variants to [portable])"
+            )
+        else:
+            steepness = pd.DataFrame(
+                {c: pd.Series(dtype="float32") for c in STEEPNESS}
+                | {"place_source": pd.Series(dtype=object)},
+                index=pd.Index([], name="segment_id"),
+            )
         shade_path = feats / "osm_segment_shade.parquet"
         raw = REPO_ROOT / data_cfg["raw_dir"]
-        cal = REPO_ROOT / "configs" / "calendars"
-        school = ch.school_term_ranges(cal / "vic_school_terms.yaml")
-        uni = ch.uni_ranges(cal / "unimelb_teaching_periods.yaml")
-        s = data_cfg["sites"][site]
+        school, uni, calendar_years, covers = site_calendars(site, data_cfg)
         return cls(
             site=site,
             data_cfg=data_cfg,
@@ -103,7 +210,9 @@ class SiteTables:
             center=tuple(s["center"]),
             timezone=s["timezone"],
             station_cap_m=float(fcfg["built_form"]["max_distance_m"]),
-            calendar_years=school[1] & uni[1],
+            calendar_years=calendar_years,
+            calendar_covers=covers,
+            variants=variants,
         )
 
 
@@ -150,6 +259,10 @@ def build_features(
     shape). `rows` holds segment_id, ts_local and ts_utc; `features` the variant's columns
     as float32, in training order.
     """
+    if variant not in tables.variants:
+        raise VariantNotServed(
+            f"{tables.site} is served with {', '.join(tables.variants)} only, not {variant}"
+        )
     unknown = [s for s in dict.fromkeys(segment_ids) if s not in tables.segments.index]
     if unknown:
         raise UnknownSegments(unknown)
@@ -170,6 +283,7 @@ def features_for_rows(
     time = ch.time_features(
         rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
     )
+    time = mask_uncovered(time, tables.calendar_covers)
     wx = ch.weather_for_counts(rows["ts_utc"], weather, cfg["weather_interval_vars"])
     seg = rows["segment_id"]
     steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
@@ -202,11 +316,28 @@ def features_for_rows(
 def sources(
     tables: SiteTables, rows: pd.DataFrame, weather: pd.DataFrame
 ) -> dict[str, Any]:
-    years = sorted(set(rows["ts_local"].dt.year) - tables.calendar_years)
+    if tables.calendar_covers:
+        day = rows["ts_local"].dt.tz_localize(None).dt.normalize()
+        inside = pd.Series(True, index=rows.index)
+        year = rows["ts_local"].dt.year
+        for kind, calendar in (("school", tables.school), ("university", tables.uni)):
+            if kind in tables.calendar_covers:
+                start, end = tables.calendar_covers[kind]
+                inside &= (day >= pd.Timestamp(start)) & (day <= pd.Timestamp(end))
+            else:
+                inside &= year.isin(calendar[1])
+        years = sorted(set(rows.loc[~inside, "ts_local"].dt.year))
+    else:
+        years = sorted(set(rows["ts_local"].dt.year) - tables.calendar_years)
     place = tables.steepness["place_source"].reindex(rows["segment_id"].unique())
-    return {
+    out = {
         "weather": weather.attrs.get("source", "unknown"),
         "calendar_years_not_covered": years,
-        "steepness": {k: str(v) for k, v in place.items()},
-        "segment_features": "OpenStreetMap (ODbL) and City of Melbourne open data",
+        "steepness": {k: str(v) if pd.notna(v) else "none" for k, v in place.items()},
+        "segment_features": tables.data_cfg["sites"]
+        .get(tables.site, {})
+        .get("segment_sources", "OpenStreetMap (ODbL) and City of Melbourne open data"),
     }
+    if tables.calendar_covers:
+        out["calendar_covers"] = {k: list(v) for k, v in tables.calendar_covers.items()}
+    return out

@@ -32,8 +32,11 @@ from typing import Any, Literal, Protocol
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from src.agents import forecast_walkers as fw
+from src.agents.adjust import effects_table, not_applicable
 from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
 from src.agents.bundle import (
+    ADJUSTMENTS_NOT_DERIVED,
     AMENITY_CAVEAT,
     CLOSURE_CAVEAT,
     ENTRANCE_CAVEAT,
@@ -42,6 +45,8 @@ from src.agents.bundle import (
     Bundle,
     Figure,
     PlaceRef,
+    adjustment_caveat,
+    adjustment_not_applied,
     count_text,
     distance_text,
     effect_text,
@@ -51,6 +56,13 @@ from src.agents.bundle import (
 )
 from src.agents.event_spec import EventExtraction, EventSpec, with_defaults
 from src.agents.fields import text_only_schema
+from src.agents.forecast_walkers import (
+    NotReady,
+    WalkerRun,
+    ready_spec,
+    top_segments,
+    walker_bundle_parts,
+)
 from src.agents.places import PlaceQuery
 from src.agents.scenario import Change, NetworkEdit, Scenario
 from src.scenarios.new_ids import is_new_id
@@ -76,13 +88,34 @@ class Runtime(Protocol):
         edits: Sequence[NetworkEdit],
         segment_ids: list[str],
         hours: list[pd.Timestamp],
+        adjustments: Sequence[AdjustmentSpec] = (),
+        event: EventSpec | None = None,
     ) -> pd.DataFrame:
-        """segment_id, hour (naive local), predicted, lower, upper for every open segment."""
+        """segment_id, hour (naive local), predicted, lower, upper for every open segment.
+
+        With adjustments (only passed when there are some to apply), also adjusted,
+        adjusted_lower, adjusted_upper and applies_<i> per adjustment, as
+        src/agents/adjust.py apply returns them; the base columns stay the model's own.
+        """
         ...
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
         """Ranked candidates: place_id, name, kind, reason (src.agents.resolve_place)."""
         ...
+
+    def background(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+    ) -> pd.DataFrame:
+        """As `predict`, with the event flags off (run_walkers' background)."""
+        ...
+
+    def forecast_walkers(
+        self, spec: EventSpec, edits: Sequence[NetworkEdit], today: dt.date
+    ) -> WalkerRun:
+        """The forecast mode's walkers for a confirmed spec (src/agents/forecast_walkers.py)."""
 
     # The graph tools (query_graph, explain, edit_graph's add_entrance).
     def route(
@@ -275,6 +308,16 @@ class RunPrediction(_Args):
     to_hour: int = Field(ge=1, le=24, description="Hour after the last, 1-24")
 
 
+class RunWalkers(_Args):
+    scenario_id: str
+    segment_ids: list[str] | None = Field(
+        None,
+        max_length=MAX_SEGMENTS,
+        description="Segments to report, from earlier results or the user's map picks; "
+        "omit for the segments with the most walkers",
+    )
+
+
 class Compare(_Args):
     before: str = Field(description="bundle_id of the first run")
     after: str = Field(description="bundle_id of the second run")
@@ -301,7 +344,12 @@ def get_scenario(session: Session, a: GetScenario) -> dict[str, Any]:
             for e in s.entrances()
         ],
         "adjustments": [
-            {"statement": x.statement, "strength": x.strength} for x in s.adjustments
+            {
+                "statement": x.statement,
+                "strength": x.strength,
+                "not_applied": not_applicable(x),
+            }
+            for x in s.adjustments
         ],
         "pending_changes": [
             {"change_id": c.change_id, "kind": c.kind, "summary": c.summary}
@@ -437,8 +485,10 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     hours = [start + pd.Timedelta(hours=h) for h in range(a.from_hour, a.to_hour)]
     closed = s.closed()
     open_ids = [x for x in a.segment_ids if x not in closed]
+    use, adj_notes = usable_adjustments(s.adjustments)
+    kw = {"adjustments": [x for _, x in use], "event": s.event} if use else {}
     pred = (
-        session.runtime.predict(s.edits, open_ids, hours)
+        session.runtime.predict(s.edits, open_ids, hours, **kw)
         if open_ids
         else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
     )
@@ -472,6 +522,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
                     ("peak_high", "upper"),
                 )
             ),
+            *adjusted_figures(seg, g),
         ]
         places.append(
             PlaceRef(
@@ -494,10 +545,11 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
         caveats.append(ENTRANCE_CAVEAT)
         labels.append("entrance")
     if s.adjustments:
-        # The effect table isn't derived yet (configs/agents.yaml adjustments.effects).
-        caveats.append(
-            "Local-knowledge adjustments aren't applied to these numbers yet."
-        )
+        notes, effects = adjustment_notes(use, pred)
+        caveats += adj_notes + notes
+        figures += effects
+        if effects:
+            labels.append("adjustment")
     if s.event is not None:
         caveats.append("The event's own crowd isn't included in these numbers yet.")
     bundle = Bundle(
@@ -515,6 +567,163 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     session.run_edits[bundle.bundle_id] = list(s.edits)
     session.register(bundle.bundle_id, *(p.ref for p in places))
     return bundle.model_dump(mode="json")
+
+
+def today() -> dt.date:
+    """The date relative event dates resolve from (a function, so tests can fix it)."""
+    return dt.date.today()
+
+
+def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
+    """The forecast mode on the scenario's confirmed event (src/agents/forecast_walkers.py):
+    the event's walkers per segment and hour, plus the background, as a bundle."""
+    s = _scenario(session, a.scenario_id)
+    try:
+        spec = ready_spec(s)
+    except NotReady as e:
+        raise ToolError(str(e)) from None
+    rt = session.runtime
+    try:
+        result = rt.forecast_walkers(spec, s.edits, today())
+    except ValueError as e:  # CapacityMissing, no parking for a car share, no route
+        raise ToolError(f"the walkers can't run: {e}") from None
+    closed = s.closed()
+    if a.segment_ids:
+        ids = [x for x in a.segment_ids if x not in closed]
+    else:
+        ids = top_segments(
+            result.hourly, int(fw.walkers_config().get("report_segments", 10)), closed
+        )
+    hours = sorted(
+        result.hourly.loc[result.hourly["segment_id"].isin(ids), "hour"].unique()
+    )
+    # Walkers can use segments the flow model has no features for (e.g. inferred
+    # connectors); those are reported without a background.
+    modelled = [x for x in ids if rt.has_segment(x)]
+    bg = (
+        rt.background(s.edits, modelled, [pd.Timestamp(h) for h in hours])
+        if modelled and hours
+        else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
+    )
+    parts = walker_bundle_parts(
+        result,
+        bg,
+        ids,
+        closed,
+        rt.segment_label,
+        validated=bool(fw.walkers_config().get("validated", False)),
+        adjustments=bool(s.adjustments),
+    )
+    bundle = Bundle(
+        bundle_id=session.new_id("res"),
+        kind="forecast",
+        scenario_id=s.scenario_id,
+        model=f"forecast mode walkers; background {rt.model_label}",
+        **parts,
+    )
+    session.bundles[bundle.bundle_id] = bundle
+    # Only segments the flow model and closure engine know become usable IDs, so a later
+    # edit_graph or run_prediction can't name one they would fail on.
+    session.register(
+        bundle.bundle_id,
+        *(
+            p.ref
+            for p in bundle.places
+            if p.kind in ("segment", "closed_segment") and rt.has_segment(p.ref)
+        ),
+    )
+    return bundle.model_dump(mode="json")
+
+
+def usable_adjustments(
+    adjustments: Sequence[AdjustmentSpec],
+) -> tuple[list[tuple[int, AdjustmentSpec]], list[str]]:
+    """The scenario's adjustments a run can apply, with their positions, and a caveat for
+    each one it can't. Without a derived effect table none applies (EffectTableMissing)."""
+    if not adjustments:
+        return [], []
+    if effects_table() is None:
+        return [], [ADJUSTMENTS_NOT_DERIVED]
+    use, notes = [], []
+    for i, adj in enumerate(adjustments):
+        reason = not_applicable(adj)
+        if reason:
+            notes.append(adjustment_not_applied(adj.statement, reason))
+        else:
+            use.append((i, adj))
+    return use, notes
+
+
+def adjusted_figures(seg: str, g: pd.DataFrame) -> list[Figure]:
+    """A segment's adjusted total and peak, beside its base figures, when an adjustment
+    changed any of its hours."""
+    if "adjusted" not in g or (g["adjusted"] == g["predicted"]).all():
+        return []
+    peak = g.loc[g["adjusted"].idxmax()]
+    hour = pd.Timestamp(peak["hour"]).isoformat()
+    total = float(g["adjusted"].sum())
+    return [
+        Figure(
+            key=f"adjusted_total:{seg}",
+            value=total,
+            unit="people",
+            text=count_text(total),
+            segment_id=seg,
+        ),
+        *(
+            Figure(
+                key=f"{k}:{seg}",
+                value=float(peak[col]),
+                unit="people per hour",
+                text=count_text(float(peak[col])),
+                segment_id=seg,
+                hour=hour,
+            )
+            for k, col in (
+                ("adjusted_peak", "adjusted"),
+                ("adjusted_peak_low", "adjusted_lower"),
+                ("adjusted_peak_high", "adjusted_upper"),
+            )
+        ),
+    ]
+
+
+def adjustment_notes(
+    use: list[tuple[int, AdjustmentSpec]], pred: pd.DataFrame
+) -> tuple[list[str], list[Figure]]:
+    """A caveat per applied adjustment, and its effect as a figure (adjustment_effect:<n>,
+    n counting the scenario's adjustments from 1)."""
+    notes: list[str] = []
+    figures: list[Figure] = []
+    for j, (i, adj) in enumerate(use):
+        col = f"applies_{j}"
+        if col not in pred or not pred[col].any():
+            notes.append(
+                adjustment_not_applied(
+                    adj.statement,
+                    "none of its segments are in this run, or its conditions don't hold "
+                    "in these hours",
+                )
+            )
+            continue
+        pct = 100 * (adj.effect() - 1)
+        figures.append(
+            Figure(
+                key=f"adjustment_effect:{i + 1}",
+                value=pct,
+                unit="percent",
+                text=percent_text(pct),
+            )
+        )
+        notes.append(
+            adjustment_caveat(
+                adj.statement,
+                str(adj.strength),
+                percent_text(pct),
+                adj.conditions is not None,
+            )
+        )
+    return notes, figures
 
 
 def compare(session: Session, a: Compare) -> dict[str, Any]:
@@ -867,6 +1076,11 @@ class Tool:
     args: type[_Args]
     description: str
     runs_model: bool = False
+    # Offered to the model only while this returns True (e.g. a config flag).
+    enabled: Callable[[], bool] | None = None
+
+    def on(self) -> bool:
+        return self.enabled is None or self.enabled()
 
 
 TOOLS: dict[str, Tool] = {
@@ -905,6 +1119,16 @@ TOOLS: dict[str, Tool] = {
         RunPrediction,
         "Predicted passersby per hour on segments, for the scenario's confirmed changes.",
         runs_model=True,
+    ),
+    "run_walkers": Tool(
+        run_walkers,
+        RunWalkers,
+        "Forecast the confirmed event's own crowd walking to and from the venue: walkers "
+        "per segment and hour, plus the background. Needs the venue, gates, crowd size, "
+        "times and arrival shares confirmed. Planning guidance, never a crowd-safety "
+        "assessment.",
+        runs_model=True,
+        enabled=lambda: fw.walkers_enabled(),
     ),
     "compare": Tool(
         compare,
@@ -968,6 +1192,12 @@ def _call(session: Session, name: str, args: dict[str, Any]) -> ToolResult:
         )
     session.calls += 1
     tool = TOOLS[name]
+    if not tool.on():
+        return ToolResult(
+            tool=name,
+            ok=False,
+            error=f"{name} is turned off here; answer without it",
+        )
     if tool.runs_model:
         # The model's runs are budgeted per turn; runs the user asks for in the UI aren't.
         if session.runs >= session.max_runs:
@@ -1003,6 +1233,8 @@ def declarations() -> list[dict[str, Any]]:
     """Function declarations for the model (google-genai `parameters_json_schema`)."""
     out = []
     for name, tool in TOOLS.items():
+        if not tool.on():
+            continue
         schema = tool.args.model_json_schema()
         if "Source" in schema.get("$defs", {}):
             schema = text_only_schema(schema)

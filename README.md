@@ -384,7 +384,7 @@ Selection (`select.py`) happens after the bias check. It takes the candidates wi
 
 Validation uses only sensors the model never trained on (CLAUDE.md, core rule 2):
 - **Location folds.** Sensors within 200 m of each other form a group, and a group is never split between training and testing. Each fold also drops from its training rows any sensor within 200 m of one of its test sensors, so no model trains right next to a sensor it's scored on. Five folds give an out-of-fold prediction for every fold sensor.
-- **Holdout precincts.** The UniMelb edge, Carlton and North Melbourne, with their neighbours, are in no fold. Only the final model scores them, once, both uncalibrated and calibrated on one or two of their sensors.
+- **Holdout precincts.** The UniMelb edge, Carlton and North Melbourne, with their neighbours, are in no fold. Only the final model scores them, once, both uncalibrated and calibrated on one or two of their sensors. The current champions' results are in [docs/models/holdout_precincts.md](docs/models/holdout_precincts.md).
 - **Calibration.** Each fold sensor is also scored after scaling the model to that sensor's first 28 days of counts (`*_cal` metrics), and a calibration curve shows how one site-wide scale from k sensors changes the error on the rest.
 
 The main metric is MAE on log counts (`log_mae_cv`, the team's success criterion). WAPE, bias, sensor rank correlation, 80% interval coverage and the calibrated errors are reported with it. Event days, other days and each era (before, during and after COVID, and after the Metro Tunnel opened) are scored separately.
@@ -433,16 +433,16 @@ The charts, tables and a training report (data, loss and cost, learned parameter
 
 ### In New York: the cross-city test
 
-The portable model, trained only on Melbourne, was scored on NYC DOT's bi-annual counts (evaluation only, never training) on 21 November 2026: `stoa-flow-portable` v2, the 97 street locations with counts since 2022, each count window's total against the sum of predicted hours. The full write-up is [docs/models/nyc_transfer.md](docs/models/nyc_transfer.md).
+The portable model, trained only on Melbourne, was scored on NYC DOT's bi-annual counts (evaluation only, never training), last on 2 December 2026 with the champion `stoa-flow-portable` v3: the 97 street locations with counts since 2022, each count window's total against the sum of predicted hours. The full write-up, with the first run on v2 (0.36, 0.865 and 0.823), is [docs/models/nyc_transfer.md](docs/models/nyc_transfer.md).
 
 | | Portable model | Space Syntax | Betweenness |
 |---|---|---|---|
-| Rank correlation across locations (goal: 0.6) | **0.36** | 0.21 | -0.12 |
+| Rank correlation across locations (goal: 0.6) | **0.37** | 0.21 | -0.12 |
 | MAE on log totals, uncalibrated | 0.865 | 0.852 | 0.796 |
-| After one city-wide scale from 5 locations (goal: half the uncalibrated error) | 0.823 | 0.831 | 0.812 |
+| After one city-wide scale from 5 locations (goal: half the uncalibrated error) | 0.820 | 0.831 | 0.812 |
 
 - **Both goals are missed.** The model ranks New York's streets better than network structure alone, but well short of 0.6, and 5 local counts cut its error by about 5%, not half.
-- **It compresses New York's range.** Midtown's busiest blocks come out 6 to 11 times too low and quiet outer-borough streets 3 to 5 times too high. Midtown's volumes per sidewalk are close to Melbourne's busiest sensors, so the model isn't extrapolating; its features don't pick out those blocks as busy. One city-wide scale can't fix that spread.
+- **It compresses New York's range.** Midtown's busiest blocks come out 6 to 12 times too low and quiet outer-borough streets 4 to 6 times too high. Midtown's volumes per sidewalk are close to Melbourne's busiest sensors, so the model isn't extrapolating; its features don't pick out those blocks as busy. One city-wide scale can't fix that spread.
 - **So the write-up can't claim the model works in other cities as it stands** (CLAUDE.md, core rule 10). What it supports: a learned model transfers its ranking of streets better than Space Syntax, and absolute volumes in a new city need more than a few counts.
 
 ### The registered model
@@ -613,7 +613,7 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 
 - **The gate.** The team set it at 10% below Space Syntax on 16 November 2026, down from the original 15%. On the buffered folds both variants clear it on every seed: rich 14.3% to 15.5%, portable 13.1% to 13.8%. At seed 7 both also pass the other two checks (coverage 0.782 and 0.780; worst slice 1.70 and 1.67, limit 2.25).
 - **What's registered.** `stoa-flow-rich` v1 and `stoa-flow-portable` v1 are the champions, from the first `stoa_train` run on the GCP VM (16 November 2026, [The registered model](#the-registered-model)): 10.8% and 10.3% below Space Syntax on unbuffered folds, all gate checks passed. v2 of each, from the buffered retrain the same night ([The buffered retrain](#the-buffered-retrain)), is 14.3% and 13.3% below Space Syntax and passed every gate check, but is registered as `challenger`: its raw log MAE is slightly higher than v1's, which was scored on the easier unbuffered folds. The seed study above is in the side experiment `stoa-flow-buffer`.
-- **Outside Melbourne.** On NYC's counts the portable model ranks streets at 0.36 (goal 0.6), better than Space Syntax (0.21), and 5 local counts barely help ([In New York](#in-new-york-the-cross-city-test)).
+- **Outside Melbourne.** On NYC's counts the portable model (v3) ranks streets at 0.37 (goal 0.6), better than Space Syntax (0.21), and 5 local counts barely help ([In New York](#in-new-york-the-cross-city-test)).
 - **Next for the model:** features that carry scale between cities (residential and job density, transit ridership), and calibration finer than one city-wide scale.
 
 ## Serving predictions
@@ -671,6 +671,7 @@ Every task in the DAG is a module you can run yourself. Each source is configure
 .venv/bin/python -m src.ingest.dem --site neu_boston          # USGS 3DEP 1 m clip
 .venv/bin/python -m src.ingest.boston_buildings               # footprints with heights
 .venv/bin/python -m src.ingest.imagery                        # NAIP 2023 clip + MassGIS 2025 tiles (~310 MB)
+.venv/bin/python -m src.ingest.mbta_gated                     # MBTA gated entries at Ruggles, Mass Ave, Symphony (CC0, ~0.5 MB)
 
 # NYC (cross-city transfer test only)
 .venv/bin/python -m src.ingest.nyc                            # NYC DOT counts (~150 MB)
@@ -696,6 +697,7 @@ Then build the features and bias reports:
 
 ```bash
 .venv/bin/python -m src.features.osm --site melbourne     # OSM graph, segment features, shade, sensor matching (~6 min)
+.venv/bin/python -m src.features.osm_tables --site melbourne   # venue outlines, transit lines, walker destinations, so serving needs no extract (~12 s)
 .venv/bin/python -m src.features.sensor_steepness         # footpath slope and elevation per sensor (~5 s)
 .venv/bin/python -m src.features.counts_hourly            # hourly table: counts + time + weather + calendars + slope (~30 s)
 .venv/bin/python -m src.pipeline.validate                 # checks on the hourly table (~45 s)
@@ -710,7 +712,15 @@ Other sites (what `stoa_site_build` runs):
 
 ```bash
 .venv/bin/python -m src.features.osm --site neu_boston                 # graph, features, shade (~25 s; NYC ~20 min)
+.venv/bin/python -m src.features.osm_tables --site neu_boston          # the tables serving reads in place of the extract
 .venv/bin/python -m src.pipeline.validate_segments --site neu_boston   # checks on the site's segment table
+```
+
+The NEU Boston case study ([docs/case_studies/neu_boston.md](docs/case_studies/neu_boston.md)), on the portable model, an unvalidated transfer:
+
+```bash
+.venv/bin/python -m src.analysis.site_day --site neu_boston --model-uri <portable model>       # normal-day maps and checks
+.venv/bin/python -m src.simulation.campus_event --config fall_fest_2026 --model-uri <portable model>   # Fall Fest walkers over the grid (~20 s)
 ```
 
 Outputs go to `data/interim/osm/<site>/` (GeoParquet layers and the graph) and `data/processed/features/<site>/`:
@@ -759,14 +769,14 @@ src/features/            feature building (osm.py runs extract -> graph -> featu
                          schema.py declares every column; training_frame.py builds what models see)
 src/pipeline/            validation (validate, validate_segments, minute_checks), DVC versioning, osm_watch
 src/bias/                bias slices, representation report, per-slice errors, per-minute coverage
-src/analysis/            one-off analyses (new_openings: before/after study feasibility)
+src/analysis/            one-off analyses (new_openings: before/after study feasibility; site_day: normal-day predictions for a served site)
 src/models/              model code (tracking.py: MLflow runs with code and data versions)
 src/models/flow/         the flow model: data, baselines, candidates, tune, train, evaluate, select,
                          mitigate, bundle, registry, report
 src/api/                 FastAPI inference service (POST /predict, GET /health, GET /model, GET /locations)
 src/serving/             champion release bundle export and loading for Cloud Run serving
 src/dashboard/           interactive live forecasting & hourly playback web dashboard (build.py, serve.py, template.html)
-src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress)
+src/simulation/          crowd simulation and dynamic prediction scripts (marauders_map, observed egress, campus_event)
 tests/                   mirrors src/; tests/dags/ checks the DAG (run in the Airflow image)
 ops/gcp/                 Cloud Run deployment scripts for stoa-api, stoa-dashboard, and stoa-minute-feed
 ops/hpc/                 the cluster job that polls the per-minute feed
@@ -780,6 +790,7 @@ docs/bias/               bias analysis and figures
 docs/models/             the flow model, experiment tracking, the accuracy target, training periods;
                          figures/ holds the selection charts
 docs/analysis/           write-ups of one-off analyses
+docs/case_studies/       the case studies (NEU Boston: normal day and Fall Fest)
 docs/data_licenses.md    license register; check it before adding a dataset
 docs/PROJECT_CONTEXT.md  the reasoning behind decisions, scope tiers, validation plan
 docs/scoping/            project scoping document (LaTeX source)

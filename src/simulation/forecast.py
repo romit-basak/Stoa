@@ -125,6 +125,38 @@ def exits_towards(
     return out
 
 
+def line_stops(t: pd.DataFrame, merge_m: float = 100.0) -> pd.DataFrame:
+    """Each line's stop nearest the venue, merged into places by name.
+
+    `t`: one row per stop and line, with stem (the place's name), line, x, y and d (distance
+    to the venue). Platforms of one name merge into a place when within `merge_m` of the
+    place's nearest one; one name can cover stops on different streets, which become
+    separate places ('<name> #2'). Returns one row per place (indexed by its name) with x, y
+    (the mean of its platforms), d (the nearest of them) and lines (how many lines use it).
+    """
+    nearest = t.sort_values("d").groupby("line", sort=False).head(1)
+    rows = []
+    for stem, grp in nearest.groupby("stem", sort=False):
+        left = grp.sort_values("d")
+        k = 0
+        while not left.empty:
+            first = left.iloc[0]
+            near = np.hypot(left["x"] - first["x"], left["y"] - first["y"]) <= merge_m
+            part = left[near]
+            k += 1
+            rows.append(
+                {
+                    "name": stem if k == 1 else f"{stem} #{k}",
+                    "x": part["x"].mean(),
+                    "y": part["y"].mean(),
+                    "d": part["d"].min(),
+                    "lines": part["line"].nunique(),
+                }
+            )
+            left = left[~near]
+    return pd.DataFrame(rows).set_index("name")
+
+
 def transit_points(
     transit: pd.DataFrame,
     venue_xy: tuple[float, float],
@@ -137,6 +169,12 @@ def transit_points(
     `transit` has name, mode (the extract's rail_station, tram_stop, bus_stop) and x, y in
     the site CRS. Platforms and bays of one place merge by name; the nearest `max_points`
     places per mode are kept, and each gets a share 1 / (1 + d / distance_decay_m).
+
+    With `by_line` set for a mode and a `line` column (one row per stop and line, from the
+    extract's route relations), each line's riders get off at that line's stop nearest the
+    venue, so a stop further along a line that also serves a nearer stop isn't an access
+    point. A place's share is then the sum over the lines that use it of
+    1 / (1 + d / distance_decay_m): every line counts the same, as no ridership is known.
     """
     out: list[AccessPoint] = []
     decay = cfg["distance_decay_m"]
@@ -152,15 +190,25 @@ def transit_points(
             d=np.hypot(t["x"] - venue_xy[0], t["y"] - venue_xy[1]),
         )
         t = t[t["d"] <= mcfg["radius_m"]]
-        places = (
-            t.sort_values("d")
-            .groupby("stem", sort=False)
-            .agg(x=("x", "mean"), y=("y", "mean"), d=("d", "min"))
+        on_line = (
+            t["line"].str.startswith(f"{mcfg.get('route')}:", na=False)
+            if "line" in t
+            else pd.Series(False, index=t.index)
         )
+        if mcfg.get("by_line") and on_line.any():
+            places = line_stops(t[on_line])
+        else:
+            places = (
+                t.drop_duplicates(["stem", "x", "y"])
+                .sort_values("d")
+                .groupby("stem", sort=False)
+                .agg(x=("x", "mean"), y=("y", "mean"), d=("d", "min"))
+                .assign(lines=1)
+            )
         places = places.sort_values("d").head(cfg["max_points"])
         if places.empty:
             continue
-        w = 1 / (1 + places["d"].to_numpy() / decay)
+        w = places["lines"].to_numpy() / (1 + places["d"].to_numpy() / decay)
         nodes = snap(places[["x", "y"]].to_numpy(), ids, tree)
         out += [
             AccessPoint(name, mode, node, float(wi / w.sum()))

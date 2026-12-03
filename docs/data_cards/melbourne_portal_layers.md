@@ -19,7 +19,7 @@ Coverage for all layers is the City of Melbourne municipality (~lon 144.897–14
 
 | Dataset | Rows | Notes |
 |---|---|---|
-| `2023-building-footprints.geojson` | 41,701 stacked polygons (19,942 structures) | AHD min/max elevation and extrusion per footprint tier; 0 nulls. **Capture dates are mixed** (~79% from 2018-05, rest 2020–2023). Primary input for viewshed and building heights. |
+| `2023-building-footprints.geojson` | 41,701 stacked polygons (19,942 structures) | AHD min/max elevation and extrusion per footprint tier; 0 nulls. **Capture dates are mixed** (~79% from 2018-05, rest 2020–2023). Primary input for viewshed and building heights. **Tiers are stacked:** `footprint_extrusion` is one tier's own thickness, so a tier's height above the ground is `footprint_max_elevation` − `structure_min_elevation` (shade uses this since December 2026; see `docs/features/segment_context.md`). |
 | `buildings-with-name-age-size-…parquet` | 305,557 (census years 2002–2024; 14,094 in 2024) | CLUE: floors, construction year, predominant space use |
 | `blocks-for-census-of-land-use-and-employment-clue.geojson` | 603 | CLUE blocks: join key for employment and floor space |
 | `employment-by-block-by-clue-industry.parquet` | 13,519 | Jobs per block per year by industry: **trip-generation feature** |

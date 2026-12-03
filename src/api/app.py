@@ -18,7 +18,9 @@ Settings (environment):
 - STOA_MODEL_URI_RICH, STOA_MODEL_URI_PORTABLE: where to load each variant from (default the
   registry's `champion`, e.g. models:/stoa-flow-rich@champion; needs MLFLOW_TRACKING_URI,
   and the tunnel to the VM during development). A variant set to "" isn't loaded.
-- STOA_SITE: the site served (default the training site, counts_hourly.site).
+- STOA_SITE: the site served (default the training site, counts_hourly.site). A site other
+  than the training site serves only the variants in `sites.<site>.serve_variants`
+  (configs/data.yaml); NEU Boston is portable only, an unvalidated transfer.
 - STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
@@ -42,7 +44,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from src.api import agent_routes, storefronts
 from src.api import model as model_mod
-from src.api.features import BadHours, SiteTables, UnknownSegments, build_features
+from src.api.features import (
+    BadHours,
+    SiteTables,
+    UnknownSegments,
+    VariantNotServed,
+    build_features,
+)
 from src.api.weather import ForecastWeather, WeatherUnavailable
 from src.ingest.common import REPO_ROOT
 
@@ -205,6 +213,7 @@ def create_app(
             "site": state["tables"].site,
             "timezone": state["tables"].timezone,
             "center": list(state["tables"].center),
+            "variants_served": list(state["tables"].variants),
             "release": os.environ.get("STOA_RELEASE") or None,
             "commit": os.environ.get("STOA_COMMIT") or None,
             "example_segment_id": example_segment(state["tables"]),
@@ -250,12 +259,17 @@ def create_app(
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(req: PredictRequest) -> PredictResponse:
-        m = ready().get(req.variant)
-        if m is None:
-            raise HTTPException(503, f"the {req.variant} model isn't loaded")
         tables: SiteTables = state["tables"]
         if req.site not in (None, tables.site):
             raise HTTPException(422, f"this API serves {tables.site}, not {req.site}")
+        if req.variant not in tables.variants:
+            raise HTTPException(
+                422,
+                f"{tables.site} is served with {', '.join(tables.variants)} only",
+            )
+        m = ready().get(req.variant)
+        if m is None:
+            raise HTTPException(503, f"the {req.variant} model isn't loaded")
         hours = [pd.Timestamp(h) for h in req.hours]
         try:
             from src.api.features import localize
@@ -267,7 +281,7 @@ def create_app(
             )
         except UnknownSegments as e:
             raise HTTPException(404, {"unknown_segment_ids": e.segments[:50]}) from e
-        except BadHours as e:
+        except (BadHours, VariantNotServed) as e:
             raise HTTPException(422, str(e)) from e
         except WeatherUnavailable as e:
             raise HTTPException(503, str(e)) from e

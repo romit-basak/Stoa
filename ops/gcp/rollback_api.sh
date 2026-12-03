@@ -18,6 +18,7 @@
 #    a different champion: roll back the registry too (src.models.flow.registry --rollback)
 #    to keep the older model served.
 #
+# Takes the same lock as deploy_api.sh (deploy_lock.sh), so it never runs alongside a deploy.
 # Needs: run.admin (or run.developer) on the service, and write access to the bucket.
 set -euo pipefail
 PROJECT=${STOA_GCP_PROJECT:-stoa-511822}
@@ -37,6 +38,12 @@ if [[ "${1:-}" == --list ]]; then
     --format='table(metadata.name, metadata.labels.stoa-release, metadata.creationTimestamp, status.conditions[0].status:label=READY)'
   exit 0
 fi
+
+# Not while a deploy (or another rollback) is changing the service: deploy_lock.sh waits for it.
+# shellcheck source=ops/gcp/deploy_lock.sh
+. "$here/deploy_lock.sh"
+trap lock_release EXIT
+lock_acquire rollback
 
 service_json=$(g run services describe "$SERVICE" --region "$REGION" --format=json)
 # The revision with the most traffic.

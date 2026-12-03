@@ -134,7 +134,11 @@ shade:
   city_heights:
     melbourne:
       path: melbourne_portal/2023-building-footprints.geojson
-      height_field: footprint_extrusion   # metres from the footprint's base to its top
+      # Stacked tiers: each tier's top (AHD) minus its structure's ground (AHD). The layer's
+      # footprint_extrusion is only a tier's own thickness, so a tower's top tier would
+      # otherwise cast a 6 m shadow from the ground.
+      top_field: footprint_max_elevation
+      base_field: structure_min_elevation
     neu_boston:
       path: boston_buildings/neu_boston_buildings.geojson
       height_field: BLDG_HGT_2010

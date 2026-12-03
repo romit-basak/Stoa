@@ -155,7 +155,7 @@ MIN_LINK_M = 1.0  # a point on the path itself still gets a link this long
 
 # An added path's own tags: a link's, as a mapped `highway=path`. `is_detected` stays False
 # even for a detected candidate: every Melbourne training row has False, so the model has
-# learned nothing for True and its trees would treat it as an unseen value.
+# learned nothing from it, and True would claim knowledge it doesn't have.
 PATH_TAGS: dict[str, Any] = {**LINK_TAGS, "highway": "path"}
 
 
@@ -1088,9 +1088,9 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         if state.path_ends:
             notes.append(
                 "An added path is tagged as a mapped highway=path with is_detected false, "
-                "even when it is a detected candidate: the model was trained on Melbourne, "
-                "where no segment is detected, so it has learned nothing for true. It joins "
-                "the network at its two ends only."
+                "even when it is a detected candidate: no training segment is detected, so "
+                "the model has learned nothing from it. It joins the network at its two ends "
+                "only."
             )
 
     fcfg = tables.fcfg

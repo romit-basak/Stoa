@@ -88,9 +88,26 @@ Recomputed tables are cached per edit list (the last 8), so only a scenario's fi
 
 **Predictions.** The agent's runtime predicts the link and the open pieces in place of a split segment, and adds every entrance link to a run. Trip conservation (`closures.conserve_trips`) applies to entrances as to closures: an entrance changes how people spread, not how many come. The area is the segments whose features changed within 400 m of a removed or new segment. Each hour, its open segments, new ones included, are scaled to the base total over the same area, split segments included.
 
+## Adding a path (3 December 2026)
+
+`Edit("add_path", line=((lon, lat), ...), ref="path-2", label=..., candidate_id=None)` adds a path along a line of two or more points. The line is one the user drew on the map, or a path that segmentation detected in aerial imagery and the user picked (`candidate_id`, from `detected_paths.parquet`; see `docs/models/segmentation.md`). A detected path is a model candidate, so it goes in only through that pick and the user's confirmation, never on its own (core rules 4 and 10). The language model never draws or picks one.
+
+**Where it joins.** Each end joins the way an entrance's point does: the nearest node within 10 m, else the nearest open path within 30 m, split at the closest point. An end with no open path within 30 m is left as a dead end on a new node. A path that joins nothing at either end, or whose two ends join the same point, raises `PathNotJoined` (a kind of `EntranceTooFar`), and the tools ask the user to redraw it. The second end can split a piece the first end made, so a path with both ends on one segment works.
+
+**One new segment.** The path is a single segment `path-<n>` from where its first end joins, through the drawn points, to where its last end joins. Segments its ends split become `<segment>.p<n>a` and `<segment>.p<n>b` (`src/scenarios/new_ids.py`); a piece split again keeps the mark (`s40.p1b.p1a`), so undoing the path also drops its pieces from later closes. The path joins the network at its two ends only. Where the line crosses a street, it passes over it the way a bridge would.
+
+**Features.** The network features are recomputed as for an entrance. The rest comes from the segment its nearer end joins (`template`): surroundings, slope, shade, surface and lighting. Its tags are a mapped `highway=path` with no width. `is_detected` stays False even for a detected candidate. Every Melbourne training segment has it False, so the model learned nothing from it, and a True would claim knowledge the model doesn't have. Every run with a detected path says instead that the detection isn't validated.
+
+**Exact against a full recompute.** On the synthetic grids (`tests/scenarios/test_closures.py`), a path between two nodes, a path whose ends split two segments, a path with one free end, a path with both ends on one segment, a path with closures and an entrance in the same list, and the list left after undoing a path all give the same network metrics as recomputing the whole edited network, new segments included.
+
+**Predictions.** The runtime predicts the path and the open pieces in place of a split segment, and adds the path to every run. Trips are conserved around it as around an entrance. On NEU Boston (9,345 segments) one detected path took about 10 to 20 s to apply on the shared laptop; the before/after for five candidates is in `docs/models/segmentation.md`, "Into the graph".
+
 ## Limits
 
+- An added path has no width, surface or access of its own: it copies its nearer end's surface and lighting. A dirt desire line that ends on a paved footway is treated as paved.
+- A path joins only at its ends. A drawn line that crosses another path or a street doesn't connect there; draw two paths to make a junction.
+- Walkers (`run_walkers`) route on the stored graph with closures only; they don't use added paths or entrances yet.
 - An entrance is a link and a node, with nothing behind it: the model has no feature for what it leads to (a station, a shop, a park). It changes the network around it, not the destinations. Moving a station's access point would need the transit layer edited too.
-- An entrance joins one path. A new link between two existing paths (a gate between a park's paths and the street) isn't built.
+- An entrance joins one path. A new link between two existing paths is an added path (above).
 - The engine needs the site's graph, POIs, transit stops, jobs and business points and the venue outlines, from the same build as the feature table. The serving release ships only the feature tables today, so it has to carry these too before the API can use closures. The base must match exactly: the v4 release's feature table differs from the one this was checked on in 428 of about 15 million values (drinking-water counts, land cover, slope), so a release would need its own graph.
 - A closure changes features, and the flow model decides how much flow responds. The model learned how flow relates to network position across the city; it hasn't seen closures, so the redistribution it predicts is a model estimate, not a measured effect.

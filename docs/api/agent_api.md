@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`, `tests/api/test_agent_graph_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures and entrances need the deployed image to have the graph tables they read (docs/features/closures.md).
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`, `tests/api/test_agent_graph_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures, entrances and added paths need the deployed image to have the graph tables they read (docs/features/closures.md). Added paths and the detected-paths layer were added on 3 December 2026. The agent runs on the site's first served variant (`sites.<site>.serve_variants` in `configs/data.yaml`): rich for Melbourne, portable for NEU Boston.
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -37,6 +37,22 @@ Search for named places: venues, gates and entrances, stations, stops, streets, 
 
 ### `GET /map/venues`
 The site's listed venues, with their capacity and its source where one is known.
+
+### `GET /map/detected_paths`
+Paths that the segmentation model found in aerial imagery and OpenStreetMap doesn't have (`docs/models/segmentation.md`), for a layer the user can turn on. They are model candidates: none is in any scenario until the user picks one and it is added as a path (below). A site without candidates returns an empty collection.
+
+```json
+{"type": "FeatureCollection",
+ "caveats": ["Detected paths are a segmentation model's candidates from aerial imagery (each feature names its imagery and date): ..."],
+ "features": [
+  {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[-71.0905, 42.3410], ["..."]]},
+   "properties": {"candidate_id": "seg-258083e0c2", "length_m": 67.4, "mean_probability": 0.87,
+                  "model_version": "unet_ext_off_mean@9137b5e9", "imagery": "massgis_2025_leafoff",
+                  "imagery_date": "2025-03-18/2025-04-23", "status": "candidate"}}
+]}
+```
+
+Show the caveat with the layer, and style candidates apart from mapped paths.
 
 ## A session
 
@@ -95,6 +111,9 @@ The current state, for the side panel:
   },
   "missing": ["gates", "arrival_modes"],
   "closed_segments": ["123456-0"],
+  "entrances": [],
+  "paths": [{"ref": "path-4", "label": "detected path seg-258083e0c2", "candidate_id": "seg-258083e0c2",
+             "line": [[-71.0905, 42.3410], [-71.0899, 42.3406]]}],
   "adjustments": [{"statement": "Flinders Lane is always packed after games", "strength": "moderate",
                    "not_applied": null}],
   "pending_changes": [],
@@ -143,6 +162,7 @@ Edits the user draws themselves. They're the user's own input (source `map`), so
 |---|---|---|
 | `close` / `reopen` | `segment_ids` | Pick segments on the map |
 | `entrance` | `point`, optional `label` | A pin where the new entrance is. It joins the nearest walkable path within 30 m with a new link (see "Entrances") |
+| `path` | `line` (2 to 500 `[lon, lat]` points) or `candidate_id` (from `/map/detected_paths`), optional `label` | A line the user draws, or a detected path the user picks. Each end joins the nearest walkable path within 30 m (see "Added paths") |
 | `gate` / `parking` / `rideshare` | `point`, optional `label` | A pin |
 | `note` | `segment_ids` or `point`, plus `text` | A pin with the user's words. It will go to the agent as a local-knowledge statement to turn into an adjustment, which the user then confirms with a strength. For now it is stored and listed in the scenario's `annotations` |
 
@@ -322,6 +342,23 @@ An entrance is a new walking link from a point the user placed to the nearest wa
 
 The first run after adding an entrance recomputes the network features: 79 s through the API on a busy laptop, about as long as a closure, and 2 s for a repeat. Runs then predict the new link and the two pieces of a split path in place of the path (place kind `new_segment`, IDs like `"entrance-5"`, `"12558458-1.e5a"`, `"12558458-1.e5b"`), with the entrance caveat and label `entrance`. `GET .../bundles/{bundle_id}/geojson` includes their geometry.
 
+### Added paths
+An added path is a new walking segment along a line: one the user draws, or a detected path the user picks from `/map/detected_paths`. Each end joins the network the way an entrance does (the nearest node within 10 m, else the nearest path within 30 m, split there); an end with nothing within 30 m stays a dead end. A path that joins nothing at either end, or joins the same point at both ends, is refused with 422; an unknown `candidate_id` is 404. The user adds one as an annotation (`{"kind": "path", "line": [[lon, lat], ...], "label": "..."}` or `{"kind": "path", "candidate_id": "seg-..."}`), which applies at once; its record has `ref` (the path's segment ID, e.g. `"path-4"`), `line` and a `summary`. Or the agent proposes one, as a pending change of kind `add_path` that the user confirms, from a line the user registered with `POST .../lines`. Deleting the annotation removes the path.
+
+Runs predict the path (`"path-4"`) and the open pieces of any segment its ends split (`"<segment>.p4a"`, `"<segment>.p4b"`) as `new_segment` places, with the path caveat and label `path`. With a detected path they also carry the detected-path caveat (the detection isn't validated on the ground) and label `detected_path`.
+
+### `POST /agent/sessions/{session_id}/lines`
+A line the user drew, or a detected path the user picked, so the agent can propose it as a path. Nothing is added to the scenario.
+
+```json
+{"line": [[-71.0905, 42.3410], [-71.0899, 42.3406]], "label": "lawn short cut"}
+```
+
+or `{"candidate_id": "seg-258083e0c2"}`. Returns `line_id` (`"ln-9"` for a drawn line, the candidate's own ID for a detected path), `label`, `kind` (`line` or `detected_path`), `line` and `candidate_id`.
+
+### `GET /agent/sessions/{session_id}/paths`
+The scenario's added paths and the pieces of the segments they split, as GeoJSON. Each feature's properties are `segment_id`, `label`, `kind` (`path` or `piece`), `path` (its ref), `path_label` and `candidate_id`.
+
 ### `GET /agent/sessions/{session_id}/entrances`
 The scenario's new segments as GeoJSON, for drawing the links:
 
@@ -345,5 +382,5 @@ These come from the project's core rules, and the API depends on the UI keeping 
 4. **Show sources.** A default or public-data value is labelled as such, never shown as if the user said it.
 5. **Ambiguous places go to the map.** If the user types a place, the agent asks; the dashboard never picks the first search result silently.
 6. **Show numbers as `figure.text`,** not recomputed or re-rounded, so they match the narration.
-7. **Entrances go where the user puts them.** Send the user's own click (`point` or `point_id`); never place an entrance from a search result without the user confirming the spot on the map.
+7. **Entrances and paths go where the user puts them.** Send the user's own click (`point` or `point_id`) or drawn line; never place an entrance from a search result without the user confirming the spot on the map. A detected path goes into a scenario only when the user picks it; never add candidates in bulk or by default.
 8. **Explanations describe the model.** Show the explanation caveat with them and don't word an effect as a cause ("the shops bring people here").

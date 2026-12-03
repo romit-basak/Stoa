@@ -1,0 +1,16 @@
+{
+  "site": "neu_boston",
+  "model": "stoa-flow-portable v3",
+  "variant": "portable",
+  "day": "2026-09-15",
+  "radius_m": 200.0,
+  "candidates": [
+    "seg-258083e0c2",
+    "seg-a5fd07eca6",
+    "seg-10ae79c938",
+    "seg-79c4915e7c",
+    "seg-b4005f4427"
+  ],
+  "figure": "detected_path_effects.png",
+  "caveat": "Unvalidated transfer: the portable model was trained at another site and there are no pedestrian counts at this one. The model never saw a detected path in training, class-change surges are not captured, and each candidate was checked only by eye on the imagery. Planning guidance, not a measured effect."
+}

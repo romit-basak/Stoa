@@ -31,12 +31,7 @@ def test_per_choice_means_match_holdout_scores():
     pred = candidates.predict(bundle.mean, data.frame.matrix(idx))
     table, _ = select.holdout_scores(data, bundle.mean, 3)
     choices = hp.per_choice(data, pred, 3)
-    # Compared only where both calibrate on the same rows. The per-part rule for
-    # select.holdout_scores is held on romit/holdout-calibration-select (it starts a retrain);
-    # once it merges, every part should match.
-    same = hp.agreeing_parts(data, 3)
-    assert same == {("carlton", "all")}
-    assert hp.parity_gap(hp.choice_table(choices), table, same) < 1e-12
+    assert hp.parity_gap(hp.choice_table(choices), table) < 1e-12
     # Two sensors: no calibration, then each one calibrates the other.
     assert choices["calibrated_on"].tolist() == [0, 1, 1]
 
@@ -66,8 +61,10 @@ def test_each_part_calibrates_on_its_own_first_days():
     for row in choices.loc[("post_metro_tunnel", 1)].itertuples():
         mine = post & (sensors == int(row.chosen))
         assert row.scale == y[mine].sum() / pred[mine].sum()
-    # The old rule (each sensor's first days overall) gives no post-opening rows to fit on.
-    assert hp.agreeing_parts(data, 3) == {("unimelb_edge", "pre_metro_tunnel")}
+    # select.holdout_scores uses the same rule, so the post-opening part matches too.
+    table, _ = select.holdout_scores(data, hp.Fixed(pred), 3)
+    assert set(table["period"]) == {"pre_metro_tunnel", "post_metro_tunnel"}
+    assert hp.parity_gap(hp.choice_table(hp.per_choice(data, pred, 3)), table) < 1e-12
 
 
 def test_run_writes_tables_and_agrees_with_select(tmp_path):

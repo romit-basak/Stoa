@@ -222,9 +222,11 @@ def holdout_scores(
 ) -> tuple[pd.DataFrame, dict[str, float]]:
     """Each holdout precinct's error, uncalibrated and calibrated on 1-2 of its sensors.
 
-    Calibrating on k sensors: one scale from their first calibration_days of counts, applied
-    to the precinct's other sensors and scored on their later hours, averaged over every choice
-    of k sensors. The UniMelb edge is split at the Metro Tunnel opening (CLAUDE.md).
+    Calibrating on k sensors: one scale from their first calibration_days of counts within the
+    part being scored, applied to the precinct's other sensors and scored on their hours after
+    their own first calibration_days, averaged over every choice of k sensors. The UniMelb edge
+    is split at the Metro Tunnel opening (CLAUDE.md), so after the opening it is calibrated on
+    its first post-opening days. A choice with nothing to fit on keeps scale 1 and is logged.
     Returns the table and the uncalibrated scores of every holdout precinct row after the
     calibration windows (`log_mae_holdout`, `wape_holdout`).
     """
@@ -235,7 +237,8 @@ def holdout_scores(
     pred = candidates.predict(model, data.frame.matrix(idx))
     rows = data.frame.hourly.iloc[idx][["location_id"]].reset_index(drop=True)
     y, sensors, precinct = data.y[idx], data.sensors[idx], data.holdout[idx]
-    window = calibration_window(sensors, data.ts.iloc[idx], calibration_days)
+    ts = data.ts.iloc[idx]
+    window = calibration_window(sensors, ts, calibration_days)
     post = data.frame.hourly["post_metro_tunnel"].to_numpy(dtype=bool)[idx]
     out = []
     for name in sorted(set(precinct)):
@@ -245,14 +248,24 @@ def holdout_scores(
             parts = {"pre_metro_tunnel": in_p & ~post, "post_metro_tunnel": in_p & post}
         for part, mask in parts.items():
             ids = np.unique(sensors[mask])
+            # Each sensor's first calibration_days within this part.
+            cal = np.zeros(len(mask), dtype=bool)
+            cal[mask] = calibration_window(sensors[mask], ts[mask], calibration_days)
             for k in (0, 1, 2):
                 if k >= len(ids):
                     continue
                 scores = []
                 for chosen in itertools.combinations(ids, k):
-                    fit = mask & np.isin(sensors, chosen) & window
+                    fit = mask & np.isin(sensors, chosen) & cal
                     p_sum = float(pred[fit].sum())
                     scale = float(y[fit].sum()) / p_sum if k and p_sum > 0 else 1.0
+                    if k and p_sum <= 0:
+                        log.warning(
+                            "holdout %s %s: nothing to calibrate on for sensors %s; scale 1",
+                            name,
+                            part,
+                            list(chosen),
+                        )
                     m = mask & ~np.isin(sensors, chosen) & ~window
                     if m.any():
                         scores.append(score(rows[m], y[m], scale * pred[m]))

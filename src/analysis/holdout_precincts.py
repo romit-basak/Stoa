@@ -14,14 +14,10 @@ frame for a registered model and adds what the averages hide:
 
 The scoring is the repo's own: `select.holdout_scores` and `select.holdout_coverage` give the
 tables `select` logs, and `per_choice` repeats the loop in `holdout_scores` while keeping each
-choice. One rule differs: `per_choice` calibrates each part on the chosen sensors' first
-calibration days within that part, so the UniMelb edge after the Metro Tunnel opening is
-calibrated on its first post-opening days. `holdout_scores` takes each sensor's first days
-overall, which for that part are all before the opening, so it leaves the part uncalibrated
-(scale 1). The same change to `select.holdout_scores` is held on its own branch
-(romit/holdout-calibration-select) because editing select.py starts a retrain. Until it
-merges, `run` checks that the means of `per_choice` equal `holdout_scores` on the parts where
-the two rules agree, and writes the table from `per_choice`.
+choice. Both calibrate each part on the chosen sensors' first calibration days within that
+part, so the UniMelb edge after the Metro Tunnel opening is calibrated on its first
+post-opening days. `run` checks that the means of `per_choice` equal `holdout_scores`. Runs
+trained before this rule log that part uncalibrated (scale 1).
 
 The model comes from a release folder (`<DIR>/<variant>/model`, an MLflow pyfunc model as the
 API downloads it) or, without --release, from `models:/stoa-flow-<variant>@champion`.
@@ -84,23 +80,6 @@ def part_window(
     out = np.zeros(len(mask), dtype=bool)
     out[mask] = calibration_window(sensors[mask], ts[mask], calibration_days)
     return out
-
-
-def agreeing_parts(data: Data, calibration_days: float) -> set[tuple[str, str]]:
-    """The (precinct, period) parts where `per_choice` and `select.holdout_scores` calibrate
-    on the same rows: those whose sensors' first days within the part are their first days
-    overall. The UniMelb edge after the opening is the part where they differ."""
-    idx = named_rows(data)
-    sensors, precinct, ts = data.sensors[idx], data.holdout[idx], data.ts.iloc[idx]
-    window = calibration_window(sensors, ts, calibration_days)
-    post = data.frame.hourly["post_metro_tunnel"].to_numpy(dtype=bool)[idx]
-    same = set()
-    for name in sorted(set(precinct)):
-        for part, mask in parts(name, precinct == name, post).items():
-            cal = part_window(sensors, ts, mask, calibration_days)
-            if np.array_equal(cal, mask & window):
-                same.add((name, part))
-    return same
 
 
 def per_choice(data: Data, pred: np.ndarray, calibration_days: float) -> pd.DataFrame:
@@ -272,19 +251,13 @@ def load_bundle(variant: str, release: Path | None) -> FlowBundle:
     return mlflow.pyfunc.load_model(uri).unwrap_python_model()
 
 
-def parity_gap(
-    table: pd.DataFrame, logged: pd.DataFrame, same: set[tuple[str, str]]
-) -> float:
-    """Largest difference between `table` and `select.holdout_scores`'s table on the parts
-    in `same`, where the two calibrate on the same rows (infinite if their rows differ)."""
+def parity_gap(table: pd.DataFrame, logged: pd.DataFrame) -> float:
+    """Largest difference between `table` and `select.holdout_scores`'s table (infinite if
+    their rows differ)."""
     keys = ["precinct", "period", "calibrated_on"]
     cols = ["sensors", "log_mae", "wape"]
-
-    def pick(t: pd.DataFrame) -> pd.DataFrame:
-        keep = [(p, q) in same for p, q in zip(t["precinct"], t["period"])]
-        return t[keep].set_index(keys)[cols].astype(float)
-
-    a, b = pick(table), pick(logged)
+    a = table.set_index(keys)[cols].astype(float)
+    b = logged.set_index(keys)[cols].astype(float)
     if not a.index.equals(b.index):
         return float("inf")
     return float((a - b).abs().to_numpy().max()) if len(a) else 0.0
@@ -322,8 +295,7 @@ def run(
     )
     choices = per_choice(data, pred, calibration_days)
     table = choice_table(choices)
-    same = agreeing_parts(data, calibration_days)
-    gap = parity_gap(table, logged, same)
+    gap = parity_gap(table, logged)
     if gap > 1e-9:
         raise RuntimeError(f"{v}: per-choice means differ from holdout_scores by {gap}")
     frame = scored_frame(data, pred, low, high, calibration_days)

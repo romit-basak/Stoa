@@ -330,6 +330,18 @@ def test_holdout_scores(data, fcfg):
     assert 0 < holdout["wape_holdout"] < 1
 
 
+class Zeros:
+    def predict(self, x):
+        return np.zeros(len(x))
+
+
+def test_holdout_scores_log_a_part_with_nothing_to_calibrate_on(data, caplog):
+    with caplog.at_level("WARNING", logger="stoa.features"):
+        table, _ = select.holdout_scores(data, Zeros(), 3)
+    assert set(table["calibrated_on"]) == {0, 1}
+    assert "nothing to calibrate on" in caplog.text
+
+
 # --- gate -----------------------------------------------------------------------------------
 
 GATES = {

@@ -20,8 +20,9 @@ The runtime also answers the graph tools: walking routes between places under a 
 edits (scipy's Dijkstra on the stored graph with the edits applied, built once per edit
 list), where an entrance would join the network, and why the model predicted a number
 (LightGBM's own Tree SHAP, `pred_contrib`, on the run's feature rows, recomputed).
-Entrances are conserved like closures: an entrance changes how people spread, not how many
-come.
+Entrances and added paths are conserved like closures: they change how people spread, not how
+many come. Detected path candidates (src/models/segmentation) load from the site's
+`detected_paths.parquet` when it exists, for the map and for a planner to confirm one.
 """
 
 from __future__ import annotations
@@ -374,6 +375,8 @@ class FlowRuntime:
             ent = labels.get(r.entrance, r.entrance)
             if r.kind == "link":
                 names[r.segment_id] = f"new entrance link ({ent})"
+            elif r.kind == "path":
+                names[r.segment_id] = f"new path ({ent})"
             else:
                 part = "first" if r.part == 0 else "second"
                 names[r.segment_id] = (
@@ -399,6 +402,54 @@ class FlowRuntime:
             "link_m": float(link["length_m"]),
             "split": split,
         }
+
+    def path_preview(
+        self,
+        edits: Sequence[NetworkEdit],
+        line: Sequence[tuple[float, float]],
+        ref: str,
+    ) -> dict[str, Any]:
+        """Where a path along `line` would join the network after `edits`: its length and,
+        for each end in the line's order, the segment it joins (None for a free dead end),
+        that segment's label, the gap from the drawn end and whether it splits that segment.
+        Raises PathNotJoined (an EntranceTooFar) when neither end joins."""
+        state = self.network_state(
+            [*edits, NetworkEdit(kind="add_path", line=tuple(line), ref=ref)]
+        )
+        p = state.added.set_index("segment_id").loc[ref]
+        ends = []
+        for x in state.paths()[ref]:
+            joins = x["joins"]
+            parent = None
+            if joins is not None:
+                row = state.added.set_index("segment_id")
+                parent = row.loc[joins, "template"] if joins in row.index else joins
+            ends.append(
+                {
+                    "joins": joins,
+                    "joins_label": self.segment_label(parent) if parent else None,
+                    "gap_m": float(x["gap_m"]),
+                    "split": bool(x["split"]),
+                }
+            )
+        return {"length_m": float(p["length_m"]), "ends": ends}
+
+    def detected_paths(self) -> gpd.GeoDataFrame:
+        """The site's detected path candidates (src/models/segmentation vectorize), in WGS84:
+        candidate_id, length_m, mean_probability, model_version, imagery, imagery_date,
+        geometry. Empty when the site has none. These are model output for a planner to
+        check; nothing here adds one to a scenario."""
+        if getattr(self, "_detected", None) is None:
+            self._detected = load_detected_paths(self.site)
+        return self._detected
+
+    def detected_line(self, candidate_id: str) -> list[tuple[float, float]] | None:
+        """A detected candidate's line ([lon, lat] points), or None if there's no such id."""
+        d = self.detected_paths()
+        hit = d[d["candidate_id"] == candidate_id]
+        if hit.empty:
+            return None
+        return [(float(x), float(y)) for x, y, *_ in hit.geometry.iloc[0].coords]
 
     def new_geometries(self, edits: Sequence[NetworkEdit]) -> dict[str, Any]:
         """GeoJSON geometry (WGS84) of the new segments after the edits."""
@@ -590,8 +641,22 @@ class PointTooFar(ValueError):
 
 
 def edits_key(edits: Sequence[NetworkEdit]) -> tuple:
-    """A hashable key for an edit list (the caches)."""
-    return tuple((e.kind, tuple(e.segment_ids), e.point, e.ref) for e in edits)
+    """A hashable key for an edit list (the caches). A path's line is part of it: two paths
+    with the same ref but different lines are different networks."""
+    return tuple(
+        (
+            e.kind,
+            tuple(e.segment_ids),
+            e.point,
+            e.ref,
+            _line(getattr(e, "line", None)),
+        )
+        for e in edits
+    )
+
+
+def _line(line: Any) -> tuple[tuple[float, float], ...] | None:
+    return None if line is None else tuple(tuple(map(float, p)) for p in line)
 
 
 def engine_edits(edits: Sequence[NetworkEdit]) -> list[Any]:
@@ -604,6 +669,8 @@ def engine_edits(edits: Sequence[NetworkEdit]) -> list[Any]:
             point=getattr(e, "point", None),
             ref=getattr(e, "ref", None),
             label=getattr(e, "label", None),
+            line=_line(getattr(e, "line", None)),
+            candidate_id=getattr(e, "candidate_id", None),
         )
         for e in edits
     ]
@@ -619,8 +686,9 @@ def new_in_graph(edited: Any) -> set[str]:
 
 
 def with_new_segments(edited: Any, segment_ids: list[str]) -> list[str]:
-    """The ids to predict: a segment an entrance split is replaced by its open pieces, and
-    every entrance link in the network is added (a run should show the new link)."""
+    """The ids to predict: a segment an entrance or a path split is replaced by its open
+    pieces, and every entrance link and added path in the network is added (a run should
+    show them)."""
     split = getattr(edited, "split", {}) or {}
     new = new_in_graph(edited)
     if not split and not new:
@@ -633,9 +701,38 @@ def with_new_segments(edited: Any, segment_ids: list[str]) -> list[str]:
 
     out = [x for s in segment_ids for x in leaves(s) if x not in edited.closed]
     links = [
-        s for s in edited.added["segment_id"] if s in new and s.startswith("entrance-")
+        s
+        for s in edited.added["segment_id"]
+        if s in new and s.startswith(("entrance-", "path-"))
     ]
     return list(dict.fromkeys(out + links))
+
+
+DETECTED_COLUMNS = [
+    "candidate_id",
+    "length_m",
+    "mean_probability",
+    "model_version",
+    "imagery",
+    "imagery_date",
+    "geometry",
+]
+
+
+def load_detected_paths(site: str) -> gpd.GeoDataFrame:
+    """`<processed>/detected_paths.parquet` for the site, in WGS84, or an empty frame."""
+    from src.features.common import site_settings
+
+    path = site_settings(site).processed / "detected_paths.parquet"
+    if not path.exists():
+        return gpd.GeoDataFrame(
+            {c: [] for c in DETECTED_COLUMNS if c != "geometry"},
+            geometry=[],
+            crs=4326,
+        )
+    d = gpd.read_parquet(path)
+    keep = [c for c in DETECTED_COLUMNS if c in d.columns]
+    return d[keep].to_crs(4326).reset_index(drop=True)
 
 
 def walking_speed() -> float:

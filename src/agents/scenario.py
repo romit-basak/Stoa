@@ -14,8 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.event_spec import EventSpec
+from src.scenarios.new_ids import made_by
 
-ChangeKind = Literal["close", "reopen", "add_entrance", "event_fields", "adjustment"]
+ChangeKind = Literal[
+    "close", "reopen", "add_entrance", "add_path", "event_fields", "adjustment"
+]
+Line = tuple[tuple[float, float], ...]
 Status = Literal["pending", "confirmed", "rejected"]
 
 
@@ -29,23 +33,27 @@ class Change(BaseModel):
     payload: dict[str, Any] = Field(
         default={},
         description="The validated spec for event_fields and adjustment; point, label and "
-        "ref for add_entrance",
+        "ref for add_entrance; line, label, ref and candidate_id for add_path",
     )
     status: Status = "pending"
 
 
 class NetworkEdit(BaseModel):
-    """A confirmed close, reopen or added entrance, in the order confirmed (the closure
-    engine's Edit). An entrance has the point the user confirmed on the map ([lon, lat]), its
-    label and `ref`, its link's segment id (`entrance-<n>`)."""
+    """A confirmed close, reopen, added entrance or added path, in the order confirmed (the
+    closure engine's Edit). An entrance has the point the user confirmed on the map
+    ([lon, lat]), its label and `ref`, its link's segment id (`entrance-<n>`). A path has the
+    line the user drew or confirmed ([lon, lat] points), its label, `ref` (`path-<n>`) and,
+    for a detected path, the segmentation `candidate_id`."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal["close", "reopen", "add_entrance"]
+    kind: Literal["close", "reopen", "add_entrance", "add_path"]
     segment_ids: tuple[str, ...] = ()
     point: tuple[float, float] | None = None
     label: str | None = None
     ref: str | None = None
+    line: Line | None = None
+    candidate_id: str | None = None
 
 
 class Scenario(BaseModel):
@@ -84,6 +92,10 @@ class Scenario(BaseModel):
         """The added entrances, in the order confirmed."""
         return [e for e in self.edits if e.kind == "add_entrance"]
 
+    def paths(self) -> list[NetworkEdit]:
+        """The added paths, in the order confirmed."""
+        return [e for e in self.edits if e.kind == "add_path"]
+
     # The UI calls these; no tool does.
     def confirm(self, change_id: str, strength: str | None = None) -> Scenario:
         """Confirm a pending change. An adjustment needs the strength the user picked."""
@@ -113,6 +125,17 @@ class Scenario(BaseModel):
                     point=tuple(c.payload["point"]),
                     label=c.payload.get("label"),
                     ref=c.payload["ref"],
+                ),
+            ]
+        elif c.kind == "add_path":
+            update["edits"] = [
+                *self.edits,
+                NetworkEdit(
+                    kind="add_path",
+                    line=tuple(tuple(p) for p in c.payload["line"]),
+                    label=c.payload.get("label"),
+                    ref=c.payload["ref"],
+                    candidate_id=c.payload.get("candidate_id"),
                 ),
             ]
         elif c.kind == "event_fields":
@@ -157,20 +180,41 @@ class Scenario(BaseModel):
         edit = NetworkEdit(kind="add_entrance", point=point, label=label, ref=ref)
         return self.model_copy(update={"edits": [*self.edits, edit]})
 
+    def add_path(
+        self,
+        line: Line,
+        ref: str,
+        label: str | None = None,
+        candidate_id: str | None = None,
+    ) -> Scenario:
+        """A path the user drew on the map, or a detected one they picked: it applies at
+        once, because the user is its source."""
+        edit = NetworkEdit(
+            kind="add_path",
+            line=tuple(tuple(p) for p in line),
+            label=label,
+            ref=ref,
+            candidate_id=candidate_id,
+        )
+        return self.model_copy(update={"edits": [*self.edits, edit]})
+
     def remove_entrance(self, ref: str) -> Scenario:
-        """Undo an added entrance. The edit is dropped, and so are its new segments from any
-        later close or reopen; other edits keep their order."""
-        n = ref.removeprefix("entrance-")
+        """Undo an added entrance. The edit is dropped, and so are its new segments (its link
+        and the pieces it split, also when a later edit split them again) from any later
+        close or reopen; other edits keep their order."""
+        return self._remove_addition(ref)
 
-        def ours(s: str) -> bool:
-            return s == ref or s.endswith((f".e{n}a", f".e{n}b"))
+    def remove_path(self, ref: str) -> Scenario:
+        """Undo an added path, as remove_entrance undoes an entrance."""
+        return self._remove_addition(ref)
 
+    def _remove_addition(self, ref: str) -> Scenario:
         edits = []
         for e in self.edits:
             if e.ref == ref:
                 continue
-            ids = tuple(s for s in e.segment_ids if not ours(s))
-            if e.kind == "add_entrance" or ids:
+            ids = tuple(s for s in e.segment_ids if not made_by(s, ref))
+            if e.kind in ("add_entrance", "add_path") or ids:
                 edits.append(e.model_copy(update={"segment_ids": ids}))
         return self.model_copy(update={"edits": edits})
 

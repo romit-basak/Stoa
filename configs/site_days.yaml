@@ -1,0 +1,35 @@
+# Normal-day predictions for a served site (src/analysis/site_day.py): the flow model's hourly
+# prediction for every segment on chosen days, with maps, top segments and checks that need
+# no counts. For a demonstration site these are unvalidated transfer, never accuracy claims.
+neu_boston:
+  variant: portable
+  days:
+    # The first full week of classes (Northeastern teaching starts 2026-09-09).
+    teaching_tuesday: "2026-09-15"
+    saturday: "2026-09-19"
+  map_hours: [8, 12, 17, 22]
+  top_n: 20
+  # Top lists leave out indoor corridors and segments shorter than this (a 2 m connector
+  # inherits its neighbours' flow and would fill the list).
+  min_length_m: 10
+  # The campus extent (lon_min, lat_min, lon_max, lat_max), for a campus-only top list.
+  campus_box: [-71.095, 42.333, -71.082, 42.345]
+  # Places a busy list should include if the predictions are plausible: where each falls
+  # in the site's ranking of segments by daily total (percentile; 100 = busiest).
+  plausibility:
+    Huntington Avenue: {street: Huntington Avenue}
+    Forsyth Street: {street: Forsyth Street}
+    Columbus Avenue by Ruggles: {street: Columbus Avenue, near: way/29803203, radius_m: 250}
+    Centennial Common: {polygon: relation/2916010, buffer_m: 8}
+    Massachusetts Avenue: {street: Massachusetts Avenue}
+  # Night hours whose total is compared with the busiest hour's (local clock).
+  night_hours: [2, 3, 4]
+  # A rank comparison of hourly predicted flow near each gated station with MBTA gated
+  # entries by hour (docs/data_cards/mbta_gated_entries.md). Entries aren't segment counts;
+  # only the hourly shapes are compared.
+  gated_stations:
+    Ruggles: way/29803203
+    Massachusetts Avenue: way/29600101
+  station_radius_m: 120
+  # Days whose entries make the typical hourly profile, per day type.
+  mbta_days: ["2026-09-09", "2026-10-31"]

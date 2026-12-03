@@ -231,6 +231,8 @@ areas:
 # labels them as assumptions.
 forecast:
   transit_layer: data/interim/osm/{site}/transit.parquet
+  # Each site's own walking graph (the event spec names the site).
+  routing_edges: data/interim/osm/{site}/graph/routing_edges.parquet
   block_minutes: 5
   speed_mps: 1.3
   # Blocks start this long before gates open and run this long past the departures, so a

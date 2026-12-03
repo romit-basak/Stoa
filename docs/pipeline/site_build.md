@@ -26,6 +26,8 @@ Errors fail the task, so a broken table is never versioned: the columns and type
 
 Massachusetts Avenue and Ruggles Street lead angular choice, as expected for the campus edge.
 
+Rebuilt on 2 December 2026 with the Green Line E halts counted as tram stops (3 stops; segments unchanged). See `docs/data_cards/neu_boston.md`.
+
 ## NYC, 25 October 2026
 
 The transfer test needs features only at NYC DOT's 114 count locations, so the build is clipped (`sites.nyc.feature_mask` in `configs/features.yaml`). The extract keeps everything within 1.9 km of a count location: the 200 m mask radius, plus the largest metric radius (1,600 m), plus 100 m. A segment inside the mask therefore gets the same network metrics it would get from a city-wide graph. Segments in the mask are flagged `in_feature_mask`, and shade is computed only for them. NYC's DEM is USGS 3DEP at 10 m, fetched in tiles of at most 2,500 pixels a side.

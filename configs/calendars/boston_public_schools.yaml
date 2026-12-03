@@ -1,0 +1,26 @@
+# Boston Public Schools term dates, grades 1-12 (hand-maintained facts, inclusive), for the NEU
+# campus demonstration's school-term flag. Same shape as vic_school_terms.yaml: a term is a
+# stretch of school days between recesses. Single days off (Indigenous Peoples' Day, Veterans
+# Day, MLK Day, Good Friday, Memorial Day, Juneteenth) stay inside a term, as Victorian public
+# holidays do; the holidays calendar covers them.
+# Source: BPS SY26-27 District Calendar (reviewed 2026-03-23), the PDF read by hand on
+#   2026-12-02, linked from https://www.bostonpublicschools.org/district-calendar
+#   (https://www.bostonpublicschools.org/fs/resource-manager/view/c47a929d-df71-44c1-8c52-47f10e6202b6).
+# - Grades 1-12 start Tuesday 8 September 2026 (pre-K and kindergarten on 10 September).
+# - Thanksgiving Recess 26-27 November; winter recess 24 December 2026 to 1 January 2027,
+#   students return 5 January.
+# - February Recess 16-19 February after Presidents' Day (15th); students return 22 February.
+# - Spring Recess 20-23 April after Patriots' Day (19th); students return 26 April.
+# - Last day of school 22 June 2027, if no days are lost to cancellations.
+# `covers` is the published school year; outside it the served flag is missing, not false
+# (src/api/features.py).
+source: https://www.bostonpublicschools.org/district-calendar
+covers: [2026-07-01, 2027-06-30]
+terms:
+  2026:
+    - {start: 2026-09-08, end: 2026-11-25}
+    - {start: 2026-11-30, end: 2026-12-23}
+  2027:
+    - {start: 2027-01-05, end: 2027-02-12}
+    - {start: 2027-02-22, end: 2027-04-16}
+    - {start: 2027-04-26, end: 2027-06-22}

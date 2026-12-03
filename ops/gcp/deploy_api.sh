@@ -28,6 +28,8 @@
 # artifactregistry.writer, iam.serviceAccountUser on the runtime account, and read access to
 # the bucket's serving/ prefix. Settings: STOA_GCP_PROJECT, STOA_API_REGION, STOA_API_SERVICE,
 # STOA_SITE, STOA_SERVING_BUCKET, STOA_API_IMAGE; STOA_SMOKE_TOKEN for a private service.
+# Service size: STOA_API_CPU (default 4), STOA_API_MEMORY (8Gi), STOA_API_MIN_INSTANCES (0; set
+# 1 for a demo or grading window, so sessions and the warm cache survive idle time).
 #
 # Under GitHub Actions each value is also written to $GITHUB_OUTPUT as soon as it is known, so
 # the workflow's email and summary steps see how far a failed run got.
@@ -38,6 +40,9 @@ SERVICE=${STOA_API_SERVICE:-stoa-api}
 SITE=${STOA_SITE:-melbourne}
 BUCKET=${STOA_SERVING_BUCKET:-stoa-dvc-data}
 IMAGE=${STOA_API_IMAGE:-$REGION-docker.pkg.dev/$PROJECT/stoa/$SERVICE}
+CPU=${STOA_API_CPU:-4}
+MEMORY=${STOA_API_MEMORY:-8Gi}
+MIN_INSTANCES=${STOA_API_MIN_INSTANCES:-0}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
@@ -174,14 +179,22 @@ print(max(t, key=lambda x: x["percent"])["revisionName"])')
 fi
 out previous "$previous"
 say "deploying a revision ${previous:+without traffic (serving: $previous)}"
-# 1 vCPU / 2 GiB: the tables take ~600 MiB. min 0 keeps idle cost at zero (a cold start loads
-# in seconds); max 2 caps the bill on a public URL. --clear-env-vars: gcloud otherwise keeps
-# env vars set on the service earlier, which would override the image's settings; each
-# revision runs exactly what its image says.
+# Sized for the agent routes, from the measurements in docs/api/resource_use.md:
+# - 4 vCPU / 8 GiB: a closure or entrance recompute is parallel numba code (2-6 minutes on
+#   1-2 vCPU) and peaks at 3-4 GB; the tables and models alone take ~600 MiB;
+# - --timeout 900: a recompute plus any wait behind another one (one runs at a time per
+#   process, FlowRuntime.edited_tables);
+# - --concurrency 4: bounds that queue, so a fifth request goes to another instance;
+# - --session-affinity: agent sessions live in one instance's memory (best effort);
+# - min 0 keeps idle cost at zero unless STOA_API_MIN_INSTANCES says otherwise; max 2 caps
+#   the bill on a public URL.
+# --set-env-vars replaces every env var set on the service earlier (as --clear-env-vars did),
+# so each revision runs what its image says plus the thread counts, which follow --cpu.
 g run deploy "$SERVICE" --region "$REGION" --image "$tag" \
-  --cpu 1 --memory 2Gi --min-instances 0 --max-instances 2 --concurrency 8 \
-  --timeout 120 --cpu-boost --port 8080 --allow-unauthenticated \
-  --clear-env-vars \
+  --cpu "$CPU" --memory "$MEMORY" --min-instances "$MIN_INSTANCES" --max-instances 2 \
+  --concurrency 4 --timeout 900 --session-affinity --cpu-boost --port 8080 \
+  --allow-unauthenticated \
+  --set-env-vars "OMP_NUM_THREADS=$CPU,NUMBA_NUM_THREADS=$CPU" \
   --labels "stoa-release=$release,stoa-commit=$commit" \
   ${no_traffic[@]+"${no_traffic[@]}"} --quiet
 revision=$(describe --format='value(status.latestCreatedRevisionName)')

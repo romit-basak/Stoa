@@ -95,10 +95,17 @@ The current state, for the side panel:
   },
   "missing": ["gates", "arrival_modes"],
   "closed_segments": ["123456-0"],
-  "adjustments": [{"statement": "Flinders Lane is always packed after games", "strength": null}],
-  "pending_changes": []
+  "adjustments": [{"statement": "Flinders Lane is always packed after games", "strength": "moderate",
+                   "not_applied": null}],
+  "pending_changes": [],
+  "pending_adjustments": [
+    {"change_id": "chg-7", "statement": "The underpass is quiet after dark", "direction": "fewer",
+     "places": [{"index": 0, "mention": "The underpass", "segment_ids": null}]}
+  ]
 }
 ```
+
+`adjustments[].not_applied` says why a confirmed adjustment isn't applied to runs yet (its places aren't confirmed, or were confirmed as points), or is null. `pending_adjustments` lists each adjustment waiting for the user, with its places: a place with `segment_ids: null` still needs confirming on the map (below) before the user picks a strength.
 
 ## Confirming: what only the user does
 
@@ -114,6 +121,14 @@ The user confirmed where a mentioned place is:
 ```
 
 Instead of `place_id`, send `"point": [lon, lat]` for a spot the user clicked, or `"segment_ids": [...]` for segments they picked. Returns the scenario.
+
+For a place of a pending adjustment, add its `change_id` and use field `places` with the place's `index`:
+
+```json
+{"field": "places", "change_id": "chg-7", "index": 0, "segment_ids": ["123456-0", "123456-1"]}
+```
+
+An adjustment multiplies predictions on segments, so its places take `segment_ids` only (422 for a point or a place). Only a pending adjustment's places can be confirmed (409 after it's confirmed or rejected).
 
 ## Annotating the map: the user's own edits
 
@@ -158,8 +173,25 @@ A run or a comparison: every number the text may say, with the text it must say 
 
 Use `figure.text` wherever a number is shown, so the map, the table and the agent's text always agree.
 
+A run whose scenario has confirmed adjustments keeps the base figures and adds the adjusted ones beside them, only for the segments an adjustment changed ([adjustments.md](../agents/adjustments.md)):
+
+```json
+"figures": [
+  {"key": "total:123457-0", "value": 2410.0, "unit": "people", "text": "2,400", "segment_id": "123457-0"},
+  {"key": "adjusted_total:123457-0", "value": 2702.0, "unit": "people", "text": "2,700", "segment_id": "123457-0"},
+  {"key": "adjusted_peak:123457-0", "value": 610.4, "unit": "people per hour", "text": "610",
+   "segment_id": "123457-0", "hour": "2026-12-05T22:00:00"},
+  {"key": "adjustment_effect:1", "value": 32.0, "unit": "percent", "text": "+32%"}
+],
+"caveats": ["Planning guidance: predicted passersby, not a crowd-safety assessment.",
+            "The adjusted figures include your statement \"Flinders Lane is always packed after games\" at slight strength: +32% on the segments confirmed for it in the hours its conditions hold. …"],
+"labels": ["adjustment"]
+```
+
+`adjusted_peak_low` and `adjusted_peak_high` give the adjusted interval at the adjusted peak hour. Show the base and the adjusted figures as a labelled pair ("model" and "with your statement"), never the adjusted one alone.
+
 ### `GET /agent/sessions/{session_id}/bundles/{bundle_id}/geojson`
-The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, or `change` and `change_pct`), as `{"value", "text"}`.
+The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, with adjustments also `adjusted_total`, `adjusted_peak`, `adjusted_peak_low` and `adjusted_peak_high`, or `change` and `change_pct`), as `{"value", "text"}`.
 
 ### `POST /agent/sessions/{session_id}/run`
 A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments). It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
@@ -275,7 +307,7 @@ The scenario's new segments as GeoJSON, for drawing the links:
 
 These come from the project's core rules, and the API depends on the UI keeping them:
 1. **Nothing the agent proposes applies until the user confirms it.** Only the confirm buttons call `/confirm`. Never confirm automatically, and that includes a pre-selected place.
-2. **The user picks an adjustment's strength** from slight, moderate or strong. Don't pre-fill it.
+2. **The user picks an adjustment's strength** from slight, moderate or strong. Don't pre-fill it. Show the adjusted figures only beside the base ones, labelled as the user's statement.
 3. **Show every caveat in the bundle with the results,** and keep the wording: planning guidance, not a safety assessment. Don't add wording like "safe", "guaranteed" or "capacity OK".
 4. **Show sources.** A default or public-data value is labelled as such, never shown as if the user said it.
 5. **Ambiguous places go to the map.** If the user types a place, the agent asks; the dashboard never picks the first search result silently.

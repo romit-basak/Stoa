@@ -3,7 +3,8 @@ closure engine (src/scenarios/closures.py).
 
 Predictions are made exactly as the API makes them (src/api/features.py build_features, then
 the model). With confirmed closures, the closure engine first recomputes the network features
-they change; the closed segments themselves are reported as closed, not predicted.
+they change; the closed segments themselves are reported as closed, not predicted. Confirmed
+adjustments are applied last, beside the base figures (src/agents/adjust.py).
 
 Trips are conserved around a closure (configs/agents.yaml, `closures.conserve_trips`). The flow
 model predicts each segment from its surroundings and doesn't keep the number of trips fixed:
@@ -35,6 +36,8 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+from src.agents.adjustment_spec import AdjustmentSpec
+from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
 from src.ingest.common import REPO_ROOT
@@ -164,6 +167,45 @@ class FlowRuntime:
         )
 
     def predict(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+        adjustments: Sequence[AdjustmentSpec] = (),
+        event: EventSpec | None = None,
+    ) -> pd.DataFrame:
+        """The base predictions; with adjustments, also the adjusted columns beside them
+        (src/agents/adjust.py apply), applied after any trip conservation."""
+        pred = self._predict_edited(edits, segment_ids, hours)
+        if not adjustments:
+            return pred
+        from src.agents.adjust import apply
+
+        return apply(pred, self.hour_context(hours), adjustments, event)
+
+    def hour_context(self, hours: list[pd.Timestamp]) -> pd.DataFrame:
+        """Sun elevation, precipitation and temperature per hour, the values the model reads
+        for those hours (adjust.HOUR_CONTEXT), indexed by the naive local hour."""
+        from src.api.features import localize
+        from src.features import counts_hourly as ch
+
+        t = self.tables
+        cfg = t.fcfg["counts_hourly"]
+        times = localize(hours, t.timezone)
+        sun = ch.time_features(times, t.holidays, t.school, t.uni, t.center, cfg)
+        wx = ch.weather_for_counts(
+            times["ts_utc"], self._weather_for(hours), cfg["weather_interval_vars"]
+        ).reindex(columns=["wx_precipitation", "wx_temperature_2m"])
+        return pd.DataFrame(
+            {
+                "sun_elevation_deg": sun["sun_elevation_deg"].to_numpy(float),
+                "precipitation_mm": wx["wx_precipitation"].to_numpy(float),
+                "temperature_c": wx["wx_temperature_2m"].to_numpy(float),
+            },
+            index=pd.DatetimeIndex(hours),
+        )
+
+    def _predict_edited(
         self,
         edits: Sequence[NetworkEdit],
         segment_ids: list[str],

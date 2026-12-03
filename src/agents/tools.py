@@ -32,8 +32,10 @@ from typing import Any, Literal, Protocol
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from src.agents.adjust import effects_table, not_applicable
 from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
 from src.agents.bundle import (
+    ADJUSTMENTS_NOT_DERIVED,
     AMENITY_CAVEAT,
     CLOSURE_CAVEAT,
     ENTRANCE_CAVEAT,
@@ -42,6 +44,8 @@ from src.agents.bundle import (
     Bundle,
     Figure,
     PlaceRef,
+    adjustment_caveat,
+    adjustment_not_applied,
     count_text,
     distance_text,
     effect_text,
@@ -76,8 +80,15 @@ class Runtime(Protocol):
         edits: Sequence[NetworkEdit],
         segment_ids: list[str],
         hours: list[pd.Timestamp],
+        adjustments: Sequence[AdjustmentSpec] = (),
+        event: EventSpec | None = None,
     ) -> pd.DataFrame:
-        """segment_id, hour (naive local), predicted, lower, upper for every open segment."""
+        """segment_id, hour (naive local), predicted, lower, upper for every open segment.
+
+        With adjustments (only passed when there are some to apply), also adjusted,
+        adjusted_lower, adjusted_upper and applies_<i> per adjustment, as
+        src/agents/adjust.py apply returns them; the base columns stay the model's own.
+        """
         ...
 
     def find_places(self, query: PlaceQuery) -> list[dict[str, Any]]:
@@ -301,7 +312,12 @@ def get_scenario(session: Session, a: GetScenario) -> dict[str, Any]:
             for e in s.entrances()
         ],
         "adjustments": [
-            {"statement": x.statement, "strength": x.strength} for x in s.adjustments
+            {
+                "statement": x.statement,
+                "strength": x.strength,
+                "not_applied": not_applicable(x),
+            }
+            for x in s.adjustments
         ],
         "pending_changes": [
             {"change_id": c.change_id, "kind": c.kind, "summary": c.summary}
@@ -437,8 +453,10 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     hours = [start + pd.Timedelta(hours=h) for h in range(a.from_hour, a.to_hour)]
     closed = s.closed()
     open_ids = [x for x in a.segment_ids if x not in closed]
+    use, adj_notes = usable_adjustments(s.adjustments)
+    kw = {"adjustments": [x for _, x in use], "event": s.event} if use else {}
     pred = (
-        session.runtime.predict(s.edits, open_ids, hours)
+        session.runtime.predict(s.edits, open_ids, hours, **kw)
         if open_ids
         else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
     )
@@ -472,6 +490,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
                     ("peak_high", "upper"),
                 )
             ),
+            *adjusted_figures(seg, g),
         ]
         places.append(
             PlaceRef(
@@ -494,10 +513,11 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
         caveats.append(ENTRANCE_CAVEAT)
         labels.append("entrance")
     if s.adjustments:
-        # The effect table isn't derived yet (configs/agents.yaml adjustments.effects).
-        caveats.append(
-            "Local-knowledge adjustments aren't applied to these numbers yet."
-        )
+        notes, effects = adjustment_notes(use, pred)
+        caveats += adj_notes + notes
+        figures += effects
+        if effects:
+            labels.append("adjustment")
     if s.event is not None:
         caveats.append("The event's own crowd isn't included in these numbers yet.")
     bundle = Bundle(
@@ -515,6 +535,97 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     session.run_edits[bundle.bundle_id] = list(s.edits)
     session.register(bundle.bundle_id, *(p.ref for p in places))
     return bundle.model_dump(mode="json")
+
+
+def usable_adjustments(
+    adjustments: Sequence[AdjustmentSpec],
+) -> tuple[list[tuple[int, AdjustmentSpec]], list[str]]:
+    """The scenario's adjustments a run can apply, with their positions, and a caveat for
+    each one it can't. Without a derived effect table none applies (EffectTableMissing)."""
+    if not adjustments:
+        return [], []
+    if effects_table() is None:
+        return [], [ADJUSTMENTS_NOT_DERIVED]
+    use, notes = [], []
+    for i, adj in enumerate(adjustments):
+        reason = not_applicable(adj)
+        if reason:
+            notes.append(adjustment_not_applied(adj.statement, reason))
+        else:
+            use.append((i, adj))
+    return use, notes
+
+
+def adjusted_figures(seg: str, g: pd.DataFrame) -> list[Figure]:
+    """A segment's adjusted total and peak, beside its base figures, when an adjustment
+    changed any of its hours."""
+    if "adjusted" not in g or (g["adjusted"] == g["predicted"]).all():
+        return []
+    peak = g.loc[g["adjusted"].idxmax()]
+    hour = pd.Timestamp(peak["hour"]).isoformat()
+    total = float(g["adjusted"].sum())
+    return [
+        Figure(
+            key=f"adjusted_total:{seg}",
+            value=total,
+            unit="people",
+            text=count_text(total),
+            segment_id=seg,
+        ),
+        *(
+            Figure(
+                key=f"{k}:{seg}",
+                value=float(peak[col]),
+                unit="people per hour",
+                text=count_text(float(peak[col])),
+                segment_id=seg,
+                hour=hour,
+            )
+            for k, col in (
+                ("adjusted_peak", "adjusted"),
+                ("adjusted_peak_low", "adjusted_lower"),
+                ("adjusted_peak_high", "adjusted_upper"),
+            )
+        ),
+    ]
+
+
+def adjustment_notes(
+    use: list[tuple[int, AdjustmentSpec]], pred: pd.DataFrame
+) -> tuple[list[str], list[Figure]]:
+    """A caveat per applied adjustment, and its effect as a figure (adjustment_effect:<n>,
+    n counting the scenario's adjustments from 1)."""
+    notes: list[str] = []
+    figures: list[Figure] = []
+    for j, (i, adj) in enumerate(use):
+        col = f"applies_{j}"
+        if col not in pred or not pred[col].any():
+            notes.append(
+                adjustment_not_applied(
+                    adj.statement,
+                    "none of its segments are in this run, or its conditions don't hold "
+                    "in these hours",
+                )
+            )
+            continue
+        pct = 100 * (adj.effect() - 1)
+        figures.append(
+            Figure(
+                key=f"adjustment_effect:{i + 1}",
+                value=pct,
+                unit="percent",
+                text=percent_text(pct),
+            )
+        )
+        notes.append(
+            adjustment_caveat(
+                adj.statement,
+                str(adj.strength),
+                percent_text(pct),
+                adj.conditions is not None,
+            )
+        )
+    return notes, figures
 
 
 def compare(session: Session, a: Compare) -> dict[str, Any]:

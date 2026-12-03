@@ -24,7 +24,7 @@ Every check is in `tools.call`, so the orchestrator doesn't repeat any:
 | `edit_graph(scenario_id, action, segment_ids, point_id)` | Proposes closing or reopening segments (`segment_ids`), or adding an entrance (`add_entrance`) at a point the user confirmed on the map (`point_id`) | Pending until confirmed |
 | `set_event_fields(scenario_id, fields)` | Proposes event details from the user's words (`EventExtraction`) | Pending until confirmed |
 | `propose_adjustment(scenario_id, adjustment)` | Drafts an adjustment (`AdjustmentExtraction`); the user picks its strength | Pending until confirmed |
-| `run_prediction(scenario_id, segment_ids, date, from_hour, to_hour)` | The flow model on the scenario's confirmed closures; returns a bundle | No |
+| `run_prediction(scenario_id, segment_ids, date, from_hour, to_hour)` | The flow model on the scenario's confirmed closures, with its confirmed adjustments beside the base; returns a bundle | No |
 | `compare(before, after)` | Differences between two runs over the same hours; returns a bundle. The UI has the same as `POST /agent/sessions/{id}/compare` | No |
 | `query_graph(scenario_id, origin, destination)` | The walking route between two places the session knows, under the scenario's confirmed edits: length, walking time, the streets it uses, whether they're connected, and the route without the edits with the detour or shortcut. Returns a `route` bundle. The UI has `POST /agent/sessions/{id}/route` | No |
 | `explain(bundle_id, segment_id, hour)` | Why the model predicted what it did for one segment and hour of a run: the effect of each feature family. Returns an `explanation` bundle. The UI has `POST /agent/sessions/{id}/explain` | No |
@@ -57,6 +57,8 @@ A route's ends (`origin`, `destination`) are IDs the session already knows: a se
 | Bundle | Key | Unit | Text |
 |---|---|---|---|
 | prediction | `total:<segment>`, `peak:<segment>`, `peak_low:<segment>`, `peak_high:<segment>` | people, people per hour | `1,200` |
+| prediction, with adjustments | `adjusted_total:<segment>`, `adjusted_peak:<segment>`, `adjusted_peak_low:<segment>`, `adjusted_peak_high:<segment>` (beside the base figures, only for segments an adjustment changed) | people, people per hour | `1,200` |
+| prediction, with adjustments | `adjustment_effect:<n>` (the n-th applied adjustment's multiplier as a change) | percent | `+32%` |
 | comparison | `change:<segment>`, `change_pct:<segment>` | people, percent | `150`, `+50%` |
 | route | `route_m`, `walk_min` (under the scenario) | metres, minutes | `450 m`, `1.4 km`; `6 min`, `under a minute` |
 | route | `route_m:unedited`, `walk_min:unedited` (without the scenario's edits; only when it has some) | metres, minutes | as above |
@@ -66,8 +68,8 @@ A route's ends (`origin`, `destination`) are IDs the session already knows: a se
 
   Distances are rounded to whole metres under 10, fives under 100, tens under 1,000, and then to 0.1 km (`bundle.distance_text`); minutes to whole minutes (`bundle.minutes_text`); effects to whole percent under 10% and fives above, or a factor once it doubles (`bundle.effect_text`). An effect's `text` is a phrase, and the number in it is what the narration quotes.
 - `places`: every place the narration may name, by `label`. Kinds: `segment`; `closed_segment` (closed, no figures); `new_segment` (an entrance's link or a piece of a path it split, e.g. "new entrance link (Station gate)"); `street` (a named street a route uses, by name only, e.g. "Degraves Street"); `place` (a route's end: a confirmed or found place, or a map point);
-- `caveats`: text the narration must include. The planning caveat (core rule 7) is always there. The closure caveat is added when the scenario has closures, and notes are added when adjustments or the event's own crowd aren't included yet;
-- `labels`: kinds of content that need labelled wording: `closure`, `entrance`, `route`, `explanation`, `amenity`;
+- `caveats`: text the narration must include. The planning caveat (core rule 7) is always there. The closure caveat is added when the scenario has closures, one caveat per applied adjustment (its statement, strength and percentage), a note for each adjustment that isn't applied and why, and a note when the event's own crowd isn't included yet;
+- `labels`: kinds of content that need labelled wording: `closure`, `entrance`, `adjustment`, `route`, `explanation`, `amenity`;
 - `model`: the model that made the numbers, e.g. `stoa-flow-rich v4`, or `walking network (OpenStreetMap)` for a route;
 - `detail`: structured content with nothing to narrate: a route's segment IDs (with and without the edits), its streets in order and how far each end was snapped; an explanation's families with their top features.
 
@@ -78,3 +80,17 @@ The grounding check passes a narration only if every number in it matches a figu
 ## Runs
 
 `run_prediction` makes predictions exactly as the API does (`src/api/features.py`, then the model). With confirmed closures, the closure engine (`src/scenarios/closures.py`, branch `romit/closure-engine`) first recomputes the network features they change. The closed segments themselves are reported as closed, not predicted. Trips are kept fixed around a closure: each hour, the open segments within 400 m whose features it changed are scaled so the area's total stays at its base total, as a labelled assumption (`configs/agents.yaml`, `closures`; method and numbers in `docs/features/closures.md`). The recomputed tables are cached per edit list, so only the first run with a given set of closures takes about 35 s. `FlowRuntime` (`src/agents/runtime.py`) is the real runtime; the tests use a fake one.
+
+### Adjustments in a run
+
+Confirmed adjustments are applied after the closures (method and numbers in [adjustments.md](adjustments.md)). `run_prediction` passes the ones that are ready (strength picked, every place confirmed as segments) to `Runtime.predict` with the scenario's event; the protocol's `adjustments` and `event` arguments are passed only when there is something to apply. `FlowRuntime.predict` makes the base predictions, then `src/agents/adjust.py` multiplies the prediction and its interval on each adjustment's segments, in the hours its conditions hold, by the table's multiplier for its direction and strength (`configs/agents.yaml`, `adjustments.effects`). The base figures stay the model's own (core rule 11), and the bundle adds per changed segment:
+
+| Key | Unit | What |
+|---|---|---|
+| `adjusted_total:<segment>` | people | The adjusted sum over the run's hours |
+| `adjusted_peak:<segment>` | people per hour | The adjusted series' peak, with its own `hour` |
+| `adjusted_peak_low`, `adjusted_peak_high` | people per hour | The adjusted interval at that hour |
+| `adjustment_effect:<n>` | percent | The multiplier of the scenario's n-th adjustment (from 1), e.g. `+32%` |
+
+A bundle with applied adjustments has the label `adjustment` and a caveat per adjustment naming its statement, its strength and the percentage. An adjustment that isn't ready, or that touches none of the run's segments and hours, gets a caveat saying so instead. Without a derived effect table nothing is applied and the caveat says the sizes haven't been derived yet. `get_scenario` lists each adjustment with `not_applied`: why it can't be applied yet, or null. `compare` still compares the base totals.
+

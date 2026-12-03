@@ -6,8 +6,16 @@ from typing import ClassVar
 import pandas as pd
 import pytest
 
-from src.agents import tools
-from src.agents.bundle import CLOSURE_CAVEAT, PLANNING_CAVEAT, count_text, round_count
+from src.agents import adjust, tools
+from src.agents.adjustment_spec import AdjustmentSpec
+from src.agents.bundle import (
+    ADJUSTMENTS_NOT_DERIVED,
+    CLOSURE_CAVEAT,
+    PLANNING_CAVEAT,
+    count_text,
+    round_count,
+)
+from src.agents.places import ConfirmedPlace
 
 TEXT = "We're closing the Bourke Street footpath for a festival on Saturday"
 
@@ -27,7 +35,7 @@ class FakeRuntime:
             "b": "Little Bourke Street (footway)",
         }.get(s, f"unnamed footway {s}")
 
-    def predict(self, edits, segment_ids, hours):
+    def predict(self, edits, segment_ids, hours, adjustments=(), event=None):
         closed = sum(e.kind == "close" for e in edits) - sum(
             e.kind == "reopen" for e in edits
         )
@@ -44,7 +52,21 @@ class FakeRuntime:
                         "upper": p * 1.4,
                     }
                 )
-        return pd.DataFrame(rows)
+        pred = pd.DataFrame(rows)
+        if not adjustments:
+            return pred
+        # Daylight from 6 to 20, dry, 20 degrees.
+        ctx = pd.DataFrame(
+            {
+                "sun_elevation_deg": [
+                    30.0 if 6 <= h.hour < 20 else -20.0 for h in hours
+                ],
+                "precipitation_mm": 0.0,
+                "temperature_c": 20.0,
+            },
+            index=pd.DatetimeIndex(hours),
+        )
+        return adjust.apply(pred, ctx, adjustments, event)
 
     def find_places(self, query):
         return [
@@ -245,3 +267,118 @@ def test_event_fields_are_named_in_plain_words():
     assert tools.event_fields_text(ex) == (
         "the start time, the crowd size and how people arrive"
     )
+
+
+# --------------------------------------------------------------------------------------------
+# Adjustments
+# --------------------------------------------------------------------------------------------
+
+ADJ_TEXT = "Bourke Street is always packed in the morning"
+
+
+def u(value, evidence):
+    return {"value": value, "source": "user_text", "evidence": evidence}
+
+
+def propose(s, sid, conditions=None):
+    s.start_turn(ADJ_TEXT)
+    adjustment = {
+        "statement": ADJ_TEXT,
+        "places": [u({"mention": "Bourke Street", "kind": "street"}, "Bourke Street")],
+        "direction": u("more", "packed"),
+    }
+    if conditions is not None:
+        adjustment["conditions"] = conditions
+    r = tools.call(
+        s, "propose_adjustment", {"scenario_id": sid, "adjustment": adjustment}
+    )
+    assert r.ok, r.error
+    return r.data["change_id"]
+
+
+def confirm_place(session, sid, cid, segments=("a",)):
+    """What the UI does when the user confirms the place on the map."""
+    scn = session.scenarios[sid]
+    spec = AdjustmentSpec.model_validate(scn.change(cid).payload)
+    spec = spec.confirm(0, ConfirmedPlace(label="Bourke Street", segment_ids=segments))
+    session.scenarios[sid] = scn.update_pending(cid, spec.model_dump(mode="json"))
+
+
+def figures(bundle):
+    return {f["key"]: f for f in bundle["figures"]}
+
+
+def test_a_confirmed_adjustment_adds_adjusted_figures_beside_the_base(session):
+    s, sid = session
+    cid = propose(s, sid)
+    confirm_place(s, sid, cid)
+    s.confirm(sid, cid, strength="moderate")
+    r = run(s, sid)
+    assert r.ok, r.error
+    f = figures(r.data)
+    m = adjust.effects_table()["more"]["moderate"]
+    # The base stays the model's; the adjusted figures sit beside it.
+    assert f["total:a"]["value"] == 100 + 101 + 102
+    assert f["adjusted_total:a"]["value"] == pytest.approx(m * (100 + 101 + 102))
+    assert f["adjusted_peak:a"]["value"] == pytest.approx(m * 102)
+    assert f["adjusted_peak_high:a"]["value"] == pytest.approx(m * 102 * 1.4)
+    assert "adjusted_total:b" not in f  # b isn't in the statement
+    assert f["adjustment_effect:1"]["text"] == f"+{100 * (m - 1):.0f}%"
+    assert "adjustment" in r.data["labels"]
+    caveat = [c for c in r.data["caveats"] if ADJ_TEXT in c]
+    assert len(caveat) == 1 and "moderate" in caveat[0]
+    assert f["adjustment_effect:1"]["text"] in caveat[0]
+    assert not any("aren't applied" in c for c in r.data["caveats"])
+
+
+def test_an_adjustment_applies_only_in_the_hours_its_conditions_hold(session):
+    s, sid = session
+    cid = propose(s, sid, conditions=u({"hours": [9, 10]}, "in the morning"))
+    confirm_place(s, sid, cid)
+    s.confirm(sid, cid, strength="slight")
+    r = run(s, sid)  # 8, 9 and 10 o'clock
+    f = figures(r.data)
+    m = adjust.effects_table()["more"]["slight"]
+    assert f["adjusted_total:a"]["value"] == pytest.approx(100 + m * 101 + 102)
+    assert "in the hours its conditions hold" in " ".join(r.data["caveats"])
+
+
+def test_an_adjustment_without_confirmed_places_is_not_applied(session):
+    s, sid = session
+    cid = propose(s, sid)
+    s.confirm(sid, cid, strength="strong")
+    r = run(s, sid)
+    assert r.ok
+    assert not any(k.startswith("adjusted") for k in figures(r.data))
+    assert "adjustment" not in r.data["labels"]
+    assert any("places aren't confirmed" in c for c in r.data["caveats"])
+
+
+def test_an_adjustment_outside_the_run_says_so(session):
+    s, sid = session
+    cid = propose(s, sid)
+    confirm_place(s, sid, cid, segments=("c",))
+    s.confirm(sid, cid, strength="strong")
+    r = run(s, sid)  # a and b only
+    assert not any(k.startswith("adjust") for k in figures(r.data))
+    assert any("none of its segments" in c for c in r.data["caveats"])
+
+
+def test_without_an_effect_table_runs_refuse_adjustments_cleanly(session, monkeypatch):
+    s, sid = session
+    cid = propose(s, sid)
+    confirm_place(s, sid, cid)
+    s.confirm(sid, cid, strength="moderate")
+    monkeypatch.setattr(tools, "effects_table", lambda: None)
+    r = run(s, sid)
+    assert r.ok
+    assert ADJUSTMENTS_NOT_DERIVED in r.data["caveats"]
+    assert not any(k.startswith("adjust") for k in figures(r.data))
+
+
+def test_get_scenario_says_why_an_adjustment_isnt_applied(session):
+    s, sid = session
+    cid = propose(s, sid)
+    s.confirm(sid, cid, strength="slight")
+    r = tools.call(s, "get_scenario", {"scenario_id": sid})
+    assert "confirmed" in r.data["adjustments"][0]["not_applied"]

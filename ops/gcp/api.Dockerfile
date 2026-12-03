@@ -36,15 +36,33 @@ COPY release/release.json serving/release.json
 
 ARG STOA_RELEASE
 ARG STOA_COMMIT
+# numba (the scenario engine's network kernels, docs/api/resource_use.md):
+# - NUMBA_CACHE_DIR: compiled kernels go here, in a directory the API's user owns, and the
+#   warm-up below fills it, so a new instance doesn't compile on its first closure;
+# - NUMBA_CPU_NAME=generic: the cache is keyed on the CPU, so it is built for a generic one
+#   at build time and used as such at run time, whatever CPU Cloud Run lands on;
+# - NUMBA_THREADING_LAYER=omp: libgomp1 is installed above; failing loudly beats falling
+#   back to the workqueue layer. OMP_NUM_THREADS and NUMBA_NUM_THREADS are set per deploy
+#   to the vCPU count (ops/gcp/deploy_api.sh).
 ENV STOA_RELEASE=${STOA_RELEASE} \
     STOA_COMMIT=${STOA_COMMIT} \
     STOA_MODEL_URI_RICH=/app/serving/rich \
     STOA_MODEL_URI_PORTABLE=/app/serving/portable \
     MLFLOW_DISABLE_AGENT_HINT=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8080
+    PORT=8080 \
+    NUMBA_CACHE_DIR=/app/.numba-cache \
+    NUMBA_CPU_NAME=generic \
+    NUMBA_THREADING_LAYER=omp
 
-RUN useradd --create-home stoa
+RUN useradd --create-home stoa \
+    && mkdir -p /app/.numba-cache \
+    && chown stoa /app/.numba-cache
 USER stoa
+# One closure and one added entrance on the release's own tables (src/api/warmup.py): it
+# compiles the kernels into the cache and fails the build if the release lacks a table the
+# agent routes read. It runs after the last COPY because numba checks each source file's
+# modification time against the cache.
+RUN python -m src.api.warmup
 EXPOSE 8080
 CMD ["sh", "-c", "exec uvicorn src.api.app:app --host 0.0.0.0 --port ${PORT}"]

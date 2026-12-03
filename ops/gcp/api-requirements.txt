@@ -12,3 +12,12 @@ pyyaml>=6
 requests>=2.31
 holidays==0.105
 numpy
+# The agent routes (src/api/agent_routes.py): the scenario engine's network metrics are numba
+# kernels (src/scenarios/closures.py, src/features/network_metrics.py), the walker forecast
+# routes on networkx graphs, and the engine's surroundings import rasterio. Pinned to the
+# tested versions in requirements.txt, since the image compiles and caches numba's kernels at
+# build time (ops/gcp/api.Dockerfile). All BSD-licensed.
+numba==0.68.0
+llvmlite==0.50.0
+networkx==3.6.1
+rasterio==1.4.4

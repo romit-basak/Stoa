@@ -1,0 +1,22 @@
+# Melbourne store-siting case study (docs/case_studies/melbourne_store_siting.md), run by
+# python -m src.viewshed.case_study --config configs/case_studies/melbourne_store_siting.yaml
+# Each candidate's point is a face point of the melbourne_cbd links, picked on the named
+# frontage facing the named way, so the comparison snaps to it exactly.
+site: melbourne
+variant: rich
+# A Sunday-to-Saturday week with archive weather, counts at 98 sensors, no public holiday and
+# no logged event (Melbourne Cup was 3 November, Halloween 31 October).
+week_start: "2026-11-08"
+candidates:
+  - {label: "Bourke St Mall, north side", kind: main-street mall, lon: 144.965137, lat: -37.813539}
+  - {label: "Degraves St, west side", kind: busy lane, lon: 144.9658313, lat: -37.8175072}
+  - {label: "Block Arcade, Collins St entrance", kind: arcade entrance, lon: 144.9647081, lat: -37.8158909}
+  - {label: "Little Collins St, north side", kind: side street, lon: 144.961455, lat: -37.815823}
+  - {label: "Guildford Lane, south side", kind: quiet lane, lon: 144.9600036, lat: -37.8113222}
+  - {label: "Swanston St, east side at Little Collins St", kind: at a sensor, lon: 144.9660307, lat: -37.8141387}
+sensitivity:
+  cutoff_m: [40, 80, 120]
+  face_height_m: [2.0, 3.0, 5.0]
+  cone_deg: [45, 60, 90, null]       # null: direction ignored
+  half_distance_m: [10, 25, 50, null]  # null: no distance discount
+  split: [measured, even]

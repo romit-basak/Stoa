@@ -25,6 +25,10 @@ jobs:
           pip install -r requirements.txt
           pip install --no-deps -e .
 
+      # The viewshed extra, as the CPU wheel, so the engine's tests run (they skip without it).
+      - name: Install the viewshed engine's torch (CPU)
+        run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+
       - name: Lint
         run: |
           ruff check src tests dags

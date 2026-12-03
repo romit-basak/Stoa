@@ -723,6 +723,20 @@ The NEU Boston case study ([docs/case_studies/neu_boston.md](docs/case_studies/n
 .venv/bin/python -m src.simulation.campus_event --config fall_fest_2026 --model-uri <portable model>   # Fall Fest walkers over the grid (~20 s)
 ```
 
+Path segmentation for the NEU campus (needs the `segmentation` extra, in a separate environment: with torch installed, the flow-model tests crash on macOS). The full sequence for the final model, with timings, is in [docs/models/segmentation.md](docs/models/segmentation.md) ("Reproducing the final model"):
+
+```bash
+.venv/bin/python -m src.models.segmentation.prepare --naip            # mosaic at 30 cm, OSM labels, block splits (~2 min)
+.venv/bin/python -m src.models.segmentation.extra_imagery             # 12 more MassGIS tiles for the wider area (227 MB)
+.venv/bin/python -m src.models.segmentation.prepare --site boston_ext # the 20-tile grid
+.venv/bin/python -m src.models.segmentation.baseline                  # per-pixel LightGBM baseline, own process (~27 min)
+.venv/bin/python -m src.models.segmentation.train --site boston_ext --seed 0   # U-Net on MPS (~30 min); seeds 1, 2
+.venv/bin/python -m src.models.segmentation.evaluate --site boston_ext        # held-out blocks; --ensemble ... --as NAME averages seeds
+.venv/bin/python -m src.models.segmentation.vectorize --model NAME --threshold T # candidates -> detected_paths.parquet
+.venv/bin/python -m src.models.segmentation.augment                   # separate graph copy with unconfirmed candidates
+.venv/bin/python -m src.models.segmentation.audit                     # crops of the top held-out candidates for a visual check
+```
+
 Outputs go to `data/interim/osm/<site>/` (GeoParquet layers and the graph) and `data/processed/features/<site>/`:
 - `counts_hourly.parquet` is the hourly training table, one row per sensor and hour. [docs/features/counts_hourly.md](docs/features/counts_hourly.md) explains it, including how it handles daylight saving.
 - `sensor_osm_features.parquet` joins onto the counts on `location_id`. Columns and caveats: [docs/features/osm_features.md](docs/features/osm_features.md).
@@ -854,7 +868,9 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 - Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
 - Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 
-**Planned:** path segmentation for the NEU campus, an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
+- Path segmentation (NEU campus): a U-Net trained from scratch on OSM-derived labels over MassGIS 2025 leaf-off imagery, evaluated on held-out blocks, with detected paths written as unconfirmed candidates and an augmented graph copy. The informal-path recall criterion (>= 0.7) is not met (0.45); the default graph stays OSM-only ([docs/models/segmentation.md](docs/models/segmentation.md)).
+
+**Planned:** an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
 
 ## Ground rules
 

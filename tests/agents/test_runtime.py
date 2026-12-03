@@ -415,3 +415,25 @@ def test_detected_paths_load_in_wgs84_or_come_back_empty(tmp_path, monkeypatch):
     rt._detected = d
     assert rt.detected_line("seg-1")[0] == pytest.approx((lon, lat))
     assert rt.detected_line("seg-9") is None
+
+
+def test_a_piece_split_again_is_left_out_of_the_base_total():
+    # path-1's first end split p, its second end split the piece p.p1a again.
+    asked = []
+
+    def base(ids):
+        asked.extend(ids)
+        return predictor({"p": 60.0, "a": 50.0})(ids)
+
+    edited = {"a": 40.0, "p.p1b": 20.0, "p.p1a.p1a": 10.0, "path-1": 10.0}
+    out = runtime.conserve(
+        base,
+        predictor(edited),
+        closed={"p", "p.p1a"},
+        changed={"a"},
+        segment_ids=["a", "path-1"],
+        new={"p.p1b", "p.p1a.p1a", "path-1"},
+    )
+    assert sorted(asked) == ["a", "p"]
+    hour = out[out["hour"] == HOURS[0]].set_index("segment_id")["predicted"]
+    assert hour["path-1"] == pytest.approx(10 * 110 / 80)

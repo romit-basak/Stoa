@@ -43,6 +43,7 @@ from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
 from src.ingest.common import REPO_ROOT
+from src.scenarios.new_ids import is_new_id
 
 # One closure-engine recompute at a time per process (FlowRuntime.edited_tables).
 _RECOMPUTE = threading.Lock()
@@ -619,7 +620,13 @@ def conserve(
     """
     area = sorted(closed | changed | set(new))
     open_area = [s for s in area if s not in closed]
-    b = base([s for s in area if s not in new]).groupby("hour")["predicted"].sum()
+    # The base network has none of the new segments, including a piece split again later
+    # (out of the edited network, so in `closed` rather than `new`).
+    b = (
+        base([s for s in area if s not in new and not is_new_id(s)])
+        .groupby("hour")["predicted"]
+        .sum()
+    )
     e_area = edited(open_area)
     e = e_area.groupby("hour")["predicted"].sum()
     factor = (b / e).replace([float("inf")], 1.0).fillna(1.0)

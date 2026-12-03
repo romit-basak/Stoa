@@ -296,6 +296,16 @@ stages:
       - configs/validation.yaml
     always_changed: true
 
+  # Reads the prediction API's logs from Cloud Logging, not data/, and only alerts.
+  prediction_drift:
+    cmd: python -m src.pipeline.prediction_drift
+    deps:
+      - src/pipeline/prediction_drift.py
+      - src/pipeline/drift_trigger.py
+      - src/pipeline/alerts.py
+      - configs/validation.yaml
+    always_changed: true
+
   # --- Per-minute counts (stoa_minute_feed): written to the bucket, not to data/ ---
 
   poll_minute_feed:

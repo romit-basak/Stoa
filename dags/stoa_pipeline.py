@@ -11,7 +11,8 @@ afterwards; osm_sensor_match fails until stale ones are fixed.
 
 After the data is versioned, drift_decision compares the latest weeks with the same weeks of
 earlier years: drifted counts ask request_retrain for a retrain, drifted inputs alone send an
-alert.
+alert. Beside it, prediction_drift compares the deployed API's logged predictions of the last
+week with the four weeks before, and only ever alerts.
 """
 
 import os
@@ -270,6 +271,16 @@ def stoa_pipeline():
     def drift_decision():
         return f"{STOA} src.pipeline.drift_trigger"
 
+    # The prediction-drift check (src/pipeline/prediction_drift.py): the API's logged
+    # prediction histograms, the last 7 days against the 28 before, per variant and release.
+    # It alerts and never asks for a retrain, because the queries people send move the
+    # predictions too, so it doesn't feed request_retrain. It reads Cloud Logging, not the
+    # day's data, so all_done: a failed data step doesn't stop it. Exit 99 (no credentials, or
+    # no roles/logging.viewer) skips it, as on a clone outside the team.
+    @task.bash(skip_on_exit_code=99, trigger_rule="all_done")
+    def prediction_drift():
+        return f"{STOA} src.pipeline.prediction_drift"
+
     # Merged simulation + web dashboard: runs after dvc_push with none_failed so a skipped
     # dvc_push (missing bucket credentials) still refreshes predictions, video, and dashboard.
     @task.bash(trigger_rule="none_failed")
@@ -370,6 +381,7 @@ def stoa_pipeline():
     # the decay check. Both monitors feed the one trigger.
     drift = drift_decision()
     dashboard >> drift
+    dashboard >> prediction_drift()
     [decay, drift] >> request_retrain() >> retrain
 
 

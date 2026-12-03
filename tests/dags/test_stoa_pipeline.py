@@ -63,6 +63,7 @@ def test_has_every_stage(dag):
         "run_simulation",
         "build_dashboard",
         "drift_decision",
+        "prediction_drift",
         "check_decay",
         "request_retrain",
         "retrain",
@@ -129,6 +130,9 @@ def test_wiring(dag):
     # The drift monitor also runs last, and both monitors feed the one shared trigger.
     assert upstream("drift_decision") == {"build_dashboard"}
     assert upstream("request_retrain") == {"check_decay", "drift_decision"}
+    # Prediction drift sits beside it but only alerts: nothing waits on it.
+    assert upstream("prediction_drift") == {"build_dashboard"}
+    assert dag.get_task("prediction_drift").downstream_task_ids == set()
     assert upstream("retrain") == {"request_retrain"}
 
 
@@ -169,3 +173,11 @@ def test_a_task_skipped_for_missing_credentials_never_skips_the_rest(dag):
 def test_dvc_push_skips_without_credentials(dag):
     # Must match SKIP_EXIT_CODE in src/pipeline/dvc_push.py.
     assert 99 in dag.get_task("dvc_push").skip_on_exit_code
+
+
+def test_prediction_drift_skips_without_log_access_and_runs_after_failures(dag):
+    # Must match SKIP_EXIT_CODE in src/pipeline/prediction_drift.py.
+    t = dag.get_task("prediction_drift")
+    assert 99 in t.skip_on_exit_code
+    assert t.trigger_rule == "all_done"
+    assert t.python_callable().endswith("src.pipeline.prediction_drift")

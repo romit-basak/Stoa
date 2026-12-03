@@ -31,27 +31,43 @@ def test_per_choice_means_match_holdout_scores():
     pred = candidates.predict(bundle.mean, data.frame.matrix(idx))
     table, _ = select.holdout_scores(data, bundle.mean, 3)
     choices = hp.per_choice(data, pred, 3)
-    keys = ["precinct", "period", "calibrated_on"]
-    means = choices.groupby(keys)[["log_mae", "wape"]].mean()
-    expected = table.set_index(keys)[["log_mae", "wape"]]
-    pd.testing.assert_frame_equal(means.loc[expected.index], expected)
+    # Compared only where both calibrate on the same rows. The per-part rule for
+    # select.holdout_scores is held on romit/holdout-calibration-select (it starts a retrain);
+    # once it merges, every part should match.
+    same = hp.agreeing_parts(data, 3)
+    assert same == {("carlton", "all")}
+    assert hp.parity_gap(hp.choice_table(choices), table, same) < 1e-12
     # Two sensors: no calibration, then each one calibrates the other.
     assert choices["calibrated_on"].tolist() == [0, 1, 1]
 
 
-def test_calibration_needs_hours_in_the_period():
-    data = make_data()
+def unimelb_edge(data):
+    """The test data with its holdout sensors relabelled as the UniMelb edge, so the precinct
+    is split at the Metro Tunnel opening (the sensors start ten days before it)."""
     sensors = np.unique(data.sensors[hp.named_rows(data)])
     data.holdout = np.where(
         np.isin(data.sensors, sensors), "unimelb_edge", data.holdout
     )
-    pred = np.full(len(hp.named_rows(data)), 10.0, dtype="float32")
+    return data
+
+
+def test_each_part_calibrates_on_its_own_first_days():
+    data = unimelb_edge(make_data())
+    idx = hp.named_rows(data)
+    rng = np.random.default_rng(0)
+    pred = rng.uniform(5, 15, len(idx)).astype("float32")
     choices = (
         hp.per_choice(data, pred, 3).set_index(["period", "calibrated_on"]).sort_index()
     )
-    # The sensors start before the opening, so their calibration days are all before it.
     assert (choices.loc[("pre_metro_tunnel", 1), "scale"] != 1).all()
-    assert (choices.loc[("post_metro_tunnel", 1), "scale"] == 1).all()
+    # After the opening the scale comes from the chosen sensor's first post-opening days.
+    post = data.frame.hourly["post_metro_tunnel"].to_numpy(dtype=bool)[idx]
+    sensors, y = data.sensors[idx], data.y[idx]
+    for row in choices.loc[("post_metro_tunnel", 1)].itertuples():
+        mine = post & (sensors == int(row.chosen))
+        assert row.scale == y[mine].sum() / pred[mine].sum()
+    # The old rule (each sensor's first days overall) gives no post-opening rows to fit on.
+    assert hp.agreeing_parts(data, 3) == {("unimelb_edge", "pre_metro_tunnel")}
 
 
 def test_run_writes_tables_and_agrees_with_select(tmp_path):

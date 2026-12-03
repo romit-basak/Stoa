@@ -14,7 +14,14 @@ frame for a registered model and adds what the averages hide:
 
 The scoring is the repo's own: `select.holdout_scores` and `select.holdout_coverage` give the
 tables `select` logs, and `per_choice` repeats the loop in `holdout_scores` while keeping each
-choice. `run` checks that the means of `per_choice` equal `holdout_scores`.
+choice. One rule differs: `per_choice` calibrates each part on the chosen sensors' first
+calibration days within that part, so the UniMelb edge after the Metro Tunnel opening is
+calibrated on its first post-opening days. `holdout_scores` takes each sensor's first days
+overall, which for that part are all before the opening, so it leaves the part uncalibrated
+(scale 1). The same change to `select.holdout_scores` is held on its own branch
+(romit/holdout-calibration-select) because editing select.py starts a retrain. Until it
+merges, `run` checks that the means of `per_choice` equal `holdout_scores` on the parts where
+the two rules agree, and writes the table from `per_choice`.
 
 The model comes from a release folder (`<DIR>/<variant>/model`, an MLflow pyfunc model as the
 API downloads it) or, without --release, from `models:/stoa-flow-<variant>@champion`.
@@ -70,25 +77,55 @@ def parts(name: str, in_p: np.ndarray, post: np.ndarray) -> dict[str, np.ndarray
     return {"all": in_p}
 
 
+def part_window(
+    sensors: np.ndarray, ts: pd.Series, mask: np.ndarray, calibration_days: float
+) -> np.ndarray:
+    """True for each sensor's first `calibration_days` of rows within `mask` (one part)."""
+    out = np.zeros(len(mask), dtype=bool)
+    out[mask] = calibration_window(sensors[mask], ts[mask], calibration_days)
+    return out
+
+
+def agreeing_parts(data: Data, calibration_days: float) -> set[tuple[str, str]]:
+    """The (precinct, period) parts where `per_choice` and `select.holdout_scores` calibrate
+    on the same rows: those whose sensors' first days within the part are their first days
+    overall. The UniMelb edge after the opening is the part where they differ."""
+    idx = named_rows(data)
+    sensors, precinct, ts = data.sensors[idx], data.holdout[idx], data.ts.iloc[idx]
+    window = calibration_window(sensors, ts, calibration_days)
+    post = data.frame.hourly["post_metro_tunnel"].to_numpy(dtype=bool)[idx]
+    same = set()
+    for name in sorted(set(precinct)):
+        for part, mask in parts(name, precinct == name, post).items():
+            cal = part_window(sensors, ts, mask, calibration_days)
+            if np.array_equal(cal, mask & window):
+                same.add((name, part))
+    return same
+
+
 def per_choice(data: Data, pred: np.ndarray, calibration_days: float) -> pd.DataFrame:
     """The loop of `select.holdout_scores`, keeping every choice of calibration sensors.
 
     `pred` holds the predictions for `named_rows(data)`, in that order. `scale` is the factor
-    applied to the other sensors; it is 1 when the chosen sensors have no calibration hours in
-    the period (the UniMelb edge after the Metro Tunnel opening, whose sensors started in 2015).
+    applied to the other sensors, from the chosen sensors' first `calibration_days` of rows
+    within the part. For the UniMelb edge after the Metro Tunnel opening, that is their first
+    post-opening days. The other sensors are scored on the part's rows after their own first
+    `calibration_days` overall, the rows `holdout_scores` scores.
     """
     idx = named_rows(data)
     rows = data.frame.hourly.iloc[idx][["location_id"]].reset_index(drop=True)
     y, sensors, precinct = data.y[idx], data.sensors[idx], data.holdout[idx]
-    window = calibration_window(sensors, data.ts.iloc[idx], calibration_days)
+    ts = data.ts.iloc[idx]
+    window = calibration_window(sensors, ts, calibration_days)
     post = data.frame.hourly["post_metro_tunnel"].to_numpy(dtype=bool)[idx]
     out = []
     for name in sorted(set(precinct)):
         for part, mask in parts(name, precinct == name, post).items():
             ids = np.unique(sensors[mask])
+            cal = part_window(sensors, ts, mask, calibration_days)
             for k in (0, 1, 2):
                 for chosen in itertools.combinations(ids, k):
-                    fit = mask & np.isin(sensors, chosen) & window
+                    fit = mask & np.isin(sensors, chosen) & cal
                     p_sum = float(pred[fit].sum())
                     scale = float(y[fit].sum()) / p_sum if k and p_sum > 0 else 1.0
                     m = mask & ~np.isin(sensors, chosen) & ~window
@@ -100,6 +137,7 @@ def per_choice(data: Data, pred: np.ndarray, calibration_days: float) -> pd.Data
                             "precinct": name,
                             "period": part,
                             "calibrated_on": k,
+                            "sensors": len(ids),
                             "chosen": " ".join(str(int(c)) for c in chosen),
                             "scale": scale,
                             "hours": int(m.sum()),
@@ -108,6 +146,20 @@ def per_choice(data: Data, pred: np.ndarray, calibration_days: float) -> pd.Data
                         }
                     )
     return pd.DataFrame(out)
+
+
+def choice_table(choices: pd.DataFrame) -> pd.DataFrame:
+    """The precinct table in the form `select.holdout_scores` logs: the mean over choices."""
+    keys = ["precinct", "period", "calibrated_on"]
+    return (
+        choices.groupby(keys, sort=False)
+        .agg(
+            sensors=("sensors", "first"),
+            log_mae=("log_mae", "mean"),
+            wape=("wape", "mean"),
+        )
+        .reset_index()
+    )
 
 
 def spread(choices: pd.DataFrame) -> pd.DataFrame:
@@ -220,6 +272,24 @@ def load_bundle(variant: str, release: Path | None) -> FlowBundle:
     return mlflow.pyfunc.load_model(uri).unwrap_python_model()
 
 
+def parity_gap(
+    table: pd.DataFrame, logged: pd.DataFrame, same: set[tuple[str, str]]
+) -> float:
+    """Largest difference between `table` and `select.holdout_scores`'s table on the parts
+    in `same`, where the two calibrate on the same rows (infinite if their rows differ)."""
+    keys = ["precinct", "period", "calibrated_on"]
+    cols = ["sensors", "log_mae", "wape"]
+
+    def pick(t: pd.DataFrame) -> pd.DataFrame:
+        keep = [(p, q) in same for p, q in zip(t["precinct"], t["period"])]
+        return t[keep].set_index(keys)[cols].astype(float)
+
+    a, b = pick(table), pick(logged)
+    if not a.index.equals(b.index):
+        return float("inf")
+    return float((a - b).abs().to_numpy().max()) if len(a) else 0.0
+
+
 def run(
     data: Data,
     bundle: FlowBundle,
@@ -242,7 +312,7 @@ def run(
         bundle.margins,
     )
 
-    table, summary = select.holdout_scores(data, Fixed(pred), calibration_days)
+    logged, summary = select.holdout_scores(data, Fixed(pred), calibration_days)
     summary |= select.holdout_coverage(
         data,
         {"model_q10": bundle.low, "model_q90": bundle.high},
@@ -251,18 +321,17 @@ def run(
         calibration_days,
     )
     choices = per_choice(data, pred, calibration_days)
-    keys = ["precinct", "period", "calibrated_on"]
-    means = choices.groupby(keys)[["log_mae", "wape"]].mean()
-    gap = (means - table.set_index(keys)[["log_mae", "wape"]]).abs().to_numpy().max()
+    table = choice_table(choices)
+    same = agreeing_parts(data, calibration_days)
+    gap = parity_gap(table, logged, same)
     if gap > 1e-9:
         raise RuntimeError(f"{v}: per-choice means differ from holdout_scores by {gap}")
     frame = scored_frame(data, pred, low, high, calibration_days)
 
     base = space_syntax(data, final_rows)
-    base_table, base_summary = select.holdout_scores(
-        data, Fixed(base), calibration_days
-    )
+    _, base_summary = select.holdout_scores(data, Fixed(base), calibration_days)
     base_choices = per_choice(data, base, calibration_days)
+    base_table = choice_table(base_choices)
     base_frame = scored_frame(data, base, base, base, calibration_days)
 
     table.to_csv(out / f"{v}_holdout_precincts.csv", index=False)
@@ -271,6 +340,7 @@ def run(
     per_sensor(frame).to_csv(out / f"{v}_per_sensor.csv", index=False)
     per_precinct(frame).to_csv(out / f"{v}_per_precinct.csv", index=False)
     base_table.to_csv(out / f"{v}_space_syntax_holdout_precincts.csv", index=False)
+    base_choices.to_csv(out / f"{v}_space_syntax_per_choice.csv", index=False)
     spread(base_choices).to_csv(out / f"{v}_space_syntax_spread.csv", index=False)
     per_sensor(base_frame).drop(columns="coverage80").to_csv(
         out / f"{v}_space_syntax_per_sensor.csv", index=False

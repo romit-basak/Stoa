@@ -30,6 +30,9 @@ class FakeBlob:
         self.store[self.name] = Path(path).read_bytes()
         self.log.append(self.name)
 
+    def download_to_filename(self, path: str, timeout: int = 0) -> None:
+        Path(path).write_bytes(self.store[self.name])
+
 
 class FakeBucket:
     def __init__(self) -> None:
@@ -141,6 +144,90 @@ def test_missing_required_tables_stop_the_publish(monkeypatch, tmp_path):
     monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
     with pytest.raises(FileNotFoundError, match="osm_segment_features"):
         pub.table_paths("melbourne")
+
+
+PREDICTION_TABLES = [
+    "data/processed/features/melbourne/osm_segment_features.parquet",
+    "data/processed/features/melbourne/segment_steepness.parquet",
+    "data/raw/calendars/melbourne_public_holidays.csv",
+]
+AGENT_TABLES = [
+    "data/interim/osm/melbourne/graph/edges.parquet",
+    "data/interim/osm/melbourne/graph/nodes.parquet",
+    "data/interim/osm/melbourne/graph/routing_edges.parquet",
+    "data/interim/osm/melbourne/pois.parquet",
+    "data/interim/osm/melbourne/transit.parquet",
+    "data/interim/osm/melbourne/entrances.parquet",
+    "data/interim/osm/melbourne/plazas.parquet",
+    "data/interim/osm/melbourne/venues.parquet",
+    "data/interim/osm/melbourne/transit_lines.parquet",
+]
+STOREFRONT_TABLES = [
+    "data/viewshed/melbourne_cbd/face_points.parquet",
+    "data/viewshed/melbourne_cbd/visibility_links.parquet",
+    "data/viewshed/melbourne_cbd/links_meta.json",
+]
+
+
+def touch(root: Path, paths: list[str]) -> None:
+    for p in paths:
+        (root / p).parent.mkdir(parents=True, exist_ok=True)
+        (root / p).write_bytes(p.encode())
+
+
+def test_the_agent_tables_are_required(monkeypatch, tmp_path):
+    # Without the graph the agent, map and storefront routes all fail at their first call.
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    touch(tmp_path, PREDICTION_TABLES + AGENT_TABLES[1:])
+    with pytest.raises(FileNotFoundError, match="graph/edges.parquet"):
+        pub.table_paths("melbourne")
+    touch(tmp_path, AGENT_TABLES[:1])
+    got = {str(p) for p in pub.table_paths("melbourne")}
+    assert got == set(PREDICTION_TABLES + AGENT_TABLES)
+
+
+def test_optional_tables_are_published_when_present(monkeypatch, tmp_path):
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    extra = [
+        "data/processed/features/melbourne/gazetteer.parquet",
+        "data/raw/melbourne_portal/employment-by-block-by-clue-industry.parquet",
+        "data/raw/weather/melbourne_openmeteo_2025.json",
+        "data/raw/weather/melbourne_openmeteo_2026.json",
+        "data/viewshed/melbourne/direction_splits.parquet",
+    ]
+    touch(tmp_path, PREDICTION_TABLES + AGENT_TABLES + extra)
+    touch(tmp_path, ["data/raw/weather/nyc_openmeteo_2026.json"])  # another site's
+    got = {str(p) for p in pub.table_paths("melbourne")}
+    assert got == set(PREDICTION_TABLES + AGENT_TABLES + extra)
+
+
+def test_storefront_tables_go_together_or_not_at_all(monkeypatch, tmp_path):
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    touch(tmp_path, PREDICTION_TABLES + AGENT_TABLES + STOREFRONT_TABLES[:2])
+    got = {str(p) for p in pub.table_paths("melbourne")}
+    assert not got & set(STOREFRONT_TABLES)
+    touch(tmp_path, STOREFRONT_TABLES[2:])
+    got = {str(p) for p in pub.table_paths("melbourne")}
+    assert set(STOREFRONT_TABLES) <= got
+    # The eye tables are the build's own: the API doesn't read them.
+    assert not any("eye_" in p for p in got)
+
+
+def test_sync_fetches_only_the_missing_storefront_tables(monkeypatch, tmp_path):
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    bucket = FakeBucket()
+    for p in STOREFRONT_TABLES:
+        bucket.store[p.removeprefix("data/")] = b"from the bucket"
+    touch(tmp_path, STOREFRONT_TABLES[:1])  # already on disk: kept
+    got = pub.sync_viewshed("melbourne", bucket)
+    assert [str(p) for p in got] == STOREFRONT_TABLES[1:]
+    assert (tmp_path / STOREFRONT_TABLES[0]).read_bytes() == STOREFRONT_TABLES[
+        0
+    ].encode()
+    assert (tmp_path / STOREFRONT_TABLES[1]).read_bytes() == b"from the bucket"
+    # direction_splits isn't in this bucket: skipped, not an error.
+    assert not (tmp_path / "data/viewshed/melbourne/direction_splits.parquet").exists()
+    assert pub.sync_viewshed("nyc", bucket) == []  # no storefront area for this site
 
 
 def test_a_published_folder_carries_its_registry_label(tmp_path):

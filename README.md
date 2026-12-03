@@ -384,7 +384,7 @@ Selection (`select.py`) happens after the bias check. It takes the candidates wi
 
 Validation uses only sensors the model never trained on (CLAUDE.md, core rule 2):
 - **Location folds.** Sensors within 200 m of each other form a group, and a group is never split between training and testing. Each fold also drops from its training rows any sensor within 200 m of one of its test sensors, so no model trains right next to a sensor it's scored on. Five folds give an out-of-fold prediction for every fold sensor.
-- **Holdout precincts.** The UniMelb edge, Carlton and North Melbourne, with their neighbours, are in no fold. Only the final model scores them, once, both uncalibrated and calibrated on one or two of their sensors.
+- **Holdout precincts.** The UniMelb edge, Carlton and North Melbourne, with their neighbours, are in no fold. Only the final model scores them, once, both uncalibrated and calibrated on one or two of their sensors. The current champions' results are in [docs/models/holdout_precincts.md](docs/models/holdout_precincts.md).
 - **Calibration.** Each fold sensor is also scored after scaling the model to that sensor's first 28 days of counts (`*_cal` metrics), and a calibration curve shows how one site-wide scale from k sensors changes the error on the rest.
 
 The main metric is MAE on log counts (`log_mae_cv`, the team's success criterion). WAPE, bias, sensor rank correlation, 80% interval coverage and the calibrated errors are reported with it. Event days, other days and each era (before, during and after COVID, and after the Metro Tunnel opened) are scored separately.

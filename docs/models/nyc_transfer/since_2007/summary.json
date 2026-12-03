@@ -1,4 +1,5 @@
 {
+  "site": "nyc",
   "since_year": 2007,
   "rounds": [
     "2007-05",
@@ -51,19 +52,19 @@
       "model": {
         "n_obs": 10654,
         "n_locations": 98,
-        "log_mae": 0.9307146183256472,
-        "median_log_ratio": -0.5338648843466003,
-        "log_mae_offset_removed": 0.8311652718792648,
+        "log_mae": 0.9297513971293561,
+        "median_log_ratio": -0.5453518473307994,
+        "log_mae_offset_removed": 0.8233853934887488,
         "spearman_by_period": {
-          "am": 0.3147804576376005,
-          "md": 0.2976684581986496,
-          "pm": 0.36327295679283894
+          "am": 0.3029219185331114,
+          "md": 0.2909358682554558,
+          "pm": 0.37963264031010713
         },
-        "spearman_mean": 0.32524062420969635,
-        "spearman_per_round_median": 0.3263891856866238,
+        "spearman_mean": 0.32449680903289146,
+        "spearman_per_round_median": 0.3163371023647156,
         "log_mae_calibrated_k": 5,
-        "log_mae_calibrated": 0.8648556915050879,
-        "interval_coverage_summed": 0.8489769100807208
+        "log_mae_calibrated": 0.8584487543811901,
+        "interval_coverage_summed": 0.8289844189975596
       },
       "space_syntax": {
         "n_obs": 10654,
@@ -102,19 +103,19 @@
       "model": {
         "n_obs": 12300,
         "n_locations": 114,
-        "log_mae": 0.9626519142764149,
-        "median_log_ratio": -0.49560653901775975,
-        "log_mae_offset_removed": 0.8791636988809449,
+        "log_mae": 0.9583451314853735,
+        "median_log_ratio": -0.4977168298031698,
+        "log_mae_offset_removed": 0.8710892430404555,
         "spearman_by_period": {
-          "am": 0.49529576152771315,
-          "md": 0.4357991940219923,
-          "pm": 0.5009254571596363
+          "am": 0.48961746420688124,
+          "md": 0.4314736437091189,
+          "pm": 0.5077539944513072
         },
-        "spearman_mean": 0.4773401375697806,
-        "spearman_per_round_median": 0.46511086315194183,
+        "spearman_mean": 0.4762817007891025,
+        "spearman_per_round_median": 0.4656070084070729,
         "log_mae_calibrated_k": 5,
-        "log_mae_calibrated": 0.9140019709177235,
-        "interval_coverage_summed": 0.8329268292682926
+        "log_mae_calibrated": 0.9073696286197561,
+        "interval_coverage_summed": 0.8121951219512196
       },
       "space_syntax": {
         "n_obs": 12300,
@@ -150,5 +151,5 @@
       }
     }
   },
-  "model_uri": "stoa-flow-portable v2 (MLflow model m-eaa0f48c00034b5fbefa4a87bea83acc, run 1cc72fe60e38489ab0d4ed3fbfa65f0d)"
+  "model_uri": "stoa-flow-portable v3 (release rich-v4_portable-v3_t0a0bad2d, MLflow model m-af000a1aa62149cda9a267c551dfc7ff, run 5652ec10fe9c4f17ad9d690c3dde47d7)"
 }

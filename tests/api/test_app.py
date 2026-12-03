@@ -336,3 +336,25 @@ def test_a_site_served_portable_only_refuses_rich(tables):
             },
         )
         assert r.status_code == 200, r.text
+
+
+def test_the_agent_runs_on_the_sites_first_served_variant(tables, monkeypatch):
+    from src.agents import runtime as rt_mod
+
+    made = []
+
+    class FakeFlowRuntime:
+        def __init__(self, tables, model, variant, weather=None):
+            made.append((variant, model))
+            self.site = tables.site
+            self.model_label = model.label
+
+    monkeypatch.setattr(rt_mod, "FlowRuntime", FakeFlowRuntime)
+    monkeypatch.setenv("STOA_AGENT_LLM", "off")
+    tables.variants = ("portable",)
+    portable = loaded("portable")
+    app = create_app(tables, {"portable": portable}, fake_weather(tables.data_cfg))
+    with TestClient(app) as c:
+        r = c.post("/agent/sessions", json={})
+        assert r.status_code == 200, r.text
+    assert made == [("portable", portable)]

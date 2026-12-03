@@ -296,3 +296,122 @@ def test_adjustments_are_applied_beside_the_base_predictions(monkeypatch):
     assert a.loc[HOURS[0], "adjusted"] == 50.0  # 8 o'clock: before the condition
     assert a.loc[HOURS[1], "adjusted"] == pytest.approx(50.0 * m)
     assert not out.loc[out["segment_id"] == "b", "applies_0"].any()
+
+
+def test_edit_keys_tell_paths_apart_by_their_line():
+    a = NetworkEdit(kind="add_path", line=((0.0, 0.0), (1.0, 1.0)), ref="path-1")
+    b = NetworkEdit(kind="add_path", line=((0.0, 0.0), (1.0, 2.0)), ref="path-1")
+    assert runtime.edits_key([a]) != runtime.edits_key([b])
+    assert runtime.edits_key([a]) == runtime.edits_key([a.model_copy()])
+    [e] = runtime.engine_edits([a.model_copy(update={"candidate_id": "seg-1"})])
+    assert e.kind == "add_path" and e.line == a.line and e.candidate_id == "seg-1"
+
+
+def test_runs_show_an_added_paths_segment_and_pieces():
+    import geopandas as gpd
+
+    edited = FakeAdded()
+    edited.split = {"p": ("p.p2a", "p.p2b")}
+    edited.closed = frozenset()
+    edited.removed = frozenset({"p"})
+    edited.added = gpd.GeoDataFrame(
+        {"segment_id": ["p.p2a", "p.p2b", "path-2"]}, geometry=[None] * 3
+    )
+    assert runtime.with_new_segments(edited, ["q", "p"]) == [
+        "q",
+        "p.p2a",
+        "p.p2b",
+        "path-2",
+    ]
+
+
+def path_runtime():
+    """A bare runtime on the closure tests' grid (projected, EPSG:28355)."""
+    from shapely import STRtree
+
+    from tests.scenarios.test_closures import grid
+
+    rt = bare_runtime()
+    edges = grid()
+    rt._gedges = edges
+    rt._gtree = STRtree(list(edges.geometry))
+    rt._attachable = np.ones(len(edges), dtype=bool)
+    rt._states, rt._routing = OrderedDict(), OrderedDict()
+    rt._names = pd.DataFrame(
+        {"name": None, "highway": "footway"}, index=edges["segment_id"]
+    )
+
+    from types import SimpleNamespace
+
+    rt.tables = SimpleNamespace(
+        fcfg={"entrances": {"node_snap_m": 10, "max_link_m": 30}}
+    )
+    return rt, edges
+
+
+def lonlat(edges, pts):
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    g = gpd.GeoSeries([Point(p) for p in pts], crs=edges.crs).to_crs(4326)
+    return [(p.x, p.y) for p in g]
+
+
+def test_a_path_preview_says_where_each_end_joins_and_names_the_path():
+    from tests.scenarios.test_closures import along_off
+
+    rt, edges = path_runtime()
+    x0 = edges.total_bounds[0]
+    start = along_off(edges, "s40", 0.5, 8)
+    line = lonlat(edges, [start, (x0 - 100.0, start[1])])
+    prev = rt.path_preview([], line, "path-1")
+    first, last = prev["ends"]
+    assert first["joins"] == "s40.p1a" and first["split"] is True
+    assert first["joins_label"] == "unnamed footway s40"
+    assert first["gap_m"] == pytest.approx(8, abs=0.1)
+    assert last == {"joins": None, "joins_label": None, "gap_m": 0.0, "split": False}
+    assert prev["length_m"] > 100
+    edit = NetworkEdit(
+        kind="add_path", line=tuple(line), ref="path-1", label="Lawn cut"
+    )
+    rt.network_state([edit])
+    assert rt.segment_label("path-1") == "new path (Lawn cut)"
+    assert rt.segment_label("s40.p1b").endswith("second part, split at Lawn cut")
+    from src.scenarios.closures import PathNotJoined
+
+    far = lonlat(edges, [(x0 - 300.0, 0.0), (x0 - 200.0, 0.0)])
+    with pytest.raises(PathNotJoined):
+        rt.path_preview([], far, "path-2")
+
+
+def test_detected_paths_load_in_wgs84_or_come_back_empty(tmp_path, monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from src.features import common
+
+    class Site:
+        processed = tmp_path
+
+    monkeypatch.setattr(common, "site_settings", lambda site: Site())
+    empty = runtime.load_detected_paths("nowhere")
+    assert empty.empty and "candidate_id" in empty.columns
+    gpd.GeoDataFrame(
+        {
+            "candidate_id": ["seg-1"],
+            "length_m": [40.0],
+            "mean_probability": [0.9],
+            "u_node": [1.0],
+        },
+        geometry=[LineString([(327674.0, 4690436.0), (327700.0, 4690400.0)])],
+        crs=26919,
+    ).to_parquet(tmp_path / "detected_paths.parquet")
+    d = runtime.load_detected_paths("neu_boston")
+    assert d.crs.to_epsg() == 4326 and "u_node" not in d.columns
+    lon, lat = d.geometry.iloc[0].coords[0]
+    assert -72 < lon < -70 and 42 < lat < 43
+    rt = bare_runtime()
+    rt.site = "neu_boston"
+    rt._detected = d
+    assert rt.detected_line("seg-1")[0] == pytest.approx((lon, lat))
+    assert rt.detected_line("seg-9") is None

@@ -141,17 +141,21 @@ class FlowRuntime:
 
         key = edits_key(edits)
         if key in self._edited:
-            return self._hit(key)
+            return self._named(self._hit(key), edits)
         with _RECOMPUTE:
             if key in self._edited:  # made while this request waited
-                return self._hit(key)
+                return self._named(self._hit(key), edits)
             edited = apply_edits(self.tables, engine_edits(edits))
-            if getattr(edited, "added", None) is not None and len(edited.added):
-                self._name_new(edited, edits)
             self._edited[key] = edited
             while len(self._edited) > self._cache_size:
                 self._edited.popitem(last=False)
-            return edited
+            return self._named(edited, edits)
+
+    def _named(self, edited: Any, edits: Sequence[NetworkEdit]) -> Any:
+        """Name the new segments from this edit list's labels (the cache key has none)."""
+        if getattr(edited, "added", None) is not None and len(edited.added):
+            self._name_new(edited, edits)
+        return edited
 
     def _hit(self, key: tuple) -> Any:
         self._edited.move_to_end(key)
@@ -361,11 +365,13 @@ class FlowRuntime:
                 attachable=self._attachable,
                 tree=self._gtree,
             )
-            self._name_new(state, edits)
             self._states[key] = state
             while len(self._states) > 16:
                 self._states.popitem(last=False)
         self._states.move_to_end(key)
+        # Named on every call: the key leaves labels out, so a preview's state (no label)
+        # is reused once the user confirms the edit with one.
+        self._name_new(self._states[key], edits)
         return self._states[key]
 
     def _name_new(self, state: Any, edits: Sequence[NetworkEdit]) -> None:

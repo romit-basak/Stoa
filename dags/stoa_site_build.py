@@ -125,7 +125,11 @@ def stoa_site_build():
         site_pull_calendars(),
         site_pull_extras(),
     ]
-    [checked, shaded, tables, places, *pulls] >> site_dvc_push() >> site_build_dashboard()
+    (
+        [checked, shaded, tables, places, *pulls]
+        >> site_dvc_push()
+        >> site_build_dashboard()
+    )
 
 
 stoa_site_build()

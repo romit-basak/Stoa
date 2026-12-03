@@ -13,7 +13,8 @@
 # times out at 45 minutes), by the bucket's own creation time rather than the holder's clock,
 # is left over from a killed run and is broken. Otherwise the run
 # waits up to STOA_DEPLOY_LOCK_WAIT seconds (default 1800; a deploy takes ~5 minutes), then
-# gives up without changing anything.
+# gives up without changing anything. A lock call that fails for another reason (a network
+# blip) is retried twice, STOA_DEPLOY_LOCK_RETRY seconds apart (default 2).
 #
 # Needs: PROJECT, BUCKET, SERVICE set, and a g() wrapper for gcloud. Writing the lock needs
 # object create/delete on serving/locks/ (stoa-ci-trigger has it through a conditional
@@ -25,7 +26,8 @@ LOCK_URL="" LOCK_GEN="" LOCK_BODY=""
 lock_acquire() {
   local what=$1 url="gs://$BUCKET/serving/locks/$SERVICE"
   local wait=${STOA_DEPLOY_LOCK_WAIT:-1800} stale=${STOA_DEPLOY_LOCK_STALE:-3600}
-  local poll=${STOA_DEPLOY_LOCK_POLL:-15} deadline=$(($(date +%s) + wait)) said=""
+  local poll=${STOA_DEPLOY_LOCK_POLL:-15} retry=${STOA_DEPLOY_LOCK_RETRY:-2}
+  local deadline=$(($(date +%s) + wait)) said=""
   local me tmp err holder info created gen missing=0 i
   # --limit=1 and `|| true`, not `| head -1`: under pipefail that can stop the script silently.
   local who=${account:-}
@@ -44,6 +46,7 @@ lock_acquire() {
       for i in 1 2 3; do
         LOCK_GEN=$(g storage objects describe "$url" --format='value(generation)' 2>/dev/null) && break
         LOCK_GEN=""
+        if [ "$i" -lt 3 ]; then sleep "$retry"; fi
       done
       rm -f "$tmp"
       echo "==> took the deploy lock ($url)"
@@ -55,7 +58,8 @@ lock_acquire() {
     info=$(g storage objects describe "$url" \
       --format='value(generation,creation_time.date("%s"))' 2>/dev/null) || {
       missing=$((missing + 1))
-      [ "$missing" -lt 3 ] && continue
+      # A pause between tries, so a short network blip doesn't use up all three.
+      [ "$missing" -lt 3 ] && { sleep "$retry"; continue; }
       rm -f "$tmp"
       echo "$err" >&2
       echo "deploy_lock: couldn't create $url (see above)" >&2

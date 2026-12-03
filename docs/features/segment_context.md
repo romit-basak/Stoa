@@ -9,9 +9,22 @@ For each position of the sun the site sees in a year (azimuth in 30-degree steps
 | Variant | Heights | Notes |
 |---|---|---|
 | `shade_portable` | OSM: `height`, else `building:levels` × 3 m, else 9 m | The 9 m default is an assumption; in Melbourne 71% of OSM buildings use it (`shade_meta.json` counts them) |
-| `shade_rich` | The city's own: CoM 2023 footprints (`footprint_extrusion`), City of Boston (`BLDG_HGT_2010`, feet) | Empty where a site has no such layer |
+| `shade_rich` | The city's own: CoM 2023 footprints (each tier's `footprint_max_elevation` minus its structure's `structure_min_elevation`), City of Boston (`BLDG_HGT_2010`, feet) | Empty where a site has no such layer |
 
 The training frame looks each hour up by its sun bin (`sun_elevation_deg`, `sun_azimuth_deg`); with the sun below 5 degrees a segment counts as fully shaded. The sweep uses each footprint's convex hull with its moved copy, so a concave building slightly overstates its shadow. Trees aren't in it; canopy cover (below) is a separate feature.
+
+### Stacked tiers in the CoM footprints (fixed December 2026)
+
+The CoM layer splits a building into stacked tiers, one polygon each, and `footprint_extrusion` is a tier's own thickness. Until December 2026 `shade_rich` used it as the height above the ground, so a tower's top tier from 91.5 m to 97.5 m AHD, on a structure based at 27.5 m, cast the shadow of a 6 m building. Each tier now stands on its structure's ground: height = `footprint_max_elevation` − `structure_min_elevation` (`top_field` and `base_field` under `shade.city_heights` in `configs/features.yaml`). 11,561 of the 41,701 tiers get taller by more than 1 m, and the median tier goes from 5 m to 7 m. `structure_min_elevation` matches the lowest base among a structure's tiers to within 1 m in all but 15 of 19,965 structures, so it serves as the ground; on a sloping block it is the low side.
+
+Measured effect, recomputed on samples without writing processed data (the old heights reproduce the published table exactly on both samples):
+
+| Sample | Segment × sun-bin pairs | Mean `shade_rich` before → after | Pairs changed by > 0.05 | Pairs changed by > 0.25 | Correlation before/after |
+|---|---|---|---|---|---|
+| 3,000 random Melbourne segments | 120,000 | 0.162 → 0.178 | 2.9% | 1.9% | 0.95 |
+| All 10,574 segments in the CBD (Hoddle Grid box) | 422,960 | 0.611 → 0.657 | 7.4% | 5.4% | 0.92 |
+
+Shade only rises: a taller footprint sweeps a longer shadow. The change is largest at low sun and in the CBD, where towers stand on podiums. The published `osm_segment_shade.parquet` and the current models still hold the old values; the next shade stage run rebuilds it (the stage's fingerprint covers the code and config), and the retrain after that picks it up. `shade_portable` is unchanged.
 
 ## Events (`src/features/events.py`)
 

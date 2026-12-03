@@ -52,7 +52,8 @@ Full background for the project: what it is, why decisions were made, and what's
 | **Melbourne** | Training and validation; all accuracy claims rest here | Open hourly sensor counts since 2009, with direction |
 | **Melbourne transfer precincts** | Within-city transfer test | Areas held out whole and unlike the training areas: University of Melbourne edge (Swanston St sensors 42-44), Carlton (Lygon St), North Melbourne (Errol St, Macaulay Rd). See section 7.1 |
 | **New York City** (NYC DOT bi-annual counts) | Cross-city transfer test | Train on Melbourne, predict NYC's 114 count locations. The only evidence for any claim beyond Melbourne. Data checked; see 4.3 |
-| **NEU Boston campus** | Demonstration (no local ground truth) | Dense, mostly flat; desire paths across quads. Not validated: Boston outputs rest on the transfer tests above, not on Boston data |
+| **NEU Boston campus** | Demonstration (no local ground truth) | Dense, mostly flat; desire paths across quads. A normal teaching day and Fall Fest day (walkers from the T stations and residence halls to the club tables). Not validated: Boston outputs rest on the transfer tests above, not on Boston data |
+| **Store siting** | Demonstration in Melbourne | Pass-by is validated against Melbourne's counts; the exposure score needs the viewshed (section 6.6) |
 | **Event scenario** | Demonstration | Melbourne event days for validation; a stadium or campus event for the demo |
 | Melbourne Marathon | Tier 2: validation | Course as closed edges with limited crossings. See 7.2 |
 | Boston Marathon | Tier 2: demonstration | Course as a barrier; spectator hotspots; leapfrogging spectators. See 7.2 |
@@ -82,7 +83,7 @@ id;location_id;sensing_date;hourday;direction_1;direction_2;pedestriancount;sens
 - What direction 1 and 2 mean is defined **per sensor** in the Sensor Locations file (`direction_1`, `direction_2` columns: 53 sensors North/South, 47 East/West). Never assume a global convention. Join on `location_id`.
 - `hourday` is 0-23 (0 = midnight to 1am).
 - `location` is one "lat, lon" string.
-- Directional counts exist only in the live window (from 2024-10-04). The 2009–2022 archive has totals only.
+- Directional counts exist from 2022-11-01 (the Wayback copy and the live window). The 2009–2022 archive has totals only.
 
 **Quirks:**
 - Outages appear as **missing rows**, not zeros (zeros are ~0.007% of rows). Never impute missing hours as zero; still check for long zero runs at busy sensors.
@@ -224,8 +225,8 @@ The team prioritized crowd simulation (October 2026). Build in two stages:
 
 ### 6.6 Store siting and exposure (Tier 1)
 - Click a storefront location; show hourly and weekly pass-by curves; compare candidate locations side by side.
-- **Exposure score:** predicted foot traffic combined with visibility into one score: how many passersby can see the storefront, and from how far. Built once and reused for storefronts, Fall Fest booths (section 9) and signs (6.8). The viewshed is already a precomputed Tier 1 feature, so this mostly combines existing outputs.
-- **Direction of travel:** walkers mostly see what's ahead of them, so a storefront facing the main direction of travel gets more exposure. Melbourne's directional counts give each segment's split, but only from 2024-10-04 (the archive has totals only), and directions are compass labels per sensor (N/S or E/W), so compare the storefront's orientation with those labels.
+- **Exposure score:** predicted foot traffic combined with visibility into one score: how many passersby can see the storefront, and from how far. Built once and reused for storefronts, Fall Fest booths (section 9) and signs (6.8). The viewshed isn't built yet (plan: `docs/viewshed/plan.md`). It runs once per built site: which segments see which points on the building façades, and from how far. Exposure for any hour or scenario is then a sum over that table, with no ray casting at query time.
+- **Direction of travel:** walkers mostly see what's ahead of them, so a storefront facing the main direction of travel gets more exposure. Melbourne's directional counts give each segment's split, but only from 2022-11-01 (the archive has totals only), and directions are compass labels per sensor (N/S or E/W), so compare the storefront's orientation with those labels.
 - **Caveats shown in the UI:** exposure is **visible impressions, not predicted customers**: Melbourne's sensors count passersby, not store visits, so "visibility increases customers" can't be validated with this data. Pass-by is not walk-in (capture rate depends on the store). A store changes the traffic around it (the same reverse-causality caveat as amenities).
 
 ### 6.7 Research mode and terrain-grid graph builder (Tier 2)
@@ -281,7 +282,7 @@ Boston is demonstration only, so held-out Melbourne sensors alone can't tell us 
    - **University of Melbourne edge:** sensors 42 (Grattan St-Swanston St), 43 (Monash Rd-Swanston St), 44 (Tin Alley-Swanston St), with history since 2015. These sit on Swanston St at the campus boundary, not on interior campus paths, so they're campus-*like*, not campus. Medians 56-87/h.
    - **Carlton:** Lygon St (31, 37, 50), Pelham St (46), Lincoln-Swanston (54).
    - **North Melbourne / Kensington:** Errol St (70, 87), Queensberry-Errol (86), Macaulay Rd (76, 85, 180).
-   Report each precinct's error uncalibrated and after calibrating on 1–2 of its sensors (the precincts are too small for the full curve). The UniMelb-edge sensors also sit in the Metro Tunnel's Parkville catchment, so split their results at 2025-11-30.
+   Report each precinct's error uncalibrated and after calibrating on 1–2 of its sensors (the precincts are too small for the full curve). The UniMelb-edge sensors also sit in the Metro Tunnel's Parkville catchment, so split their results at 2025-11-30. Results for the current champions: `docs/models/holdout_precincts.md`.
 4. **Cross-city transfer test (Tier 1, even if small).** Train the portable model on the OSM-derived Melbourne graph; predict NYC DOT's bi-annual counts (section 4.3), comparing each period total with the summed predicted hours. Never train on them. Acceptance is "reported, not assumed"; rank correlation ≥ 0.6 is a goal, not a pass/fail criterion. This is the only evidence for any claim beyond Melbourne. Report rank correlation (does it get *which* places are busy right?) separately from absolute error (does it get *how many*?), before and after calibrating on a few local counts.
 5. **Ice: rule or omit.** Either apply an explicit, hand-set rule (e.g., a penalty on unsheltered, sloped segments below freezing with recent precipitation) labeled in the UI as an assumption, or leave ice out of Boston predictions. Never present it as learned. Team decision pending.
 6. **Name the campus gap.** For this semester, campus predictions don't capture class-change surges; class schedules would need their own data source. The UI and any write-up say so plainly.
@@ -354,6 +355,7 @@ Tests the amenity what-if and the reverse-causality question directly. Full feas
 Caveats shown to the user: the post-event surge is the hardest to predict; this is planning guidance, not safety certification.
 
 ### Fall Fest booth exposure (stretch case study)
+- Fall Fest 2026 was Tuesday 8 September, 12:30 to 4:30 pm; the university reported 584 tables in 12 areas (Cabot Quad and Cabot Pathway counted separately).
 - Data on hand: 564 table placements across 11 zones (Robinson Quad 47, Sculpture Park 11, Library Quad 47, World Series Way 45, Cabot Pathway and Quad 52, Krentzman Quad 46, Egan Pathway 29, Centennial Common 52, JDOAAI Quad 43, West Village Quad 87, West Campus 105). Zones and table numbers only, no coordinates.
 - Output: exposure score per table = predicted passersby x visibility from approach paths (the same exposure score as storefronts, section 6.6).
 - Needs: physical table layout from the Center for Student Involvement (request it, along with stage/food/entrance locations, timing, and any aggregate attendance; offer a post-event layout analysis in return). Fallback: assume table numbers run in physical sequence, stated as an assumption.

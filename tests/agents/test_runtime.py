@@ -107,6 +107,38 @@ def test_recomputed_tables_are_cached_per_edit_list(monkeypatch):
     assert len(calls) == 4 and len(rt._edited) == 2
 
 
+def test_recomputes_run_one_at_a_time_and_a_waiting_twin_takes_the_cache(monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.scenarios import closures
+
+    running, overlaps, calls = [0], [], []
+    guard = threading.Lock()
+
+    def slow_apply(tables, edits):
+        with guard:
+            running[0] += 1
+            overlaps.append(running[0])
+        calls.append(tuple(e.segment_ids for e in edits))
+        time.sleep(0.05)
+        with guard:
+            running[0] -= 1
+        return FakeEdited({s for e in edits for s in e.segment_ids}, [])
+
+    monkeypatch.setattr(closures, "apply_edits", slow_apply)
+    rt = bare_runtime()
+    rt._cache_size = 8
+    edits = [[NetworkEdit(kind="close", segment_ids=(s,))] for s in "aabc"]
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(rt.edited_tables, edits))
+    # Never two recomputes at once (numba's workqueue layer aborts on that), and the
+    # second request for "a" waited and took the first one's tables.
+    assert max(overlaps) == 1
+    assert sorted(calls) == [(("a",),), (("b",),), (("c",),)] and rt.cache_hits == 1
+
+
 def test_with_conservation_off_the_edited_predictions_are_returned_as_they_are(
     monkeypatch,
 ):
@@ -220,3 +252,47 @@ def test_route_graph_finds_the_shortest_walk_and_says_when_theres_none():
     # Points snap only to the main part, so a point by the island still reaches the network.
     node, _ = g.snap((930, 900))
     assert g.node_ids[node] in {1, 2, 3, 4}
+
+
+def test_adjustments_are_applied_beside_the_base_predictions(monkeypatch):
+    from src.agents.adjustment_spec import AdjustmentExtraction, AdjustmentSpec
+    from src.agents.places import ConfirmedPlace
+
+    rt = bare_runtime()
+    monkeypatch.setattr(rt, "_predict", lambda tables, ids, hours: predictor(BASE)(ids))
+    monkeypatch.setattr(
+        rt,
+        "hour_context",
+        lambda hours: pd.DataFrame(
+            {"sun_elevation_deg": 30.0, "precipitation_mm": 0.0, "temperature_c": 20.0},
+            index=pd.DatetimeIndex(hours),
+        ),
+    )
+    text = "The lane at a is quiet in the morning"
+
+    def u(value, evidence):
+        return {"value": value, "source": "user_text", "evidence": evidence}
+
+    ex = AdjustmentExtraction.model_validate(
+        {
+            "statement": text,
+            "places": [u({"mention": "The lane at a"}, "The lane at a")],
+            "conditions": u({"hours": [9, 12]}, "in the morning"),
+            "direction": u("fewer", "quiet"),
+        },
+        context={"text": text},
+    )
+    spec = (
+        AdjustmentSpec.from_extraction(ex, "melbourne", text)
+        .confirm(0, ConfirmedPlace(label="a", segment_ids=("a",)))
+        .with_strength("strong")
+    )
+    plain = rt.predict([], ["a", "b"], HOURS)
+    assert "adjusted" not in plain
+    out = rt.predict([], ["a", "b"], HOURS, adjustments=[spec])
+    pd.testing.assert_frame_equal(out[plain.columns], plain)
+    m = spec.effect()
+    a = out[out["segment_id"] == "a"].set_index("hour")
+    assert a.loc[HOURS[0], "adjusted"] == 50.0  # 8 o'clock: before the condition
+    assert a.loc[HOURS[1], "adjusted"] == pytest.approx(50.0 * m)
+    assert not out.loc[out["segment_id"] == "b", "applies_0"].any()

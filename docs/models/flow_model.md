@@ -47,7 +47,7 @@ All scoring is in `src/models/flow/evaluate.py`, named as in `experiment_trackin
 | `coverage80_raw_cv` | The same for the quantile models' interval before widening |
 | `interval_margin_low`, `interval_margin_high` | The widening, on log1p counts (also in `selected.json`) |
 | `interval_width_ratio` | Median of (1 + upper) / (1 + lower) for the widened interval |
-| `log_mae_holdout`, `wape_holdout` | On the holdout precincts, once (selected model only) |
+| `log_mae_holdout`, `wape_holdout` | On the holdout precincts, once (selected model only). The current champions' results, by precinct and sensor: [holdout_precincts.md](holdout_precincts.md) |
 | `coverage80_holdout`, `coverage80_raw_holdout` | The final interval models' coverage on the holdout precincts, after and before widening (selected model only) |
 | `log_mae_<part>`, `wape_<part>` | Event days, other days and each era of `configs/bias.yaml`, scored apart (`standard_parts`, `score_parts`; selected model only) |
 | `worst_slice_ratio` | Worst bias-slice WAPE over overall WAPE (selected model only) |
@@ -78,7 +78,7 @@ The inner folds draw on the same sensors the `*_cv` metrics score, so tuned `*_c
 Then, for the winner:
 - 10% and 90% quantile models of the same family are trained on the same folds, and their interval is widened from its out-of-fold misses (conformalized quantile regression, below), which gives `coverage80_cv`;
 - the model and its two interval models are fitted on up to 2 million rows from every fold sensor;
-- the holdout precincts are scored for the first time: uncalibrated, and calibrated on one or two of each precinct's sensors (one scale from their first 28 days, applied to the others). The UniMelb edge is split at the Metro Tunnel opening;
+- the holdout precincts are scored for the first time: uncalibrated, and calibrated on one or two of each precinct's sensors (one scale from their first 28 days, applied to the others). The UniMelb edge is split at the Metro Tunnel opening. Results for the current champions are in [holdout_precincts.md](holdout_precincts.md);
 - the calibration curve: one site-wide scale from k = 1, 3, 5, 10, 20 random sensors, applied to the rest, 20 draws each. In Melbourne this mostly shows that one scale can't fix errors that differ by sensor: the model trained there, so there is no city-wide offset to remove. It's meant for a new city such as NYC, where there is one;
 - feature importance: mean |SHAP| (TreeExplainer) on a 2,000-row sample, with permutation importance as the fallback.
 

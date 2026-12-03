@@ -1,0 +1,120 @@
+{
+  "site": "neu_boston",
+  "event": {
+    "date": "2026-09-08",
+    "start": "12:30",
+    "end": "16:30",
+    "official_tables": 584,
+    "official_areas": 12,
+    "source": "https://news.northeastern.edu/2026/09/04/boston-fall-fest-guide-2026/"
+  },
+  "alternative": null,
+  "runs": 72,
+  "grid": {
+    "attendance": [
+      3000,
+      6000,
+      10000,
+      15000
+    ],
+    "on_campus_share": [
+      0.4,
+      0.6,
+      0.8
+    ],
+    "t_share_of_rest": 0.5,
+    "t_split": [
+      "even",
+      "gated"
+    ],
+    "seeds": [
+      1,
+      2,
+      3
+    ]
+  },
+  "behaviour": {
+    "dwell_minutes": [
+      60,
+      120
+    ],
+    "arrival_shape": [
+      1.6,
+      2.4
+    ],
+    "arrival_window_minutes": 180,
+    "zones_visited": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "speed_mps": 1.2,
+    "route_draws": 6,
+    "route_noise": 0.6,
+    "block_minutes": 5
+  },
+  "hotspots": {
+    "top_n": 25,
+    "robust_share": 0.9,
+    "min_length_m": 10
+  },
+  "zones": {
+    "Krentzman Quad": 18,
+    "Centennial Common": 31,
+    "West Village Quad": 13,
+    "Sculpture Park": 3,
+    "World Series Way": 9,
+    "Robinson Quad": 6,
+    "Egan Pathway": 15,
+    "Library Quad": 20,
+    "Cabot Pathway and Quad": 10,
+    "JDOAAI Quad": 25,
+    "West Campus": 19
+  },
+  "zone_path_m": {
+    "Krentzman Quad": 324.3,
+    "Centennial Common": 615.5,
+    "West Village Quad": 402.6,
+    "Sculpture Park": 89.4,
+    "World Series Way": 274.4,
+    "Robinson Quad": 145.6,
+    "Egan Pathway": 612.1,
+    "Library Quad": 474.0,
+    "Cabot Pathway and Quad": 232.7,
+    "JDOAAI Quad": 568.2,
+    "West Campus": 585.5
+  },
+  "station_weights": {
+    "even": {
+      "Ruggles": 0.25,
+      "Massachusetts Avenue": 0.25,
+      "Symphony": 0.25,
+      "Northeastern": 0.25
+    },
+    "gated": {
+      "Ruggles": 0.6253609541745135,
+      "Massachusetts Avenue": 0.2701820464532329,
+      "Symphony": 0.052228499686126806,
+      "Northeastern": 0.052228499686126806
+    }
+  },
+  "station_weight_sources": {
+    "Ruggles": "gated entries, Sep-Oct 2026 weekdays 12:00-18:00",
+    "Massachusetts Avenue": "gated entries, Sep-Oct 2026 weekdays 12:00-18:00",
+    "Symphony": "gated entries, Sep-Oct 2025 weekdays 12:00-18:00",
+    "Northeastern": "no gates: set equal to Symphony (assumption)"
+  },
+  "residence_halls": 47,
+  "beds_total": 8423,
+  "beds_per_m2_footprint": 0.1790164014638292,
+  "walk_ring_nodes": 1152,
+  "assumptions": [
+    "Table positions inside a zone: spread along the zone's paths (the data give zones and table numbers, not spots).",
+    "West Campus and the O'Bryant Institute area are placed by hand.",
+    "Origins: residence-hall weights by 2012 IMP beds or footprint area; T and walk-in shares; station split even or by gated entries.",
+    "Arrival curve, dwell range, zones visited and walking speed.",
+    "Walkers don't slow down or reroute when paths fill."
+  ],
+  "caveat": "Planning guidance, never a crowd-safety or capacity assessment (CLAUDE.md core rule 7). Outdoor paths only. No headcount exists."
+}

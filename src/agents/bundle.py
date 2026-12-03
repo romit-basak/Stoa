@@ -20,7 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Unit = Literal["people per hour", "people", "percent", "metres", "minutes"]
-BundleKind = Literal["prediction", "comparison", "route", "explanation"]
+BundleKind = Literal["prediction", "comparison", "route", "explanation", "forecast"]
 
 PLANNING_CAVEAT = (
     "Planning guidance: predicted passersby, not a crowd-safety assessment."
@@ -30,6 +30,28 @@ CLOSURE_CAVEAT = (
     "closure affects is kept fixed (an assumption), so the total doesn't change; the model "
     "decides how they spread over the remaining streets. Treat the changes as estimates."
 )
+
+ADJUSTMENTS_NOT_DERIVED = (
+    "Local-knowledge adjustments aren't applied to these numbers: their sizes haven't been "
+    "derived from data yet."
+)
+
+
+def adjustment_caveat(
+    statement: str, strength: str, effect_text: str, conditional: bool
+) -> str:
+    """What the narration must say about an adjustment applied to a run (core rule 11)."""
+    when = " in the hours its conditions hold" if conditional else ""
+    return (
+        f'The adjusted figures include your statement "{statement}" at {strength} '
+        f"strength: {effect_text} on the segments confirmed for it{when}. This is an assumption "
+        "from local knowledge, sized from how far Melbourne places differ from the model's "
+        "predictions; the base figures are the model's own prediction."
+    )
+
+
+def adjustment_not_applied(statement: str, reason: str) -> str:
+    return f'Your statement "{statement}" isn\'t applied to these numbers: {reason}.'
 
 
 ENTRANCE_CAVEAT = (
@@ -131,7 +153,10 @@ class Figure(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    key: str = Field(description="What it is, e.g. 'peak:12345-0' or 'total:12345-0'")
+    key: str = Field(
+        description="What it is, e.g. 'peak:12345-0', 'total:12345-0' or "
+        "'adjusted_total:12345-0'"
+    )
     value: float
     unit: Unit
     text: str = Field(description="How the template writes it, e.g. '1,200' or '+15%'")
@@ -165,7 +190,7 @@ class Bundle(BaseModel):
     labels: list[str] = Field(
         default=[],
         description="What the bundle contains that needs labelled wording: 'closure', "
-        "'adjustment', 'event_forecast'",
+        "'adjustment', 'event_forecast', 'forecast' (run_walkers)",
     )
     compared: tuple[str, str] | None = Field(
         None, description="For a comparison, the two bundles compared (a, b)"

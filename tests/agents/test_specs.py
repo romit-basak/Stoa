@@ -315,7 +315,9 @@ def test_effect_comes_from_the_table_after_the_user_picks_a_level():
     a = a.with_strength("slight")
     assert a.effect({"fewer": {"slight": 0.9}}) == 0.9
     with pytest.raises(EffectTableMissing):
-        a.effect()  # configs/agents.yaml has no table until it's derived from data
+        a.effect({})  # an empty table: nothing derived from data yet
+    # The derived table in configs/agents.yaml: "fewer" multipliers are below one.
+    assert 0 < a.effect() < 1
 
 
 def test_the_schema_asks_for_local_times_without_an_offset():

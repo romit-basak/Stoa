@@ -29,7 +29,13 @@ def _vic_dates() -> pd.DataFrame:
 
 
 @pytest.mark.parametrize(
-    "name", ["vic_school_terms", "unimelb_teaching_periods", "neu_academic_calendar"]
+    "name",
+    [
+        "vic_school_terms",
+        "unimelb_teaching_periods",
+        "neu_academic_calendar",
+        "boston_public_schools",
+    ],
 )
 def test_calendar_ranges_are_ordered(name):
     cal = yaml.safe_load((CAL / f"{name}.yaml").read_text())

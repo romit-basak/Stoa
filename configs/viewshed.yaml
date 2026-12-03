@@ -1,0 +1,80 @@
+# Viewshed engine, visibility links and storefront exposure (src/viewshed/,
+# docs/viewshed/plan.md, docs/viewshed/storefront_exposure.md). Paths under data/raw/ unless
+# noted. Every distance is in metres.
+
+engine:
+  step_m: 0.2             # ray-march spacing: below the 1 m raster pixel, so walls can't leak
+  device: null            # null: CUDA, then Apple MPS, then the CPU
+  batch_rays: 400000      # rays per visible_mask_multi call
+
+# The surface the rays march over: bare ground from the DEM, building tops burned in.
+surface:
+  resolution_m: 1.0
+  sites:
+    melbourne:
+      dem: dem/melbourne_ga_lidar_5m.tif
+      dem_nodata: 0       # voids and water read 0; filled from the nearest valid ground
+      dem_min_valid: -5   # isolated pits below this (to -80 m, docs/data_cards/dem.md) too
+      buildings: melbourne_portal/2023-building-footprints.geojson
+      # Each stacked tier's top, in metres AHD like the DEM, so it is burned as it is.
+      top_field: footprint_max_elevation
+      top_is_absolute: true
+      type_field: footprint_type
+      # Bridges, jetties, ramps and tunnels aren't walls: people see under or over them.
+      solid_types: [Structure, Toilet, Public Toilet, Tram Stop, Train Platform]
+      face_types: [Structure]    # storefronts are sampled on these
+    neu_boston:
+      dem: dem/neu_boston_usgs_3dep_1m.tif
+      buildings: boston_buildings/neu_boston_buildings.geojson
+      # Roof minus ground elevation (feet), set on the DEM's ground under the footprint, so
+      # the two sources' vertical datums never mix.
+      top_field: ROOF_ELEV_2010
+      base_field: GRND_ELEV_2010
+      scale: 0.3048
+      top_is_absolute: false
+
+# Areas the links table is built for: a box (lon_min, lat_min, lon_max, lat_max) in a site.
+# Eye points come from segments up to cutoff_m outside the box, so faces near its edge see
+# all their segments.
+areas:
+  melbourne_cbd:
+    site: melbourne
+    bbox: [144.9510, -37.8220, 144.9740, -37.8070]   # the Hoddle Grid and its edges
+  melbourne_block:     # one block (Swanston, Collins, Elizabeth, Bourke) for timing
+    site: melbourne
+    bbox: [144.9625, -37.8160, 144.9660, -37.8135]
+
+links:
+  eye_spacing_m: 15       # eye points along each segment (at least its midpoint)
+  eye_height_m: 1.6
+  face_spacing_m: 4       # face points along each building face
+  face_height_m: 3.0      # storefront height above the ground in front of it
+  face_offset_m: 1.0      # face points sit this far out from the wall, off its own pixels
+  min_face_length_m: 2.0  # straight wall pieces shorter than this get no face point
+  simplify_m: 0.5         # footprint outlines are simplified first (curves into fewer walls)
+  cutoff_m: 80
+  # Eyes on these segments are skipped: indoors, in tunnels or below ground.
+  skip_indoor: true
+  out_dir: data/viewshed  # <out_dir>/<area>/ (not DVC-tracked; rebuilt from the inputs)
+
+exposure:
+  # A labelled assumption: a face this far away counts half as much as one beside the walker.
+  half_distance_m: 25
+  # People see what is ahead of them: a walker counts a face within this angle of their
+  # direction of travel (a labelled assumption; the case study varies it).
+  cone_deg: 60
+  default_split: 0.5      # share walking in the segment's drawn direction, when unmeasured
+  # A storefront is the face points within this distance of the snapped point that face the
+  # same way (normals within frontage_normal_deg).
+  frontage_radius_m: 6
+  frontage_normal_deg: 45
+  max_snap_m: 30          # a candidate farther than this from any face point is refused
+  # Measured direction splits for sensor segments, from counts_hourly (direction_1/2 are
+  # only filled from November 2022).
+  split_from: "2022-11-01"
+  split_min_hours: 200    # fewer counted hours than this: the default split
+
+# The area whose links the API serves per site (POST /storefronts/compare). The API image
+# needs <links.out_dir>/<area>/ and <links.out_dir>/<site>/direction_splits.parquet.
+serving:
+  melbourne: melbourne_cbd

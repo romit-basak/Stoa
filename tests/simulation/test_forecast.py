@@ -234,3 +234,115 @@ def test_stations_move_to_their_exit_facing_the_venue_and_busy_streets_cost_less
     assert f["busy"] < f["mid"] < f["quiet"]
     assert f["mid"] == pytest.approx(1.0)
     assert fv.busy_factor(pred, 0.0) == {}
+
+
+def test_screen_line_counts_routes_that_cross_it_not_ones_that_end_short():
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    from src.simulation import forecast_validate as fv
+
+    edges = gpd.GeoDataFrame(
+        {"segment_id": ["own", "par", "stub", "cross", "far"]},
+        geometry=[
+            LineString([(0, 0), (100, 0)]),  # the sensor's segment; sensor at x = 50
+            LineString([(0, 10), (100, 10)]),  # parallel footway across the street
+            LineString(
+                [(55, 5), (90, 5)]
+            ),  # parallel piece that starts past the sensor
+            LineString([(50, -40), (50, 40)]),  # crossing the street at the sensor
+            LineString([(0, 60), (100, 60)]),  # parallel, beyond the half width
+        ],
+    )
+    sensors = pd.DataFrame({"location_id": [7], "segment_id": ["own"]})
+    seen = fv.screen_lines(edges, sensors, {7: (50.0, 2.0)}, 20, 30)[7]
+    assert seen == {"own", "par"}
+    # The corridor rule takes the stub too: it lies within 20 m of the segment's middle.
+    assert "stub" in fv.corridors(edges, sensors, 20, 30)[7]
+    # No surveyed position: the line goes through the segment's middle.
+    assert fv.screen_lines(edges, sensors, {}, 20, 30)[7] == {"own", "par"}
+
+
+def test_by_line_riders_get_off_at_their_lines_nearest_stop():
+    c = cfg()
+    c = {
+        **c,
+        "max_points": 4,
+        "access": {
+            **c["access"],
+            "tram": {**c["access"]["tram"], "radius_m": 900, "by_line": True},
+        },
+    }
+    _, ends = grid()
+    ids, tree = fc.node_index(ends)
+    stops = pd.DataFrame(
+        {
+            "name": ["Stop 1: Near", "Stop 2: Far", "Stop 2: Far", "Stop 3: Other"],
+            "mode": ["tram_stop"] * 4,
+            "x": [600.0, 900.0, 900.0, 500.0],
+            "y": [500.0, 500.0, 500.0, 1100.0],
+            "line": ["tram:1", "tram:1", "tram:2", "tram:3"],
+        }
+    )
+    pts = fc.transit_points(stops, (500.0, 500.0), c, ids, tree)
+    names = {p.name: p.weight for p in pts}
+    # Line 1 also serves the nearer Stop 1, so Stop 2 keeps only line 2's riders.
+    assert set(names) == {"Stop 1: Near", "Stop 2: Far", "Stop 3: Other"}
+    d = np.hypot(stops["x"] - 500, stops["y"] - 500)
+    lines = fc.line_stops(stops.assign(stem=stops["name"], d=d))["lines"]
+    assert lines.to_dict() == {"Stop 1: Near": 1, "Stop 2: Far": 1, "Stop 3: Other": 1}
+    assert sum(names.values()) == pytest.approx(1.0)
+    off = {
+        **c,
+        "access": {**c["access"], "tram": {**c["access"]["tram"], "by_line": False}},
+    }
+    by_distance = {
+        p.name for p in fc.transit_points(stops, (500.0, 500.0), off, ids, tree)
+    }
+    assert by_distance == set(names)  # same places, weighted by distance only
+
+
+def test_one_name_on_two_streets_makes_two_places():
+    t = pd.DataFrame(
+        {
+            "stem": ["Stop 1", "Stop 1", "Stop 1"],
+            "line": ["tram:86", "tram:96", "tram:12"],
+            "x": [0.0, 20.0, 300.0],
+            "y": [0.0, 0.0, 0.0],
+            "d": [500.0, 510.0, 700.0],
+        }
+    )
+    places = fc.line_stops(t, merge_m=100)
+    assert places.loc["Stop 1", "lines"] == 2
+    assert places.loc["Stop 1", "x"] == pytest.approx(10.0)
+    assert places.loc["Stop 1 #2", "lines"] == 1
+
+
+def test_split_fit_helpers_read_the_rest_scenario_and_flag_overloads():
+    from src.simulation import forecast_validate as fv
+
+    vcfg = {
+        "share_scenarios": {"balanced": {"train": 0.45, "tram": 0.3, "walk": 0.25}},
+        "measured_shares": {"rest_scenario": "balanced"},
+    }
+    assert fv.split_modes(vcfg) == ["tram", "walk"]
+    assert fv.rest_ratio(vcfg) == pytest.approx(
+        {"tram": 0.3 / 0.55, "walk": 0.25 / 0.55}
+    )
+    t = pd.DataFrame(
+        {
+            "location_id": [1, 1, 2, 2],
+            "hour": [0, 1, 0, 1],
+            "pedestriancount": [150.0, 150.0, 110.0, 90.0],
+            "background": [100.0, 100.0, 100.0, 100.0],
+            "walkers": [40.0, 60.0, 300.0, 300.0],
+        }
+    )
+    other = t.assign(walkers=t["walkers"] * 2)
+    tab = fv.by_sensor_table({7: t, 11: other})
+    assert tab.loc[1, "uplift"] == 50.0 and tab.loc[1, "walkers"] == 75.0
+    assert tab.loc[1, "ratio"] == 1.5
+    # Sensor 2 sees no extra traffic on average: the ratio divides by at least 1.
+    assert tab.loc[2, "ratio"] == 450.0
+    later = fv.by_sensor_table({7: t}, lambda d: d["hour"] >= 1)
+    assert later.loc[1, "walkers"] == 60.0

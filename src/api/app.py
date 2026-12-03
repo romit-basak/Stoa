@@ -6,6 +6,9 @@ Endpoints:
 - GET  /health   200 once at least one model is loaded, 503 before;
 - GET  /model    which model version serves each variant, and its training metrics;
 - POST /predict  predicted pedestrians per segment and hour, with an 80% range;
+- POST /storefronts/compare  candidate storefronts side by side: pass-by and exposure (visible
+  impressions, not predicted customers) per hour, from the site build's visibility links
+  (src/api/storefronts.py, docs/api/storefronts.md);
 - /map/... and /agent/...  the map layers and the planning agent's sessions, for the dashboard
   (src/api/agent_routes.py, docs/api/agent_api.md). The agent's messages use Gemini on
   Vertex AI with the service's own credentials; STOA_AGENT_LLM=off turns it off, and then
@@ -15,7 +18,9 @@ Settings (environment):
 - STOA_MODEL_URI_RICH, STOA_MODEL_URI_PORTABLE: where to load each variant from (default the
   registry's `champion`, e.g. models:/stoa-flow-rich@champion; needs MLFLOW_TRACKING_URI,
   and the tunnel to the VM during development). A variant set to "" isn't loaded.
-- STOA_SITE: the site served (default the training site, counts_hourly.site).
+- STOA_SITE: the site served (default the training site, counts_hourly.site). A site other
+  than the training site serves only the variants in `sites.<site>.serve_variants`
+  (configs/data.yaml); NEU Boston is portable only, an unvalidated transfer.
 - STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
@@ -37,10 +42,17 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes
+from src.api import agent_routes, storefronts
 from src.api import model as model_mod
-from src.api.features import BadHours, SiteTables, UnknownSegments, build_features
+from src.api.features import (
+    BadHours,
+    SiteTables,
+    UnknownSegments,
+    VariantNotServed,
+    build_features,
+)
 from src.api.weather import ForecastWeather, WeatherUnavailable
+from src.ingest.common import REPO_ROOT
 
 log = logging.getLogger("stoa.api")
 
@@ -133,8 +145,9 @@ def create_app(
     models: dict[str, model_mod.LoadedModel | str] | None = None,
     weather: ForecastWeather | None = None,
     agent: agent_routes.AgentDeps | None = None,
+    storefront_tables: storefronts.StorefrontTables | None = None,
 ) -> FastAPI:
-    state: dict[str, Any] = {"agent": agent}
+    state: dict[str, Any] = {"agent": agent, "storefronts": storefront_tables}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -200,6 +213,7 @@ def create_app(
             "site": state["tables"].site,
             "timezone": state["tables"].timezone,
             "center": list(state["tables"].center),
+            "variants_served": list(state["tables"].variants),
             "release": os.environ.get("STOA_RELEASE") or None,
             "commit": os.environ.get("STOA_COMMIT") or None,
             "example_segment_id": example_segment(state["tables"]),
@@ -245,12 +259,17 @@ def create_app(
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(req: PredictRequest) -> PredictResponse:
-        m = ready().get(req.variant)
-        if m is None:
-            raise HTTPException(503, f"the {req.variant} model isn't loaded")
         tables: SiteTables = state["tables"]
         if req.site not in (None, tables.site):
             raise HTTPException(422, f"this API serves {tables.site}, not {req.site}")
+        if req.variant not in tables.variants:
+            raise HTTPException(
+                422,
+                f"{tables.site} is served with {', '.join(tables.variants)} only",
+            )
+        m = ready().get(req.variant)
+        if m is None:
+            raise HTTPException(503, f"the {req.variant} model isn't loaded")
         hours = [pd.Timestamp(h) for h in req.hours]
         try:
             from src.api.features import localize
@@ -262,7 +281,7 @@ def create_app(
             )
         except UnknownSegments as e:
             raise HTTPException(404, {"unknown_segment_ids": e.segments[:50]}) from e
-        except BadHours as e:
+        except (BadHours, VariantNotServed) as e:
             raise HTTPException(422, str(e)) from e
         except WeatherUnavailable as e:
             raise HTTPException(503, str(e)) from e
@@ -288,6 +307,75 @@ def create_app(
             predictions=preds,
             sources=sources,
         )
+
+    def storefront_tables_() -> storefronts.StorefrontTables:
+        """The site's visibility links, loaded on first use (503 if the build has none)."""
+        if state.get("storefronts") is None:
+            try:
+                state["storefronts"] = storefronts.StorefrontTables.load(
+                    state["tables"].site
+                )
+            except (FileNotFoundError, KeyError) as e:
+                raise HTTPException(
+                    503, f"no visibility links for {state['tables'].site}: {e}"
+                ) from e
+        return state["storefronts"]
+
+    def weather_for(hours: list[pd.Timestamp]) -> pd.DataFrame:
+        """The forecast when it covers the hours, else the archive (past weeks). Hours
+        neither covers are refused, never predicted without weather."""
+        from src.api.features import localize
+        from src.features import counts_hourly as ch
+
+        tables = state["tables"]
+        times = localize(hours, tables.timezone)
+        try:
+            return state["weather"].for_hours(times["ts_utc"])
+        except (BadHours, WeatherUnavailable) as e:
+            path = REPO_ROOT / tables.data_cfg["raw_dir"] / "weather"
+            try:
+                archive = ch.read_weather(path, tables.site)
+            except (FileNotFoundError, OSError, ValueError):
+                raise BadHours(f"{e}; and no weather archive is held") from e
+            got = ch.weather_for_counts(
+                times["ts_utc"],
+                archive,
+                tables.fcfg["counts_hourly"]["weather_interval_vars"],
+            )
+            if got.isna().any(axis=1).any():
+                raise BadHours(
+                    f"{e}; the weather archive ends {archive.index.max():%Y-%m-%d %H:%M} "
+                    "UTC, so some hours have no weather"
+                ) from e
+            return archive
+
+    @app.post("/storefronts/compare")
+    def storefronts_compare(req: storefronts.CompareRequest) -> dict[str, Any]:
+        m = ready().get(req.variant)
+        if m is None:
+            raise HTTPException(503, f"the {req.variant} model isn't loaded")
+        tables: SiteTables = state["tables"]
+        st = storefront_tables_()
+
+        predict = storefronts.model_predictor(tables, m, weather_for, req.variant)
+
+        st_ = tables.steepness
+        try:
+            body = storefronts.compare(
+                st,
+                req,
+                predict,
+                segment_label=storefronts.segment_labels(tables.site),
+                has_sensor=lambda s: (
+                    st_ is not None
+                    and s in st_.index
+                    and st_.loc[s, "place_source"] == "sensor"
+                ),
+            )
+        except BadHours as e:
+            raise HTTPException(422, str(e)) from e
+        body["model_version"] = m.label
+        return body
 
     def agent_deps() -> agent_routes.AgentDeps:
         """The agent's runtime and map, built on first use from the loaded tables and model."""

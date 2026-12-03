@@ -44,3 +44,9 @@ WorldCover clip in the bbox: built-up 78.4%, tree cover 18.3%, grass 2.2%, other
 ## Weather
 
 Open-Meteo ERA5 at the campus centre, 2009-01-01 → 2026-09-28, local time (America/New_York), 155,520 hours, no nulls or duplicates.
+
+## Rebuild, 2 December 2026
+
+The OSM stages were rebuilt (`python -m src.features.osm --site neu_boston`, about 70 s with shade) after main started counting `railway=halt` as a tram stop. The Green Line E surface stops (Northeastern, Museum of Fine Arts, Longwood Medical Area; nodes 7762578821, 7762578820, 7762578818) are now in the transit layer, and `tram_stop_dist_m` has a median of 935 m instead of the 2,000 m cap. Segments and IDs are unchanged (9,345). Station entrances: Ruggles 1, Massachusetts Avenue 1, Symphony 6.
+
+The site is served with the portable model only, as an unvalidated transfer, with Northeastern's and Boston Public Schools' calendars (`calendars.terms` in `configs/data.yaml`). The case study is [docs/case_studies/neu_boston.md](../case_studies/neu_boston.md). MBTA gated station entries for Ruggles, Massachusetts Avenue and Symphony have their own [card](mbta_gated_entries.md).

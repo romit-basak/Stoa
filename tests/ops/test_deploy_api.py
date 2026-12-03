@@ -147,6 +147,7 @@ class Deploy:
             "GITHUB_OUTPUT": str(tmp / "outputs"),
             "RUNNER_TEMP": str(tmp),
             "STOA_DEPLOY_LOCK_POLL": "0.2",
+            "STOA_DEPLOY_LOCK_RETRY": "0.1",
         }
         self.lock = tmp / "bucket" / "serving" / "locks" / "stoa-api"
 
@@ -347,9 +348,12 @@ def test_lock_write_error_is_not_mistaken_for_a_held_lock(tmp_path):
     d.env["STOA_DEPLOY_LOCK_WAIT"] = (
         "2"  # if it were mistaken for a held lock, fail fast
     )
+    d.env["STOA_DEPLOY_LOCK_RETRY"] = "0.5"
+    start = time.monotonic()
     r = d.run("--force")
     assert r.returncode == 1
     assert "403" in r.stderr and "couldn't create" in r.stderr
+    assert time.monotonic() - start >= 1.0  # three tries, paused between them
     assert "waiting" not in r.stdout and "docker build" not in d.calls
 
 

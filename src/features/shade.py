@@ -10,7 +10,9 @@ Two variants, because heights come from different places:
 - portable: OSM buildings; height from `height`, else `building:levels` x level_height_m,
   else default_height_m (a labelled assumption, counted in the meta);
 - rich: the city's own heights where a site has them (City of Melbourne 2023 footprints,
-  City of Boston buildings), empty elsewhere.
+  City of Boston buildings), empty elsewhere. A footprint's height is measured from the
+  ground its building stands on, so the upper tier of a stacked tower casts the tower's
+  shadow (see `city_height_m`).
 
 The sweep uses each footprint's convex hull with its moved copy, which slightly overstates
 the shadow of a concave building (an L-shaped block also shades its inner corner).
@@ -112,6 +114,24 @@ def osm_heights(buildings: gpd.GeoDataFrame, cfg: dict[str, Any]) -> gpd.GeoData
     )
 
 
+def city_height_m(frame: pd.DataFrame, spec: dict[str, Any]) -> pd.Series:
+    """Height of each footprint above the ground its building stands on, in metres.
+
+    A source either gives the height directly (`height_field`, times `scale`), or gives the
+    top of each footprint and the ground of its structure as elevations (`top_field` and
+    `base_field`). The City of Melbourne layer is the second kind: a tower's upper tier is
+    its own polygon, and its `footprint_extrusion` is only that tier's own thickness. A tier
+    from 91.5 m to 97.5 m AHD on a structure based at 27.5 m stands 70 m above the ground,
+    not 6 m, so the shadow uses the tier's top minus the structure's base.
+    """
+    scale = spec.get("scale", 1.0)
+    if "top_field" in spec:
+        top = pd.to_numeric(frame[spec["top_field"]], errors="coerce")
+        base = pd.to_numeric(frame[spec["base_field"]], errors="coerce")
+        return (top - base) * scale
+    return pd.to_numeric(frame[spec["height_field"]], errors="coerce") * scale
+
+
 def city_heights(
     site: Site, data_cfg: dict[str, Any], cfg: dict[str, Any]
 ) -> gpd.GeoDataFrame | None:
@@ -124,9 +144,7 @@ def city_heights(
         log.warning("%s not held: no rich shade for %s", path, site.name)
         return None
     b = gpd.read_file(path)
-    height = pd.to_numeric(b[spec["height_field"]], errors="coerce") * spec.get(
-        "scale", 1.0
-    )
+    height = city_height_m(b, spec)
     out = gpd.GeoDataFrame(
         {"height_m": height.to_numpy(), "height_source": "city"},
         geometry=b.geometry.to_numpy(),

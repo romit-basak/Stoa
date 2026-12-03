@@ -41,10 +41,20 @@ def settings() -> dict[str, Any]:
 
 
 def load_graph(
-    s: dict[str, Any], centre: tuple[float, float], radius_m: float
+    s: dict[str, Any],
+    centre: tuple[float, float],
+    radius_m: float,
+    site: str | None = None,
 ) -> tuple[gpd.GeoDataFrame, Any, dict[Any, tuple[float, float]]]:
-    """The routing graph within `radius_m` of the venue, and each node's coordinates."""
-    edges = gpd.read_parquet(REPO_ROOT / s["routing_edges"])
+    """The routing graph within `radius_m` of the venue, and each node's coordinates.
+
+    With `site`, the site's own graph (`forecast.routing_edges`); without it, the walkers'
+    graph (`routing_edges`, Melbourne's), as the Marvel Stadium validation uses.
+    """
+    path = (
+        s["forecast"]["routing_edges"].format(site=site) if site else s["routing_edges"]
+    )
+    edges = gpd.read_parquet(REPO_ROOT / path)
     edges = edges[edges["in_main_component"].fillna(False).astype(bool)]
     x, y = centre
     edges = edges.cx[x - radius_m : x + radius_m, y - radius_m : y + radius_m]
@@ -59,7 +69,54 @@ def load_graph(
 def transit_table(path: Path, crs: Any) -> pd.DataFrame:
     t = gpd.read_parquet(path).to_crs(crs)
     pt = t.geometry.representative_point()
-    return pd.DataFrame({"name": t["name"], "mode": t["mode"], "x": pt.x, "y": pt.y})
+    out = pd.DataFrame({"name": t["name"], "mode": t["mode"], "x": pt.x, "y": pt.y})
+    if {"osm_type", "osm_id"} <= set(t.columns):
+        out["osm"] = (t["osm_type"] + "/" + t["osm_id"].astype(str)).to_numpy()
+    return out
+
+
+def transit_lines(pbf: Path, routes: list[str]) -> pd.DataFrame:
+    """Each line's stops from the extract's route relations: line ('<route>:<ref>', so the
+    variants and both directions of a line are one line) and osm ('node/<id>')."""
+    import osmium
+
+    rows = []
+    fp = (
+        osmium.FileProcessor(str(pbf))
+        .with_filter(osmium.filter.EntityFilter(osmium.osm.RELATION))
+        .with_filter(osmium.filter.KeyFilter("route"))
+    )
+    for rel in fp:
+        route = rel.tags.get("route")
+        if route not in routes:
+            continue
+        line = f"{route}:{rel.tags.get('ref') or rel.tags.get('name') or rel.id}"
+        rows += [
+            (line, f"node/{m.ref}")
+            for m in rel.members
+            if m.type == "n" and m.role.startswith(("stop", "platform"))
+        ]
+    return pd.DataFrame(rows, columns=["line", "osm"]).drop_duplicates()
+
+
+def with_lines(transit: pd.DataFrame, fcfg: dict[str, Any], site: str) -> pd.DataFrame:
+    """The transit table with one row per stop and line for the modes set `by_line`.
+
+    Stops of those modes on no line keep one row with no line; other modes are unchanged.
+    The lines come from the site build's transit_lines.parquet, else from the extract
+    (src/features/osm_tables.py).
+    """
+    from src.features.common import site_settings
+    from src.features.osm_tables import stop_lines
+
+    routes = [
+        m["route"] for m in fcfg["access"].values() if m.get("by_line") and "route" in m
+    ]
+    if not routes or "osm" not in transit:
+        return transit
+    lines = stop_lines(site_settings(site), routes)
+    log.info("%d %s lines in the extract", lines["line"].nunique(), routes)
+    return transit.merge(lines, on="osm", how="left")
 
 
 def point_table(path: Path, crs: Any) -> pd.DataFrame:
@@ -70,8 +127,13 @@ def point_table(path: Path, crs: Any) -> pd.DataFrame:
 
 
 def access_transit(site: str, crs: Any, fcfg: dict[str, Any], venue_xy) -> pd.DataFrame:
-    """The transit layer, with stations moved to their exit facing the venue."""
-    transit = transit_table(REPO_ROOT / fcfg["transit_layer"].format(site=site), crs)
+    """The transit layer, with stations moved to their exit facing the venue, and stops
+    listed per line for the modes set `by_line`."""
+    transit = with_lines(
+        transit_table(REPO_ROOT / fcfg["transit_layer"].format(site=site), crs),
+        fcfg,
+        site,
+    )
     train = fcfg["access"]["train"]
     entrances = point_table(
         REPO_ROOT / f"data/interim/osm/{site}/entrances.parquet", crs
@@ -229,7 +291,7 @@ def main() -> None:
         )
         + 500
     )
-    _, graph, ends = load_graph(s, venue_xy, radius)
+    _, graph, ends = load_graph(s, venue_xy, radius, site)
     ids, tree = fc.node_index(ends)
     plan = plan_from_spec(
         spec, dt.date.fromisoformat(args.today), site_cfg["timezone"], locate, ids, tree

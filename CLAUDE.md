@@ -10,7 +10,8 @@ Users: city planners (primary), campus planners, event organizers (outdoor appro
 
 Case studies:
 - **Melbourne**: training and validation. All accuracy claims rest here.
-- **NEU Boston campus**: demonstration (no local ground truth). Not validated; any claim beyond Melbourne rests on the transfer tests (see "Generalization").
+- **NEU Boston campus**: demonstration (no local ground truth) for campus planners: a normal teaching day and Fall Fest day (club tables across the quads, walkers from the T stations and residence halls). Not validated; any claim beyond Melbourne rests on the transfer tests (see "Generalization").
+- **Store siting**: Melbourne, where pass-by is validated against the counts. Hourly and weekly pass-by at candidate storefronts, plus the exposure score from the viewshed engine (precomputed per built site).
 - **Event scenario** (stadium or campus event): demonstration.
 - **Transfer tests:** held-out Melbourne precincts (within-city) and NYC DOT counts (cross-city). See "Generalization".
 - **Marathons (Tier 2):** Melbourne Marathon (validation) and Boston Marathon (demonstration). See `docs/PROJECT_CONTEXT.md` 7.2.
@@ -78,6 +79,7 @@ See `docs/data_cards/` for one card per dataset and `docs/data_licenses.md` for 
 | Calendars | Holidays, school terms, university terms | `holidays` package (MIT); `configs/calendars/` (hand-maintained; never scrape unimelb.edu.au) |
 | Stanford Drone Dataset | Route-choice validation; academic calibration demo | CC BY-NC-SA 3.0: validation and demonstration only; no model fine-tuned on it is shipped or distributed |
 | Controlled pedestrian experiments (e.g., Jülich archive) | Microsimulation validation | **VERIFY** availability and licence |
+| MBTA Gated Station Entries | NEU Boston checks: T arrivals near campus (Ruggles, Mass Ave, Symphony) | CC0. Station entries, not pedestrian counts on segments; never a training label |
 | NYC DOT pedestrian counts | Cross-city transfer test only | NYC Open Data Law: no use restrictions. **Never train on it** (it would void the test) |
 
 Data is versioned with DVC. Do not commit raw data to git.
@@ -158,8 +160,8 @@ Full reasoning in `docs/PROJECT_CONTEXT.md` section 7.1.
 ## Scope guardrails
 
 Scope is tiered; the full lists are in `docs/PROJECT_CONTEXT.md` section 11.
-- **Tier 1 (deliverables):** Melbourne pipeline, features, gradient-boosted flow model with baseline ladder, transfer evaluation (within-Melbourne precincts + NYC cross-city test), crowd simulation (route-sampling walkers, then microsimulation for limited areas), campus path segmentation, LLM intake agent with knowledge adjustments, event days, web app with what-ifs and the store-siting view (with storefront exposure score) on NEU Boston, full MLOps loop, data/model cards.
-- **Tier 2 (stretch):** only after Tier 1 is solid. Spatio-temporal GNN, LLM planning assistant, 3D walk views, marathon case studies, research mode and terrain-grid graph builder, pedestrian signage/billboard placement, new-store before/after study (case-study scale; see `docs/analysis/new_store_openings_feasibility.md`), document intake, calibration upload UI, Fenway, NEU Oakland demonstration, global-resolution tier, Fall Fest, and others.
+- **Tier 1 (deliverables):** Melbourne pipeline, features, gradient-boosted flow model with baseline ladder, transfer evaluation (within-Melbourne precincts + NYC cross-city test), crowd simulation (route-sampling walkers, then microsimulation for limited areas), campus path segmentation, LLM intake agent with knowledge adjustments, event days, web app with what-ifs and the store-siting view (with storefront exposure score, demonstrated in Melbourne), the NEU Boston campus demonstration (normal day and Fall Fest crowd), full MLOps loop, data/model cards.
+- **Tier 2 (stretch):** only after Tier 1 is solid. Spatio-temporal GNN, LLM planning assistant, 3D walk views, marathon case studies, research mode and terrain-grid graph builder, pedestrian signage/billboard placement, new-store before/after study (case-study scale; see `docs/analysis/new_store_openings_feasibility.md`), document intake, calibration upload UI, Fenway, NEU Oakland demonstration, global-resolution tier, Fall Fest booth exposure, and others.
 - **Tier 3 (future work):** IRL, city-wide microsimulation, venue interiors, safety certification, real-time streaming, native apps. Do not start these without a team decision.
 - **Never:** phone tracking, shipping or distributing models fine-tuned on non-commercial data, LLM-computed numbers, manual people-counting.
 

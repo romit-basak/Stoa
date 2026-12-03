@@ -1,5 +1,6 @@
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 from shapely.geometry import LineString, box
 
@@ -94,3 +95,24 @@ def test_the_table_keeps_only_shaded_rows_and_both_variants():
     assert set(table["segment_id"]) == {"s0"}
     assert table["shade_rich"].iloc[0] >= table["shade_portable"].iloc[0]
     assert str(table["shade_portable"].dtype) == "float32"
+
+
+def test_a_stacked_tier_stands_on_its_structures_ground():
+    # A tower's top tier runs from 91.5 m to 97.5 m AHD on a structure based at 27.5 m:
+    # its own thickness is 6 m, but it shades from 70 m up.
+    tiers = pd.DataFrame(
+        {
+            "footprint_max_elevation": [97.5, 33.5],
+            "footprint_min_elevation": [91.5, 27.5],
+            "structure_min_elevation": [27.5, 27.5],
+            "footprint_extrusion": [6.0, 6.0],
+        }
+    )
+    spec = load_features_config()["shade"]["city_heights"]["melbourne"]
+    assert sh.city_height_m(tiers, spec).tolist() == pytest.approx([70.0, 6.0])
+
+
+def test_a_direct_height_field_is_scaled():
+    feet = pd.DataFrame({"BLDG_HGT_2010": [100.0]})
+    spec = {"height_field": "BLDG_HGT_2010", "scale": 0.3048}
+    assert sh.city_height_m(feet, spec).tolist() == pytest.approx([30.48])

@@ -20,7 +20,8 @@ from typing import Any, Literal, Protocol
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.agents import intake, tools
+from src.agents import forecast_walkers, intake, tools
+from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.bundle import PLANNING_CAVEAT, distance_text
 from src.agents.event_spec import (
     PLACE_FIELDS,
@@ -132,6 +133,11 @@ class Confirm(_Body):
 class PlaceConfirm(_Body):
     field: str
     index: int = Field(0, ge=0)
+    change_id: str | None = Field(
+        None,
+        description="A pending adjustment whose place this is (field 'places'); without "
+        "it, the place is the event's",
+    )
     place_id: str | None = None
     point: tuple[float, float] | None = Field(None, description="[lon, lat]")
     segment_ids: list[str] | None = None
@@ -220,6 +226,20 @@ class Run(_Body):
         return self
 
 
+class Walkers(_Body):
+    """Segments to report: by ID, or every segment in a box; neither, the segments with the
+    most walkers (configs/agents.yaml, walkers.report_segments)."""
+
+    segment_ids: list[str] | None = Field(None, max_length=MAX_RUN_SEGMENTS)
+    bbox: tuple[float, float, float, float] | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Walkers:
+        if self.segment_ids is not None and self.bbox is not None:
+            raise ValueError("give segment_ids or bbox, not both")
+        return self
+
+
 # Pins drawn on the map, as event places.
 PIN_FIELDS = {"gate": "gates", "parking": "parking", "rideshare": "rideshare"}
 PIN_KINDS = {"gate": "gate", "parking": "car_park", "rideshare": "point"}
@@ -247,7 +267,64 @@ def scenario_view(a: AgentSession) -> dict[str, Any]:
         missing(s.event) if s.event else list(agents_config()["event_spec"]["required"])
     )
     view["annotations"] = list(a.annotations.values())
+    view["pending_adjustments"] = pending_adjustments(s)
     return view
+
+
+def pending_adjustments(s: Any) -> list[dict[str, Any]]:
+    """Each pending adjustment's places, so the UI can ask the user to confirm them."""
+    out = []
+    for c in s.pending():
+        if c.kind != "adjustment":
+            continue
+        spec = AdjustmentSpec.model_validate(c.payload)
+        out.append(
+            {
+                "change_id": c.change_id,
+                "statement": spec.statement,
+                "direction": spec.direction.value,
+                "places": [
+                    {
+                        "index": i,
+                        "mention": p.value.query.mention,
+                        "segment_ids": list(p.value.confirmed.segment_ids)
+                        if p.value.confirmed
+                        else None,
+                    }
+                    for i, p in enumerate(spec.places)
+                ],
+            }
+        )
+    return out
+
+
+def confirm_adjustment_place(
+    a: AgentSession, body: PlaceConfirm, place: ConfirmedPlace
+) -> None:
+    """Record the user's segments for a place of a pending adjustment. An adjustment
+    multiplies predictions on segments, so its places are confirmed as segments."""
+    s = a.session.scenarios[a.scenario_id]
+    try:
+        c = s.change(body.change_id)
+    except KeyError as e:
+        raise HTTPException(404, f"no change {body.change_id}") from e
+    if c.kind != "adjustment" or c.status != "pending":
+        raise HTTPException(409, "only a pending adjustment's places can be confirmed")
+    if body.field != "places":
+        raise HTTPException(
+            422, "an adjustment's places are confirmed as field 'places'"
+        )
+    if not place.segment_ids:
+        raise HTTPException(
+            422, "an adjustment applies to segments: confirm its place with segment_ids"
+        )
+    spec = AdjustmentSpec.model_validate(c.payload)
+    if body.index >= len(spec.places):
+        raise HTTPException(422, f"the adjustment has {len(spec.places)} place(s)")
+    new = spec.confirm(body.index, place)
+    a.session.scenarios[a.scenario_id] = s.update_pending(
+        c.change_id, new.model_dump(mode="json")
+    )
 
 
 def pending_event(a: AgentSession) -> str | None:
@@ -456,6 +533,9 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 or ", ".join(sorted({deps.runtime.segment_label(x) for x in ids})),
                 segment_ids=ids,
             )
+        if body.change_id is not None:
+            confirm_adjustment_place(a, body, place)
+            return scenario_view(a)
         s = sess.scenarios[a.scenario_id]
         cid = pending_event(a)
         try:
@@ -589,12 +669,20 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         geoms = geometries(a, [p.ref for p in segs])
         figs: dict[str, dict[str, Any]] = {}
         for f in b.figures:
-            if f.segment_id is not None:
-                key = f.key.split(":", 1)[0]
-                figs.setdefault(f.segment_id, {})[key] = {
-                    "value": f.value,
-                    "text": f.text,
-                }
+            if f.segment_id is None:
+                continue
+            if "@" in f.key:  # per hour (run_walkers): properties.hourly.<kind>
+                kind = f.key.split("@", 1)[0]
+                hourly = figs.setdefault(f.segment_id, {}).setdefault("hourly", {})
+                hourly.setdefault(kind, []).append(
+                    {"hour": f.hour, "value": f.value, "text": f.text}
+                )
+                continue
+            key = f.key.split(":", 1)[0]
+            figs.setdefault(f.segment_id, {})[key] = {
+                "value": f.value,
+                "text": f.text,
+            }
         return {
             "type": "FeatureCollection",
             "bundle_id": b.bundle_id,
@@ -763,6 +851,36 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                     from_hour=body.from_hour,
                     to_hour=body.to_hour,
                 ),
+            )
+        except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @r.post("/agent/sessions/{sid}/walkers")
+    def walkers(sid: str, body: Walkers | None = None) -> dict[str, Any]:
+        """The forecast mode's walkers for the confirmed event, straight from the UI."""
+        deps = get_deps()
+        a = sessions().get(sid)
+        if not forecast_walkers.walkers_enabled():
+            raise HTTPException(
+                409,
+                "The walker forecast is turned off: it hasn't passed its check against "
+                "past games in the configuration it runs (docs/simulation/forecast.md, "
+                "Validation).",
+            )
+        ids: list[str] | None = None
+        if body is not None and body.bbox is not None:
+            try:
+                ids = deps.map.segment_ids_in(body.bbox, MAX_RUN_SEGMENTS)
+            except TooMany as e:
+                raise HTTPException(413, str(e)) from e
+        elif body is not None and body.segment_ids is not None:
+            ids = list(body.segment_ids)
+        try:
+            if ids:
+                a.session.confirm_segments(ids)
+            return tools.run_walkers(
+                a.session,
+                tools.RunWalkers(scenario_id=a.scenario_id, segment_ids=ids or None),
             )
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e

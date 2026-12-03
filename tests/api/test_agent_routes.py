@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from src.agents import tools
+from src.agents import adjust, tools
 from src.api import agent_routes
 from src.api.app import create_app
 
@@ -27,7 +27,7 @@ class FakeRuntime:
     def segment_label(self, s):
         return {"a": "Bourke Street (footway)"}.get(s, f"unnamed footway {s}")
 
-    def predict(self, edits, segment_ids, hours):
+    def predict(self, edits, segment_ids, hours, adjustments=(), event=None):
         closed = sum(e.kind == "close" for e in edits)
         rows = [
             {
@@ -40,7 +40,14 @@ class FakeRuntime:
             for s in segment_ids
             for h in hours
         ]
-        return pd.DataFrame(rows)
+        pred = pd.DataFrame(rows)
+        if not adjustments:
+            return pred
+        ctx = pd.DataFrame(
+            {"sun_elevation_deg": 30.0, "precipitation_mm": 0.0, "temperature_c": 20.0},
+            index=pd.DatetimeIndex(hours),
+        )
+        return adjust.apply(pred, ctx, adjustments, event)
 
     def find_places(self, query):
         return [
@@ -308,6 +315,100 @@ def test_an_adjustment_needs_the_users_strength(client, agent):
     )
     assert r.status_code == 200
     assert r.json()["adjustments"][0]["strength"] == "moderate"
+
+
+def propose_adjustment(client, agent) -> tuple[str, str]:
+    sid = new(client)
+    a = agent.sessions.get(sid)
+    a.session.start_turn("Flinders Lane is always packed after games")
+    r = tools.call(
+        a.session,
+        "propose_adjustment",
+        {
+            "scenario_id": a.scenario_id,
+            "adjustment": {
+                "statement": "Flinders Lane is always packed after games",
+                "places": [
+                    u({"mention": "Flinders Lane", "kind": "street"}, "Flinders Lane")
+                ],
+                "direction": u("more", "always packed"),
+            },
+        },
+    )
+    assert r.ok, r.error
+    return sid, r.data["change_id"]
+
+
+def test_a_run_with_an_adjustment_keeps_the_base_and_adds_adjusted_figures(
+    client, agent
+):
+    sid, cid = propose_adjustment(client, agent)
+    view = client.get(f"/agent/sessions/{sid}/scenario").json()
+    pending = view["pending_adjustments"][0]
+    assert pending["change_id"] == cid
+    assert pending["places"] == [
+        {"index": 0, "mention": "Flinders Lane", "segment_ids": None}
+    ]
+    # The user confirms the place on the map, then picks a strength.
+    r = client.post(
+        f"/agent/sessions/{sid}/places/confirm",
+        json={"field": "places", "change_id": cid, "segment_ids": ["a"]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["pending_adjustments"][0]["places"][0]["segment_ids"] == ["a"]
+    r = client.post(
+        f"/agent/sessions/{sid}/changes/{cid}/confirm", json={"strength": "slight"}
+    )
+    assert r.status_code == 200
+    assert r.json()["adjustments"][0]["not_applied"] is None
+    r = client.post(
+        f"/agent/sessions/{sid}/run",
+        json={
+            "segment_ids": ["a", "b"],
+            "date": "2026-12-05",
+            "from_hour": 18,
+            "to_hour": 20,
+        },
+    )
+    assert r.status_code == 200, r.text
+    b = r.json()
+    f = {x["key"]: x["value"] for x in b["figures"]}
+    m = adjust.effects_table()["more"]["slight"]
+    assert f["total:a"] == 200.0  # the base: 2 hours x 100
+    assert f["adjusted_total:a"] == pytest.approx(200.0 * m)
+    assert "adjusted_total:b" not in f
+    assert "adjustment" in b["labels"]
+    assert any("Flinders Lane is always packed" in c for c in b["caveats"])
+    # The map layer carries both.
+    g = client.get(f"/agent/sessions/{sid}/bundles/{b['bundle_id']}/geojson").json()
+    props = {x["properties"]["segment_id"]: x["properties"] for x in g["features"]}
+    assert {"total", "adjusted_total"} <= set(props["a"])
+    assert "adjusted_total" not in props["b"]
+
+
+def test_an_adjustment_place_must_be_segments_of_a_pending_adjustment(client, agent):
+    sid, cid = propose_adjustment(client, agent)
+    url = f"/agent/sessions/{sid}/places/confirm"
+    r = client.post(
+        url, json={"field": "places", "change_id": cid, "point": [144.96, -37.81]}
+    )
+    assert r.status_code == 422 and "segment_ids" in r.json()["detail"]
+    r = client.post(
+        url, json={"field": "places", "change_id": "chg-99", "segment_ids": ["a"]}
+    )
+    assert r.status_code == 404
+    r = client.post(
+        url,
+        json={"field": "places", "change_id": cid, "index": 3, "segment_ids": ["a"]},
+    )
+    assert r.status_code == 422
+    client.post(
+        f"/agent/sessions/{sid}/changes/{cid}/confirm", json={"strength": "slight"}
+    )
+    r = client.post(
+        url, json={"field": "places", "change_id": cid, "segment_ids": ["a"]}
+    )
+    assert r.status_code == 409
 
 
 def test_sessions_are_capped_least_recently_used_first():

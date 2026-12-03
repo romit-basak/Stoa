@@ -728,9 +728,11 @@ def _network(site_name: str) -> _Network:
     ecfg = fcfg.get("events", {})
     dist_path = site.processed / "osm_segment_venue_dist.parquet"
     if site_name in ecfg.get("sites", []) and dist_path.exists():
-        from src.features.events import load_log, venue_geometries
+        from src.features.events import load_log
+        from src.features.osm_tables import venue_outlines
 
-        venues = venue_geometries(site.pbf, load_log()["venues"], site.crs)
+        # From the build's venues.parquet: the serving image has no OSM extract.
+        venues = venue_outlines(site, load_log()["venues"])
         venue_dist = pd.read_parquet(dist_path)
     return _Network(
         edges=edges,

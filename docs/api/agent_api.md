@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py` and `tests/api/test_agent_graph_routes.py`). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures need the closure engine (branch `romit/closure-engine`) merged, and the deployed image needs the graph tables it reads (docs/features/closures.md).
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`, `tests/api/test_agent_graph_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures and entrances need the deployed image to have the graph tables they read (docs/features/closures.md).
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -95,10 +95,17 @@ The current state, for the side panel:
   },
   "missing": ["gates", "arrival_modes"],
   "closed_segments": ["123456-0"],
-  "adjustments": [{"statement": "Flinders Lane is always packed after games", "strength": null}],
-  "pending_changes": []
+  "adjustments": [{"statement": "Flinders Lane is always packed after games", "strength": "moderate",
+                   "not_applied": null}],
+  "pending_changes": [],
+  "pending_adjustments": [
+    {"change_id": "chg-7", "statement": "The underpass is quiet after dark", "direction": "fewer",
+     "places": [{"index": 0, "mention": "The underpass", "segment_ids": null}]}
+  ]
 }
 ```
+
+`adjustments[].not_applied` says why a confirmed adjustment isn't applied to runs yet (its places aren't confirmed, or were confirmed as points), or is null. `pending_adjustments` lists each adjustment waiting for the user, with its places: a place with `segment_ids: null` still needs confirming on the map (below) before the user picks a strength.
 
 ## Confirming: what only the user does
 
@@ -114,6 +121,14 @@ The user confirmed where a mentioned place is:
 ```
 
 Instead of `place_id`, send `"point": [lon, lat]` for a spot the user clicked, or `"segment_ids": [...]` for segments they picked. Returns the scenario.
+
+For a place of a pending adjustment, add its `change_id` and use field `places` with the place's `index`:
+
+```json
+{"field": "places", "change_id": "chg-7", "index": 0, "segment_ids": ["123456-0", "123456-1"]}
+```
+
+An adjustment multiplies predictions on segments, so its places take `segment_ids` only (422 for a point or a place). Only a pending adjustment's places can be confirmed (409 after it's confirmed or rejected).
 
 ## Annotating the map: the user's own edits
 
@@ -158,11 +173,61 @@ A run or a comparison: every number the text may say, with the text it must say 
 
 Use `figure.text` wherever a number is shown, so the map, the table and the agent's text always agree.
 
+A run whose scenario has confirmed adjustments keeps the base figures and adds the adjusted ones beside them, only for the segments an adjustment changed ([adjustments.md](../agents/adjustments.md)):
+
+```json
+"figures": [
+  {"key": "total:123457-0", "value": 2410.0, "unit": "people", "text": "2,400", "segment_id": "123457-0"},
+  {"key": "adjusted_total:123457-0", "value": 2702.0, "unit": "people", "text": "2,700", "segment_id": "123457-0"},
+  {"key": "adjusted_peak:123457-0", "value": 610.4, "unit": "people per hour", "text": "610",
+   "segment_id": "123457-0", "hour": "2026-12-05T22:00:00"},
+  {"key": "adjustment_effect:1", "value": 32.0, "unit": "percent", "text": "+32%"}
+],
+"caveats": ["Planning guidance: predicted passersby, not a crowd-safety assessment.",
+            "The adjusted figures include your statement \"Flinders Lane is always packed after games\" at slight strength: +32% on the segments confirmed for it in the hours its conditions hold. …"],
+"labels": ["adjustment"]
+```
+
+`adjusted_peak_low` and `adjusted_peak_high` give the adjusted interval at the adjusted peak hour. Show the base and the adjusted figures as a labelled pair ("model" and "with your statement"), never the adjusted one alone.
+
 ### `GET /agent/sessions/{session_id}/bundles/{bundle_id}/geojson`
-The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, or `change` and `change_pct`), as `{"value", "text"}`.
+The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, with adjustments also `adjusted_total`, `adjusted_peak`, `adjusted_peak_low` and `adjusted_peak_high`, or `change` and `change_pct`; for a walker forecast `walkers_peak`, `walkers_total`, `background`, `background_low`, `background_high` and `with_event`), as `{"value", "text"}`. A walker forecast's per-hour figures are under `hourly`, by kind: `{"walkers": [{"hour", "value", "text"}, …], "background": [...]}`.
 
 ### `POST /agent/sessions/{session_id}/run`
 A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments). It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
+
+### `POST /agent/sessions/{session_id}/walkers`
+The event's own crowd walking to and from the venue (the forecast mode, [forecast.md](../simulation/forecast.md)), straight from the UI, as the agent's `run_walkers` does. The body is optional: `{}` reports the 10 segments with the most walkers, `{"segment_ids": [...]}` or `{"bbox": [minLon, minLat, maxLon, maxLat]}` (at most 200 segments) reports those. It runs on the scenario's confirmed event only, routed around its confirmed closures, and doesn't count against the agent's run budget.
+
+It returns a bundle of kind `forecast`:
+
+```json
+{
+  "bundle_id": "res-6", "kind": "forecast", "model": "forecast mode walkers; background stoa-flow-rich v4",
+  "hours": ["2026-12-12T17:00:00", "2026-12-12T18:00:00"],
+  "figures": [
+    {"key": "crowd", "value": 30000, "unit": "people", "text": "30,000"},
+    {"key": "share:train", "value": 50.0, "unit": "percent", "text": "50%"},
+    {"key": "walkers_peak:123457-0", "value": 2012.4, "unit": "people per hour", "text": "2,000",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "background:123457-0", "value": 640.2, "unit": "people per hour", "text": "640",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "with_event:123457-0", "value": 2652.6, "unit": "people per hour", "text": "2,700",
+     "segment_id": "123457-0", "hour": "2026-12-12T18:00:00"},
+    {"key": "walkers@2026-12-12T17:00:00:123457-0", "value": 512.0, "unit": "people per hour",
+     "text": "510", "segment_id": "123457-0", "hour": "2026-12-12T17:00:00"}
+  ],
+  "places": [
+    {"ref": "123457-0", "label": "Bourke Street Footbridge (path)", "kind": "segment"},
+    {"ref": "access:Southern Cross", "label": "Southern Cross", "kind": "place"}
+  ],
+  "caveats": ["Planning guidance: predicted passersby, not a crowd-safety assessment.",
+              "Simulated walkers: one plausible set of movements …", "…"],
+  "labels": ["forecast"]
+}
+```
+
+Errors: 409 while the walker forecast is turned off (`walkers.enabled` in `configs/agents.yaml`; off until the tool's own configuration passes the check against past games, forecast.md "Validation"), and 422 with the reason when the event isn't ready: no confirmed event, the venue or a gate not confirmed on the map, the crowd, times or arrival shares missing, a sellout at a venue with no listed capacity, or a car share with no confirmed parking. Show the walkers' caveats with the map as for any bundle; they include that the walkers don't queue or slow down, so the numbers are not a crowd-safety, capacity or crowding assessment.
 
 ### `POST /agent/sessions/{session_id}/compare`
 `{"before": "<bundle_id>", "after": "<bundle_id>"}`, two runs over the same hours, gives a comparison bundle (`change` and `change_pct` per segment), as the agent's `compare` does. Typically: run, draw a closure, run again, compare. Built.
@@ -275,7 +340,7 @@ The scenario's new segments as GeoJSON, for drawing the links:
 
 These come from the project's core rules, and the API depends on the UI keeping them:
 1. **Nothing the agent proposes applies until the user confirms it.** Only the confirm buttons call `/confirm`. Never confirm automatically, and that includes a pre-selected place.
-2. **The user picks an adjustment's strength** from slight, moderate or strong. Don't pre-fill it.
+2. **The user picks an adjustment's strength** from slight, moderate or strong. Don't pre-fill it. Show the adjusted figures only beside the base ones, labelled as the user's statement.
 3. **Show every caveat in the bundle with the results,** and keep the wording: planning guidance, not a safety assessment. Don't add wording like "safe", "guaranteed" or "capacity OK".
 4. **Show sources.** A default or public-data value is labelled as such, never shown as if the user said it.
 5. **Ambiguous places go to the map.** If the user types a place, the agent asks; the dashboard never picks the first search result silently.

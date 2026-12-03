@@ -38,7 +38,7 @@ Against the team's goals (`docs/PROJECT_CONTEXT.md`, section 13):
 
 Both runs use the same locations, snapping, count days, weather and calendar settings, and the baselines score exactly as they did for v2. The correlation of error with volume is computed per location and window for both; the first write-up gave -0.81 for v2.
 
-v3 came from the retrain of 22 November 2026, on a newer data version (counts up to 20 November 2026; v2's ended on 15 November). Its bundle has the same 152 input features and the same LightGBM parameters as v2 (400 trees, 110 leaves, learning rate 0.112, at least 184 rows per leaf, `reg_lambda` 2.94, 54% of features per tree), so v3 is v2's model refitted on the newer data. Its Melbourne scores are a little better. On NYC no rank correlation or log error moves by more than 0.03, interval coverage drops from 0.86 to 0.83, and every conclusion of the v2 run still holds.
+v3 came from the retrain of 22 November 2026, on a newer data version (counts up to 21 November 2026, Melbourne dates; v2's ended on 15 November). Its bundle has the same 152 input features and the same LightGBM parameters as v2 (400 trees, 110 leaves, learning rate 0.112, at least 184 rows per leaf, `reg_lambda` 2.94, 54% of features per tree), so v3 is v2's model refitted on the newer data. Its Melbourne scores are a little better. On NYC no rank correlation or log error moves by more than 0.03, interval coverage drops from 0.86 to 0.83, and every conclusion of the v2 run still holds.
 
 ## What it shows
 

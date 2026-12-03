@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | `GET /health` | 200 with the loaded variants once a model is loaded, 503 before. For Cloud Run and smoke tests |
-| `GET /model` | Which registered version serves each variant (`stoa-flow-rich v2`), its feature count and training metrics |
+| `GET /model` | Which registered version serves each variant (`stoa-flow-rich v4`), its feature count and training metrics |
 | `POST /predict` | Predictions for every segment at every hour |
 | `GET /docs` | Interactive documentation (FastAPI) |
 
@@ -23,10 +23,10 @@ curl -s localhost:8000/predict -H 'content-type: application/json' -d '{
 {
   "site": "melbourne",
   "variant": "rich",
-  "model_version": "stoa-flow-rich v2",
+  "model_version": "stoa-flow-rich v4",
   "predictions": [
-    {"segment_id": "715181647-2", "hour": "2026-11-23T08:00", "predicted_count": 1068.5, "lower": 344.6, "upper": 3238.3, "model_version": "stoa-flow-rich v2"},
-    {"segment_id": "715181647-2", "hour": "2026-11-23T13:00", "predicted_count": 3722.0, "lower": 1207.6, "upper": 12134.9, "model_version": "stoa-flow-rich v2"}
+    {"segment_id": "715181647-2", "hour": "2026-11-23T08:00", "predicted_count": 1091.1, "lower": 365.8, "upper": 3964.3, "model_version": "stoa-flow-rich v4"},
+    {"segment_id": "715181647-2", "hour": "2026-11-23T13:00", "predicted_count": 3675.0, "lower": 1297.8, "upper": 12480.5, "model_version": "stoa-flow-rich v4"}
   ],
   "sources": {
     "weather": "Open-Meteo forecast (CC BY 4.0)",
@@ -93,7 +93,7 @@ It needs the DVC data (`dvc pull`) and `segment_steepness.parquet` (`python -m s
 | `STOA_MODEL_URI_RICH`, `STOA_MODEL_URI_PORTABLE` | `models:/stoa-flow-<variant>@champion`. Any MLflow model URI, a local folder with a saved bundle, or a published variant folder (`model/` + `model.json`, what the Cloud Run image uses). Set one to `""` to skip that variant |
 | `STOA_SITE` | the training site (`counts_hourly.site`) |
 
-Only bundles can be served (`src/models/flow/bundle.py`: the mean model plus the 80% interval). The v1 versions are the mean model alone; since the retrain of 22 November 2026, the champions are v3 bundles, so the defaults work.
+Only bundles can be served (`src/models/flow/bundle.py`: the mean model plus the 80% interval). The v1 versions are the mean model alone. The current champions, `stoa-flow-rich` v4 and `stoa-flow-portable` v3 (release `rich-v4_portable-v3_t0a0bad2d`), are bundles, so the defaults work.
 
 On 21 November 2026, with v2 of both variants loaded, 96 segment-hours took 0.43 s.
 

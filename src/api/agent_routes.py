@@ -20,7 +20,7 @@ from typing import Any, Literal, Protocol
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.agents import intake, tools
+from src.agents import forecast_walkers, intake, tools
 from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.bundle import PLANNING_CAVEAT, distance_text
 from src.agents.event_spec import (
@@ -223,6 +223,20 @@ class Run(_Body):
     def _where(self) -> Run:
         if (self.segment_ids is None) == (self.bbox is None):
             raise ValueError("give segment_ids or bbox")
+        return self
+
+
+class Walkers(_Body):
+    """Segments to report: by ID, or every segment in a box; neither, the segments with the
+    most walkers (configs/agents.yaml, walkers.report_segments)."""
+
+    segment_ids: list[str] | None = Field(None, max_length=MAX_RUN_SEGMENTS)
+    bbox: tuple[float, float, float, float] | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Walkers:
+        if self.segment_ids is not None and self.bbox is not None:
+            raise ValueError("give segment_ids or bbox, not both")
         return self
 
 
@@ -655,12 +669,20 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         geoms = geometries(a, [p.ref for p in segs])
         figs: dict[str, dict[str, Any]] = {}
         for f in b.figures:
-            if f.segment_id is not None:
-                key = f.key.split(":", 1)[0]
-                figs.setdefault(f.segment_id, {})[key] = {
-                    "value": f.value,
-                    "text": f.text,
-                }
+            if f.segment_id is None:
+                continue
+            if "@" in f.key:  # per hour (run_walkers): properties.hourly.<kind>
+                kind = f.key.split("@", 1)[0]
+                hourly = figs.setdefault(f.segment_id, {}).setdefault("hourly", {})
+                hourly.setdefault(kind, []).append(
+                    {"hour": f.hour, "value": f.value, "text": f.text}
+                )
+                continue
+            key = f.key.split(":", 1)[0]
+            figs.setdefault(f.segment_id, {})[key] = {
+                "value": f.value,
+                "text": f.text,
+            }
         return {
             "type": "FeatureCollection",
             "bundle_id": b.bundle_id,
@@ -829,6 +851,36 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                     from_hour=body.from_hour,
                     to_hour=body.to_hour,
                 ),
+            )
+        except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @r.post("/agent/sessions/{sid}/walkers")
+    def walkers(sid: str, body: Walkers | None = None) -> dict[str, Any]:
+        """The forecast mode's walkers for the confirmed event, straight from the UI."""
+        deps = get_deps()
+        a = sessions().get(sid)
+        if not forecast_walkers.walkers_enabled():
+            raise HTTPException(
+                409,
+                "The walker forecast is turned off: it hasn't passed its check against "
+                "past games in the configuration it runs (docs/simulation/forecast.md, "
+                "Validation).",
+            )
+        ids: list[str] | None = None
+        if body is not None and body.bbox is not None:
+            try:
+                ids = deps.map.segment_ids_in(body.bbox, MAX_RUN_SEGMENTS)
+            except TooMany as e:
+                raise HTTPException(413, str(e)) from e
+        elif body is not None and body.segment_ids is not None:
+            ids = list(body.segment_ids)
+        try:
+            if ids:
+                a.session.confirm_segments(ids)
+            return tools.run_walkers(
+                a.session,
+                tools.RunWalkers(scenario_id=a.scenario_id, segment_ids=ids or None),
             )
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e

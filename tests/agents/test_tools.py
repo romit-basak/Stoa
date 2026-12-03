@@ -135,7 +135,7 @@ def test_the_model_cannot_confirm_or_reject(session):
     _, _ = session
     assert "confirm" not in tools.TOOLS and "reject" not in tools.TOOLS
     names = {d["name"] for d in tools.declarations()}
-    assert names == set(tools.TOOLS)
+    assert names == {n for n, t in tools.TOOLS.items() if t.on()}
 
 
 def test_compare_gives_changes_with_template_text(session):

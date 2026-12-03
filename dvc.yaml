@@ -155,11 +155,23 @@ stages:
       - src/features/sensor_steepness.py
       - configs/features.yaml
 
+  # What serving reads from the extract, as small tables, so the serving image needn't carry
+  # the extract: venue outlines, transit lines' stops, walker destinations' positions.
+  osm_tables:
+    cmd: python -m src.features.osm_tables --site melbourne
+    deps:
+      - data/raw/osm/melbourne.osm.pbf
+      - src/features/osm_tables.py
+      - src/features/events.py
+      - configs/events.yaml
+      - configs/simulation.yaml
+
   # The intake agent's place table: venues, entrances, stations, stops, plazas and streets.
   gazetteer:
     cmd: python -m src.agents.gazetteer --site melbourne
     deps:
       - data/raw/osm/melbourne.osm.pbf
+      - data/interim/osm/melbourne/venues.parquet
       - data/interim/osm/melbourne/entrances.parquet
       - data/interim/osm/melbourne/transit.parquet
       - data/interim/osm/melbourne/plazas.parquet
@@ -360,6 +372,16 @@ stages:
     do:
       cmd: python -m src.features.osm --site ${item} --only shade --if-stale
       deps: [src/features, configs/features.yaml]
+
+  site_osm_tables:
+    foreach: [neu_boston, nyc]
+    do:
+      cmd: python -m src.features.osm_tables --site ${item}
+      deps:
+        - "data/raw/osm/${item}.osm.pbf"
+        - src/features/osm_tables.py
+        - configs/events.yaml
+        - configs/simulation.yaml
 
   site_gazetteer:
     foreach: [neu_boston, nyc]

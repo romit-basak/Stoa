@@ -20,7 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Unit = Literal["people per hour", "people", "percent", "metres", "minutes"]
-BundleKind = Literal["prediction", "comparison", "route", "explanation"]
+BundleKind = Literal["prediction", "comparison", "route", "explanation", "forecast"]
 
 PLANNING_CAVEAT = (
     "Planning guidance: predicted passersby, not a crowd-safety assessment."
@@ -190,7 +190,7 @@ class Bundle(BaseModel):
     labels: list[str] = Field(
         default=[],
         description="What the bundle contains that needs labelled wording: 'closure', "
-        "'adjustment', 'event_forecast'",
+        "'adjustment', 'event_forecast', 'forecast' (run_walkers)",
     )
     compared: tuple[str, str] | None = Field(
         None, description="For a comparison, the two bundles compared (a, b)"

@@ -28,8 +28,7 @@ Every check is in `tools.call`, so the orchestrator doesn't repeat any:
 | `compare(before, after)` | Differences between two runs over the same hours; returns a bundle. The UI has the same as `POST /agent/sessions/{id}/compare` | No |
 | `query_graph(scenario_id, origin, destination)` | The walking route between two places the session knows, under the scenario's confirmed edits: length, walking time, the streets it uses, whether they're connected, and the route without the edits with the detour or shortcut. Returns a `route` bundle. The UI has `POST /agent/sessions/{id}/route` | No |
 | `explain(bundle_id, segment_id, hour)` | Why the model predicted what it did for one segment and hour of a run: the effect of each feature family. Returns an `explanation` bundle. The UI has `POST /agent/sessions/{id}/explain` | No |
-
-Not built yet: `run_walkers` (the forecast mode is still failing validation).
+| `run_walkers(scenario_id, segment_ids?)` | The forecast mode's walkers for the confirmed event, per segment and hour, plus the background; returns a bundle. Offered only when `walkers.enabled` is on in `configs/agents.yaml` (off: see below) | No |
 
 A route's ends (`origin`, `destination`) are IDs the session already knows: a segment ID, a `place_id` from `find_places` or from a place the user confirmed, or a `point_id` the user placed on the map (`Session.confirm_point`, `POST /agent/sessions/{id}/points`). An entrance takes only a `point_id` or a place the user confirmed, never a `find_places` candidate, so the model can't place one (core rule 4).
 
@@ -51,7 +50,7 @@ A route's ends (`origin`, `destination`) are IDs the session already knows: a se
 
 ## The results bundle
 
-`run_prediction`, `compare`, `query_graph` and `explain` return a `Bundle` (`kind` is `prediction`, `comparison`, `route` or `explanation`), which is everything a narration may say:
+`run_prediction`, `compare`, `query_graph`, `explain` and `run_walkers` return a `Bundle` (`kind` is `prediction`, `comparison`, `route`, `explanation` or `forecast`; the forecast's keys are under "run_walkers" below), which is everything a narration may say:
 - `figures`: every number, each with its `key`, `value`, `unit` (`people per hour`, `people`, `percent`, `metres` or `minutes`), and `text`, the number as the template writes it. Counts are rounded to whole numbers under 20, tens under 1,000 and hundreds above (`bundle.round_count`), and percentages to whole percent with a sign. The keys:
 
 | Bundle | Key | Unit | Text |
@@ -69,7 +68,7 @@ A route's ends (`origin`, `destination`) are IDs the session already knows: a se
   Distances are rounded to whole metres under 10, fives under 100, tens under 1,000, and then to 0.1 km (`bundle.distance_text`); minutes to whole minutes (`bundle.minutes_text`); effects to whole percent under 10% and fives above, or a factor once it doubles (`bundle.effect_text`). An effect's `text` is a phrase, and the number in it is what the narration quotes.
 - `places`: every place the narration may name, by `label`. Kinds: `segment`; `closed_segment` (closed, no figures); `new_segment` (an entrance's link or a piece of a path it split, e.g. "new entrance link (Station gate)"); `street` (a named street a route uses, by name only, e.g. "Degraves Street"); `place` (a route's end: a confirmed or found place, or a map point);
 - `caveats`: text the narration must include. The planning caveat (core rule 7) is always there. The closure caveat is added when the scenario has closures, one caveat per applied adjustment (its statement, strength and percentage), a note for each adjustment that isn't applied and why, and a note when the event's own crowd isn't included yet;
-- `labels`: kinds of content that need labelled wording: `closure`, `entrance`, `adjustment`, `route`, `explanation`, `amenity`;
+- `labels`: kinds of content that need labelled wording: `closure`, `entrance`, `adjustment`, `route`, `explanation`, `amenity`, `forecast`;
 - `model`: the model that made the numbers, e.g. `stoa-flow-rich v4`, or `walking network (OpenStreetMap)` for a route;
 - `detail`: structured content with nothing to narrate: a route's segment IDs (with and without the edits), its streets in order and how far each end was snapped; an explanation's families with their top features.
 
@@ -94,3 +93,17 @@ Confirmed adjustments are applied after the closures (method and numbers in [adj
 
 A bundle with applied adjustments has the label `adjustment` and a caveat per adjustment naming its statement, its strength and the percentage. An adjustment that isn't ready, or that touches none of the run's segments and hours, gets a caveat saying so instead. Without a derived effect table nothing is applied and the caveat says the sizes haven't been derived yet. `get_scenario` lists each adjustment with `not_applied`: why it can't be applied yet, or null. `compare` still compares the base totals.
 
+## run_walkers
+
+`run_walkers` runs the forecast mode (`src/simulation/forecast.py`, [forecast.md](../simulation/forecast.md)) on the scenario's confirmed event and returns a bundle of kind `forecast`. Code: `src/agents/forecast_walkers.py`, `FlowRuntime.forecast_walkers` and `FlowRuntime.background` in `src/agents/runtime.py`, tests in `tests/agents/test_run_walkers.py`.
+
+- **Inputs.** Only the scenario's confirmed event spec. The call is refused, with a reason the model can act on, when there's no confirmed event, when the venue or a gate isn't confirmed on the map, when the crowd, times or arrival shares are missing, or when the shares don't add up to 100%. A sellout becomes the venue's listed capacity through `crowd_size` (`src/agents/venues.py`); when there's none, the refusal says to ask for a number. A car share with no confirmed parking is refused too.
+- **Closures.** The walkers are routed around the scenario's confirmed closures: the closed segments are taken out of the routing graph before the routes are drawn. The background on the reported segments comes from the closure engine, as in `run_prediction`. Pending closures don't count.
+- **Segments.** The ones named in the call (known IDs only), or else the `walkers.report_segments` open segments (10) with the most walkers in their busiest hour.
+- **Figures.** Per segment: `walkers_peak` (event walkers in the busiest hour), `walkers_total` (over all hours), and at that hour `background`, `background_low`, `background_high` (the flow model with the event flags off) and `with_event` (walkers plus background). Per segment and hour: `walkers@<hour>` and `background@<hour>`. For the event: `crowd`, `share:<mode>`, and `access_share:<station or stop>` for each transit, parking and drop-off access point. Every `text` is the template's rounding.
+- **Places.** The reported segments, the closed ones, and the stations, stops, parking and drop-off points (`access:<name>`), so the narration may name them. The walking ring's nodes aren't listed.
+- **Caveats.** Always: the planning caveat; simulated walkers, one plausible set of movements, no queueing or crowding, so not a crowd-safety, capacity or crowding assessment, and outdoor approaches only (core rule 7); every forecast assumption (stations and stops used, where walkers start, route choice, speed, arrival and departure curves); and how the background is made. While `walkers.validated` is off, also that the walker forecast as run here hasn't been checked against past games and the numbers are rough guidance. A sellout adds the capacity's source; closures add the closure caveats; adjustments add the not-applied note.
+- **Labels.** `forecast`, plus `closure` with closures.
+- **Budget.** It counts as a model run, like `run_prediction`. The first run on a site loads the routing graph and transit layer (tens of seconds); later runs reuse them.
+
+**The flag.** `walkers.enabled` in `configs/agents.yaml` decides whether `declarations()` offers the tool and whether `POST /agent/sessions/{id}/walkers` runs. It is off. The forecast mode passed its check on Marvel Stadium AFL games narrowly (forecast.md, "Validation"), but with settings the tool doesn't use yet: measured train stations, busy-street routing and a fitted tram share. While it's off, a call to `run_walkers` is refused, and `run_prediction` keeps its caveat that the event's own crowd isn't included. `walkers.validated` stays off until the tool's own configuration passes, and until then every walker bundle says the numbers are rough guidance.

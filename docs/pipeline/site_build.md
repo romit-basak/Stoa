@@ -7,7 +7,7 @@ Melbourne's graph and features are built by the daily `stoa_pipeline`, which als
 | `neu_boston` | The demonstration (no local counts) | City of Boston building heights, NAIP 2023 and MassGIS 2025 imagery |
 | `nyc` | The cross-city transfer test (NYC DOT counts are evaluation only) | None |
 
-Tasks: pull OSM, DEM, WorldCover, weather, calendars and the site's extra layers (`sites.<site>.extra_ingest` in `configs/data.yaml`); run the OSM stages (extract, graph, features, shade; each skipped when nothing it reads changed); check the segment table; version the data. A site is configured in five places, and `tests/test_site_config.py` checks they agree: `sites`, `osm.extracts`, `worldcover.tiles` and `calendars.holidays` in `configs/data.yaml`, and `sites` in `configs/features.yaml`.
+Tasks: pull OSM, DEM, WorldCover, weather, calendars and the site's extra layers (`sites.<site>.extra_ingest` in `configs/data.yaml`); run the OSM stages (extract, graph, features, shade; each skipped when nothing it reads changed); write the small tables serving reads in place of the extract (`src/features/osm_tables.py`: venue outlines, transit lines, walker destinations; [osm_features.md](../features/osm_features.md#tables-for-serving-without-the-extract)), then the gazetteer, which reads the venue outlines from them; check the segment table; version the data. A site is configured in five places, and `tests/test_site_config.py` checks they agree: `sites`, `osm.extracts`, `worldcover.tiles` and `calendars.holidays` in `configs/data.yaml`, and `sites` in `configs/features.yaml`.
 
 ## Segment checks (`src/pipeline/validate_segments.py`)
 

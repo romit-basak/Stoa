@@ -149,6 +149,18 @@ closures:
   # Recomputed tables kept per edit list, so repeated runs of a scenario are fast.
   cache_size: 8
 
+# The run_walkers tool: the forecast mode (src/simulation/forecast.py) on the scenario's
+# confirmed event (src/agents/forecast_walkers.py). `enabled` decides whether the tool is
+# offered to the model and whether the dashboard's walkers route runs. Off: the forecast mode
+# passed its check against past AFL games at Marvel Stadium only narrowly, and with measured
+# train stations, busy-street routing and a fitted tram share that the tool doesn't use yet
+# (docs/simulation/forecast.md, "Validation", 1 December 2026). `validated` drops the "rough
+# guidance" caveat and is set only when the tool's own configuration passes.
+walkers:
+  enabled: false
+  validated: false
+  # Segments reported when the call names none: the most walkers in their busiest hour.
+  report_segments: 10
 # Walking routes for the query_graph tool (src/agents/runtime.py). The walking speed is the
 # forecast mode's (configs/simulation.yaml forecast.speed_mps), not set again here.
 routes:

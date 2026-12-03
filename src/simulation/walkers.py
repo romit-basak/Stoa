@@ -715,9 +715,17 @@ def area_destinations(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def destination_points(settings, area) -> dict[str, tuple[float, float]]:
     """Each destination's longitude and latitude, typed in or from its OSM object."""
+    from src.features.osm_tables import ref_points
+
     specs = area_destinations(area["walkers"])
     refs = tuple(sorted(spec["osm"] for spec in specs.values() if "osm" in spec))
-    located = osm_points(str(REPO_ROOT / settings["osm_extract"]), refs) if refs else {}
+    located = (
+        ref_points(
+            REPO_ROOT / settings["osm_refs"], refs, REPO_ROOT / settings["osm_extract"]
+        )
+        if refs
+        else {}
+    )
     points = {}
     for name, spec in specs.items():
         if "osm" in spec:

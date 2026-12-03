@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
@@ -41,6 +42,9 @@ from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
 from src.ingest.common import REPO_ROOT
+
+# One closure-engine recompute at a time per process (FlowRuntime.edited_tables).
+_RECOMPUTE = threading.Lock()
 
 
 class FlowRuntime:
@@ -124,24 +128,41 @@ class FlowRuntime:
         return self._weather[day]
 
     def edited_tables(self, edits: Sequence[NetworkEdit]) -> Any:
-        """The closure engine's tables for an edit list, cached (the recompute takes ~35 s)."""
+        """The closure engine's tables for an edit list, cached (the recompute takes ~35 s).
+
+        One recompute runs at a time per process. The network kernels are numba
+        `parallel=True` functions, and numba's workqueue threading layer (the one left when
+        neither TBB nor OpenMP loads, as on macOS) aborts the whole process when two threads
+        launch them at once. Each recompute also peaks at a few GB, so running them side by
+        side would multiply the memory a request needs (docs/api/resource_use.md).
+        """
         from src.scenarios.closures import apply_edits
 
         key = edits_key(edits)
         if key in self._edited:
-            self._edited.move_to_end(key)
-            self.cache_hits += 1
-            return self._edited[key]
-        edited = apply_edits(self.tables, engine_edits(edits))
-        if getattr(edited, "added", None) is not None and len(edited.added):
-            self._name_new(edited, edits)
-        self._edited[key] = edited
-        while len(self._edited) > self._cache_size:
-            self._edited.popitem(last=False)
-        return edited
+            return self._hit(key)
+        with _RECOMPUTE:
+            if key in self._edited:  # made while this request waited
+                return self._hit(key)
+            edited = apply_edits(self.tables, engine_edits(edits))
+            if getattr(edited, "added", None) is not None and len(edited.added):
+                self._name_new(edited, edits)
+            self._edited[key] = edited
+            while len(self._edited) > self._cache_size:
+                self._edited.popitem(last=False)
+            return edited
+
+    def _hit(self, key: tuple) -> Any:
+        self._edited.move_to_end(key)
+        self.cache_hits += 1
+        return self._edited[key]
 
     def _predict(
-        self, tables: Any, segment_ids: list[str], hours: list[pd.Timestamp]
+        self,
+        tables: Any,
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+        events_off: bool = False,
     ) -> pd.DataFrame:
         from src.api.features import build_features
 
@@ -153,6 +174,11 @@ class FlowRuntime:
         rows, feats, _ = build_features(
             tables, segment_ids, hours, weather, self.variant
         )
+        if events_off:
+            from src.simulation.forecast import without_events
+
+            cap = float(self.tables.fcfg["events"].get("max_distance_m", 3000))
+            feats = without_events(feats, cap)
         pred = self.model.predict(feats)
         return pd.DataFrame(
             {
@@ -210,23 +236,54 @@ class FlowRuntime:
         edits: Sequence[NetworkEdit],
         segment_ids: list[str],
         hours: list[pd.Timestamp],
+        events_off: bool = False,
     ) -> pd.DataFrame:
+        def pred(tables: Any, ids: list[str]) -> pd.DataFrame:
+            if events_off:
+                return self._predict(tables, ids, hours, events_off=True)
+            return self._predict(tables, ids, hours)
+
         if not edits:
-            return self._predict(self.tables, segment_ids, hours)
+            return pred(self.tables, segment_ids)
         edited = self.edited_tables(edits)
         segment_ids = with_new_segments(edited, segment_ids)
         new = new_in_graph(edited)
         removed = set(getattr(edited, "removed", edited.closed))
         if not self.conserve_trips or not (removed or new):
-            return self._predict(edited, segment_ids, hours)
+            return pred(edited, segment_ids)
         return conserve(
-            lambda ids: self._predict(self.tables, ids, hours),
-            lambda ids: self._predict(edited, ids, hours),
+            lambda ids: pred(self.tables, ids),
+            lambda ids: pred(edited, ids),
             removed,
             self.near_closure(edited),
             segment_ids,
             new=new,
         )
+
+    def background(
+        self,
+        edits: Sequence[NetworkEdit],
+        segment_ids: list[str],
+        hours: list[pd.Timestamp],
+    ) -> pd.DataFrame:
+        """As `predict`, with every event flag off: the background the event's walkers are
+        added to (run_walkers), so the event crowd isn't counted twice. Edits are handled as
+        in `predict` (closures and entrances, trips conserved); only the segments asked for
+        are returned."""
+        out = self._predict_edited(edits, segment_ids, hours, events_off=True)
+        return out[out["segment_id"].isin(segment_ids)].reset_index(drop=True)
+
+    def forecast_walkers(
+        self, spec: Any, edits: Sequence[NetworkEdit], today: dt.date
+    ) -> Any:
+        """The forecast mode's walkers for a confirmed event spec, routed around the closed
+        segments (src/agents/forecast_walkers.py). The site's routing graph and transit
+        layer load on the first call."""
+        from src.agents.forecast_walkers import SiteLayers, run_forecast
+
+        if getattr(self, "_layers", None) is None:
+            self._layers = SiteLayers(self.site)
+        return run_forecast(self._layers, spec, edits, today, self.tables.timezone)
 
     def near_closure(self, edited: Any) -> set[str]:
         """Segments whose features the edits changed, within conserve_radius_m of an edit (a

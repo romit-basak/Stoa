@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-made extract for src/features/osm_tables.py: a venue outline (way 500), a named
+  street (way 600), a car park area (way 700), a tagged car park entry node (30), and two
+  route relations, tram 96 (stops 21, 22) and bus 200 (stop 23). -->
+<osm version="0.6" generator="hand">
+  <node id="1" lat="-37.8100" lon="144.9600"/>
+  <node id="2" lat="-37.8100" lon="144.9610"/>
+  <node id="3" lat="-37.8110" lon="144.9610"/>
+  <node id="4" lat="-37.8110" lon="144.9600"/>
+  <node id="5" lat="-37.8120" lon="144.9600"/>
+  <node id="6" lat="-37.8120" lon="144.9620"/>
+  <node id="7" lat="-37.8130" lon="144.9630"/>
+  <node id="8" lat="-37.8130" lon="144.9640"/>
+  <node id="9" lat="-37.8140" lon="144.9640"/>
+  <node id="10" lat="-37.8140" lon="144.9630"/>
+  <node id="21" lat="-37.8125" lon="144.9605">
+    <tag k="railway" v="tram_stop"/>
+    <tag k="name" v="Stop A"/>
+  </node>
+  <node id="22" lat="-37.8125" lon="144.9615">
+    <tag k="railway" v="tram_stop"/>
+    <tag k="name" v="Stop B"/>
+  </node>
+  <node id="23" lat="-37.8126" lon="144.9616">
+    <tag k="highway" v="bus_stop"/>
+    <tag k="name" v="Bus Stop"/>
+  </node>
+  <node id="30" lat="-37.8135" lon="144.9625">
+    <tag k="amenity" v="parking_entrance"/>
+  </node>
+  <way id="500">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
+    <tag k="leisure" v="stadium"/>
+    <tag k="name" v="Test Arena"/>
+  </way>
+  <way id="600">
+    <nd ref="5"/><nd ref="6"/>
+    <tag k="highway" v="residential"/>
+    <tag k="name" v="Test Street"/>
+  </way>
+  <way id="700">
+    <nd ref="7"/><nd ref="8"/><nd ref="9"/><nd ref="10"/><nd ref="7"/>
+    <tag k="amenity" v="parking"/>
+  </way>
+  <relation id="900">
+    <member type="node" ref="21" role="stop"/>
+    <member type="node" ref="22" role="platform"/>
+    <member type="way" ref="600" role=""/>
+    <tag k="type" v="route"/>
+    <tag k="route" v="tram"/>
+    <tag k="ref" v="96"/>
+  </relation>
+  <relation id="901">
+    <member type="node" ref="23" role="stop"/>
+    <tag k="type" v="route"/>
+    <tag k="route" v="bus"/>
+    <tag k="ref" v="200"/>
+  </relation>
+</osm>

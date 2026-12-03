@@ -909,27 +909,27 @@ def add_path(
     a detected path the user picked there. A detected path is a model candidate: it is added
     only through this pending change, which the user confirms."""
     rt = session.runtime
-    if line_id is not None:
-        p = session.places.get(line_id)
-        if p is None or not p.get("confirmed") or p.get("line") is None:
-            raise ToolError(
-                f"{line_id} isn't a line the user drew on the map. A path goes only where "
-                "the user draws it: ask them to draw it, then use its line_id."
-            )
-        line = p["line"]
+    p = session.places.get(line_id if line_id is not None else candidate_id or "")
+    if line_id is not None and (
+        p is None or not p.get("confirmed") or p.get("line") is None
+    ):
+        raise ToolError(
+            f"{line_id} isn't a line the user drew on the map. A path goes only where "
+            "the user draws it: ask them to draw it, then use its line_id."
+        )
+    # A detected path the user picked can arrive as either id.
+    cid = (p or {}).get("candidate_id") or candidate_id
+    if cid is None:
+        line, label = p["line"], p["label"]
         what = "the line drawn on the map"
-        if p["label"] != "drawn path":
-            what = f"{p['label']} ({what})"
+        if label != "drawn path":
+            what = f"{label} ({what})"
     else:
-        cid = candidate_id or ""
-        p = session.places.get(cid)
-        line = p.get("line") if p else rt.detected_line(cid)
+        line = p["line"] if p and p.get("line") else rt.detected_line(cid)
         if line is None:
             raise ToolError(f"{cid} isn't a detected path at this site")
-        what = (
-            f"{p['label'] if p else f'detected path {cid}'} (found in aerial imagery, "
-            "not checked on the ground)"
-        )
+        label = p["label"] if p else f"detected path {cid}"
+        what = f"{label} (found in aerial imagery, not checked on the ground)"
     ref = session.new_id("path")
     try:
         prev = rt.path_preview(s.edits, [tuple(x) for x in line], ref)
@@ -943,9 +943,9 @@ def add_path(
         summary=path_summary(what, prev),
         payload={
             "line": [list(x) for x in line],
-            "label": p["label"] if p else f"detected path {candidate_id}",
+            "label": label,
             "ref": ref,
-            "candidate_id": candidate_id,
+            "candidate_id": cid,
         },
     )
     return _proposed(session, s, change)

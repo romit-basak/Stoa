@@ -193,7 +193,7 @@ class Annotation(_Body):
         check_line(self.line)
         if self.kind == "path":
             if (self.line is None) == (self.candidate_id is None):
-                raise ValueError("a path needs a line or a candidate_id, not both")
+                raise ValueError("a path needs exactly one of line or candidate_id")
         elif self.line is not None or self.candidate_id is not None:
             raise ValueError(f"{self.kind} takes no line or candidate_id")
         if self.kind in ("close", "reopen") and not self.segment_ids:
@@ -292,8 +292,9 @@ class Walkers(_Body):
 
 
 DETECTED_PATHS_NOTE = (
-    "Detected paths are a segmentation model's candidates from 2025 aerial imagery: lines "
-    "that look walkable but aren't in OpenStreetMap. They are not checked on the ground. "
+    "Detected paths are a segmentation model's candidates from aerial imagery (each "
+    "feature names its imagery and date): lines that look walkable but aren't in "
+    "OpenStreetMap. They are not checked on the ground. "
     "None is part of a scenario until a planner picks it and confirms it."
 )
 

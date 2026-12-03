@@ -453,6 +453,12 @@ def test_a_detected_path_needs_the_users_pick_and_carries_its_caveat(path_sessio
         "Add a path along detected path seg-abc (found in aerial imagery, not checked on "
         "the ground)"
     )
+    # The same pick sent as a line_id is still a detected path.
+    r2 = tools.call(
+        s, "edit_graph", {"scenario_id": sid, "action": "add_path", "line_id": cid}
+    )
+    assert "found in aerial imagery" in r2.data["summary"]
+    s.reject(sid, r2.data["change_id"])
     s.confirm(sid, r.data["change_id"])
     [edit] = s.scenarios[sid].edits
     assert edit.candidate_id == "seg-abc"

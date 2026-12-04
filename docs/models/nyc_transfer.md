@@ -65,7 +65,7 @@ v3 came from the retrain of 22 November 2026, on a newer data version (counts up
    - **School term** is set on. Every count month is inside New York City's public school year.
    - **University teaching and exams** are left missing, as in Melbourne's years before its university calendar starts (2009 to 2014). Setting teaching on instead moves the street result from 0.37 to 0.38 ([uni_teaching/](nyc_transfer/uni_teaching/)).
    - **COVID period** is off. The headline rounds are all after Melbourne's COVID period.
-   - **Events** are none. NYC has no event log.
+   - **Events** are none. NYC has no event log. Checking whether an event (at Madison Square Garden, say) fell on a count day isn't possible either, because the counts carry month labels, not dates.
    - **Tram stops** are at the cap distance, since NYC has none.
 4. **Baselines.** Space Syntax and betweenness are fitted on every Melbourne fold sensor, as the final model is, and predict NYC from its network metrics and Melbourne's hour-of-week profile.
 5. **Scores.** Rank correlation uses each location's mean log total over the rounds, per window, so the gap between busier and quieter windows can't inflate it. Calibration fits one city-wide scale (the mean log ratio) on k random locations' totals and scores the other locations, over 500 draws, reporting the median.

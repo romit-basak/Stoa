@@ -289,3 +289,20 @@ def test_dispatch_starts_the_deploy_workflow_with_the_release(monkeypatch):
         "inputs": {"release": "rich-v4_portable-v3_t0123abcd"},
     }
     assert headers["Authorization"] == "Bearer tok"
+
+
+def test_past_weather_is_published_but_left_out_of_the_release_name(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    table = Path("data/processed/features/melbourne/osm_segment_features.parquet")
+    weather = Path("data/raw/weather/melbourne_openmeteo_2026.json")
+    assert pub.is_weather(weather) and not pub.is_weather(table)
+    (tmp_path / weather).parent.mkdir(parents=True)
+    hours = ["2026-11-26T22:00", "2026-11-26T23:00"]
+    (tmp_path / weather).write_text(
+        json.dumps({"utc_offset_seconds": 0, "hourly": {"time": hours, "t": [1, 2]}})
+    )
+    # The release records where the archive ends, since it never grows in the image.
+    assert pub.weather_ends([table, weather], "melbourne") == "2026-11-26T23:00Z"
+    assert pub.weather_ends([table], "melbourne") is None

@@ -18,11 +18,18 @@ release from the registry and the feature tables, and puts it in the bucket:
 
 The release name is the champion versions plus a hash of the tables
 (`rich-v3_portable-v3_t1a2b3c4d`), so publishing twice is a no-op, and a new champion or a
-refreshed table makes a new release. Each model is loaded and checked against the columns the
-API builds before anything is uploaded (src/api/model.py), so a model the API can't serve is
-never published. After CURRENT moves, .github/workflows/deploy-api.yml builds the image and
-deploys it: straight away when STOA_GITHUB_DISPATCH_TOKEN is set (a workflow_dispatch of
-deploy-api.yml naming the release), else at its next scheduled check.
+refreshed table makes a new release. The past weather is published but left out of the hash:
+the weather ingest re-downloads the current year on every run, so hashing it would make a new
+release, and a redeploy, after every retrain even when nothing the model reads had changed.
+The API uses the forecast for the last 92 days (src/api/weather.py, `covering`), so the
+archive only serves older days, which a refresh doesn't change. A release carries the archive
+as it was when the release was first built, and release.json records where it ends.
+
+Each model is loaded and checked against the columns the API builds before anything is
+uploaded (src/api/model.py), so a model the API can't serve is never published. After CURRENT
+moves, .github/workflows/deploy-api.yml builds the image and deploys it: straight away when
+STOA_GITHUB_DISPATCH_TOKEN is set (a workflow_dispatch of deploy-api.yml naming the release),
+else at its next scheduled check.
 
 Needs MLFLOW_TRACKING_URI and the bucket key (GOOGLE_APPLICATION_CREDENTIALS), as stoa_train's
 other tasks do.
@@ -176,6 +183,27 @@ def sync_viewshed(site: str, bucket: Any) -> list[Path]:
     return got
 
 
+def is_weather(p: Path) -> bool:
+    """A past-weather file: published, but not part of the release name (module docstring)."""
+    return p.parent == Path(load_config()["raw_dir"]) / "weather"
+
+
+def weather_ends(paths: list[Path], site: str) -> str | None:
+    """The last hour of past weather the release holds (UTC), or None without any."""
+    from src.api.features import BadHours
+    from src.api.weather import read_archive
+
+    if not any(is_weather(p) for p in paths):
+        return None
+    try:
+        archive = read_archive(
+            REPO_ROOT / Path(load_config()["raw_dir"]) / "weather", site
+        )
+    except BadHours:
+        return None
+    return f"{archive.index.max():%Y-%m-%dT%H:%MZ}"
+
+
 def tables_hash(paths: list[Path]) -> str:
     h = hashlib.sha256()
     for p in sorted(paths):
@@ -230,10 +258,11 @@ def build(site: str, out: Path) -> dict[str, Any]:
         shutil.copy2(REPO_ROOT / p, dest)
     name = "_".join(f"{v}-v{models[v]['version']}" for v in VARIANTS)
     release = {
-        "release": f"{name}_t{tables_hash(paths)}",
+        "release": f"{name}_t{tables_hash([p for p in paths if not is_weather(p)])}",
         "site": site,
         "models": models,
         "files": [str(p) for p in paths],
+        "weather_archive_ends": weather_ends(paths, site),
         "published_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git": git_state(),
         "data": dvc_versions(),

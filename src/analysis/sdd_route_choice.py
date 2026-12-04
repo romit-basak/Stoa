@@ -726,6 +726,13 @@ METRICS = {
     ),
     "model detour (share-weighted), median": ("model_detour", np.median),
     "model detour (share-weighted), mean": ("model_detour", np.mean),
+    "model detour (unweighted mean of routes), median": (
+        "model_detour_unweighted",
+        np.median,
+    ),
+    "longest drawn route's detour, median": ("route_max", np.median),
+    "observed detour below every drawn route": ("obs_below_routes", np.mean),
+    "observed detour above every drawn route": ("obs_above_routes", np.mean),
     "overlap, model": ("overlap_model", np.mean),
     "overlap, shortest path": ("overlap_shortest", np.mean),
     "overlap, straight line": ("overlap_straight", np.mean),
@@ -748,6 +755,30 @@ METRICS = {
         np.mean,
     ),
 }
+
+
+def route_range(trips: pd.DataFrame, detours: pd.DataFrame) -> pd.DataFrame:
+    """Add where each observed detour sits against the range of the model's routes.
+
+    Per trip and seed: the shortest and longest drawn route's detour, whether the observed
+    detour is below or above all of them (then no weighting of these routes could make it a
+    typical draw), and the unweighted mean detour next to the share-weighted one. Averaged
+    over seeds.
+    """
+    d = detours.assign(weighted=detours["detour"] * detours["share"])
+    per = d.groupby(["key", "seed"]).agg(
+        route_min=("detour", "min"),
+        route_max=("detour", "max"),
+        model_detour_unweighted=("detour", "mean"),
+    )
+    obs = trips.set_index("key")["obs_detour"]
+    o = obs.reindex(per.index.get_level_values("key")).to_numpy()
+    per["obs_below_routes"] = (o < per["route_min"] - TOL).astype(float)
+    per["obs_above_routes"] = (o > per["route_max"] + TOL).astype(float)
+    per = per.groupby("key").mean()
+    return trips.drop(columns=per.columns, errors="ignore").merge(
+        per, left_on="key", right_index=True, how="left"
+    )
 
 
 def summarise(trips: pd.DataFrame, settings: dict[str, Any]) -> pd.DataFrame:
@@ -873,24 +904,25 @@ def figures(
     plt.close(fig)
 
     # 3. Two trips from the video and fold with most trips: the one nearest the median model
-    # overlap, and the shortcut trip (or failing that, any trip) the model overlaps least.
+    # overlap, and the one that spends the largest share of its length off the main paths
+    # among those with a detour under 1.5.
     sizes = ok.groupby(["scene", "video", "fold"]).size().sort_values(ascending=False)
     scene, video, fold = sizes.index[0]
     part = ok[(ok["scene"] == scene) & (ok["video"] == video) & (ok["fold"] == fold)]
     gap = (part["overlap_model"] - part["overlap_model"].median()).abs()
     typical = part.loc[gap.idxmin()]
-    cut = part[part["obs_shortcut"] == 1]
-    shortcut = (cut if len(cut) else part).nsmallest(1, "overlap_model").iloc[0]
+    calm = part[part["obs_detour"] < 1.5]
+    shortcut = (calm if len(calm) else part).nlargest(1, "obs_off_main").iloc[0]
     job = next(j for j in jobs if (j.scene, j.video, j.fold) == (scene, video, fold))
     grid = grid_for(job, settings)
     by_key = {t[1]: t[2] for t in job.trips}
     fig, axes = plt.subplots(1, 2, figsize=(7.2, 4.4))
     for ax, row, title in zip(
-        axes, [typical, shortcut], ["Typical trip", "Shortcut trip"]
+        axes, [typical, shortcut], ["Median-overlap trip", "Most off-path trip"]
     ):
         key = int(row["key"])
         r = score_trip(grid, by_key[key], settings, key, keep_routes=True)
-        bg = np.where(grid.main, 0.80, np.where(grid.mask, 0.91, 1.0))
+        bg = np.where(grid.main, 0.70, np.where(grid.mask, 0.90, 1.0))
         ax.imshow(bg, cmap="gray", vmin=0, vmax=1, interpolation="nearest")
         top = max(r["shares"])
         for path, s in sorted(zip(r["routes"], r["shares"]), key=lambda t: t[1]):
@@ -903,7 +935,8 @@ def figures(
         a = np.asarray(r["observed"])
         ax.plot(a[:, 1], a[:, 0], color=ink, lw=2)
         ax.set_title(
-            f"{title}: model overlap {r['overlap_model']:.2f}, detour {r['obs_detour']:.2f}",
+            f"{title}\nmodel overlap {r['overlap_model']:.2f}, "
+            f"detour {r['obs_detour']:.2f}, off main {r['obs_off_main']:.0%}",
             fontsize=9,
             color=ink,
         )
@@ -920,7 +953,7 @@ def figures(
     ]
     fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False, fontsize=8)
     fig.suptitle(
-        f"{scene} {video}, fold {fold}. Pale grey: walkable; darker grey: main paths",
+        f"{scene} {video}, fold {fold}. Light grey: walkable; mid grey: main paths",
         fontsize=9,
         color=ink,
     )
@@ -968,13 +1001,25 @@ def run(
     detours = pd.concat(dists, ignore_index=True)
     trips.to_parquet(out / "trips.parquet")
     detours.to_parquet(out / "model_detours.parquet")
+    views.to_csv(docs / "video_split_check.csv", index=False)
+    folds.to_csv(docs / "folds.csv", index=False)
+    return report(jobs, trips, detours, docs, settings)
+
+
+def report(
+    jobs: list[Job],
+    trips: pd.DataFrame,
+    detours: pd.DataFrame,
+    docs: Path,
+    settings: dict[str, Any],
+) -> pd.DataFrame:
+    """Summary tables and figures from the per-trip results."""
+    trips = route_range(trips, detours)
     status = (
         trips.groupby(["scene", "status"]).size().unstack(fill_value=0).reset_index()
     )
     summary = summarise(trips, settings)
     hist = pit_histogram(trips, settings["pit_bins"])
-    views.to_csv(docs / "video_split_check.csv", index=False)
-    folds.to_csv(docs / "folds.csv", index=False)
     status.to_csv(docs / "trip_status.csv", index=False)
     summary.to_csv(docs / "summary.csv", index=False)
     hist.to_csv(docs / "pit_histogram.csv", index=False)
@@ -989,10 +1034,27 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=REPO_ROOT / settings["output_dir"])
     ap.add_argument("--docs", type=Path, default=REPO_ROOT / settings["docs_dir"])
     ap.add_argument("--workers", type=int, default=settings["workers"])
+    ap.add_argument(
+        "--report-only",
+        action="store_true",
+        help="rebuild the tables and figures from the saved per-trip results",
+    )
     args = ap.parse_args()
     setup_logging()
     settings["workers"] = args.workers
-    summary = run(args.tracks, args.out, args.docs, settings)
+    if args.report_only:
+        tracks, frames = load_tracks(args.tracks)
+        jobs = make_jobs(tracks, frames, settings)
+        del tracks
+        summary = report(
+            jobs,
+            pd.read_parquet(args.out / "trips.parquet"),
+            pd.read_parquet(args.out / "model_detours.parquet"),
+            args.docs,
+            settings,
+        )
+    else:
+        summary = run(args.tracks, args.out, args.docs, settings)
     with pd.option_context("display.width", 200, "display.max_rows", 200):
         print(summary[summary["scene"] == "all"].to_string(index=False))
 

@@ -208,3 +208,33 @@ def test_settings_take_the_route_rule_from_the_walkers():
     assert s["length_beta"] == w["length_beta"]
     assert s["seeds"] == [7, 11, 23]
     assert s["split"] == "time_blocks"
+
+
+def test_route_range_flags_observed_detours_outside_the_drawn_routes():
+    trips = pd.DataFrame({"key": [1, 2, 3], "obs_detour": [1.0, 1.05, 1.3]})
+    detours = pd.DataFrame(
+        {
+            "key": [1, 1, 2, 2, 3, 3],
+            "seed": 7,
+            "detour": [1.02, 1.1, 1.02, 1.1, 1.02, 1.1],
+            "share": [0.6, 0.4, 0.6, 0.4, 0.6, 0.4],
+        }
+    )
+    out = sdd.route_range(trips, detours).set_index("key")
+    assert out["obs_below_routes"].tolist() == [1.0, 0.0, 0.0]
+    assert out["obs_above_routes"].tolist() == [0.0, 0.0, 1.0]
+    assert out.loc[1, "route_max"] == pytest.approx(1.1)
+    assert out.loc[1, "model_detour_unweighted"] == pytest.approx(1.06)
+
+
+def test_main_paths_are_the_busy_visited_cells_dilated():
+    counts = np.zeros((9, 9), int)
+    counts[4, :] = 5  # a busy path across the middle
+    counts[0, 0] = 1  # one quiet visited cell
+    job = sdd.Job("s", "video0", 0, counts, [], [])
+    settings = {"min_tracks": 1, "dilate_cells": 1, "main_path_share": 0.5}
+    grid = sdd.grid_for(job, settings)
+    assert grid.main[3:6, :].all() and not grid.main[0, 0]
+    assert grid.mask[0, 0] and grid.mask[1, 1]
+    # The literal version leaves out the dilation ring around the path.
+    assert grid.main_literal[4, :].all() and not grid.main_literal[3, :].any()

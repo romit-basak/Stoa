@@ -318,14 +318,31 @@ def summarise(comp: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows).round(3)
 
 
-def simulated_egress(sh: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
+def spread(shape: np.ndarray, extra: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Spread the observed extra of each group of blocks (a clock hour, or one group for
+    the window) over its blocks in proportion to `shape`; evenly where the shape is 0."""
+    out = np.zeros(len(shape))
+    for g in np.unique(groups):
+        m = groups == g
+        w = shape[m]
+        w = w / w.sum() if w.sum() > 0 else np.full(m.sum(), 1 / m.sum())
+        out[m] = extra[m].sum() * w
+    return out
+
+
+def simulated_egress(
+    sh: pd.DataFrame, cfg: dict[str, Any], fcfg: dict[str, Any], lags: dict
+) -> pd.DataFrame:
     """Departures at the lead sensors against the saved walkers and JuPedSim runs.
 
     For each night and lead sensor with a saved run, on the blocks both cover: the observed
-    extra's shape against the learned shape (other nights), the walkers' and JuPedSim's; then
-    5-minute counts (usual plus the night's observed extra over those blocks, spread by each
-    shape), scored by mean absolute error and correlation against the observed counts. The
-    total is given, so this tests timing only.
+    extra's shape against the learned shapes (other nights; the same venue's other nights),
+    the forecast mode's curve, the walkers' and JuPedSim's; then 5-minute counts, usual plus
+    the observed extra spread by each shape, scored by mean absolute error and correlation
+    against the observed counts. The extra is given, so this tests timing only: over the
+    whole window (`window`), or per clock hour (`hour`), which is how an hourly forecast
+    and a within-hour shape combine. The walkers were fitted to the night's hourly counts
+    (src/simulation/walkers.py), so `hour` is the fair comparison for the learned shapes.
     """
     rows = []
     dep = sh[sh["phase"] == "depart"].dropna(subset=["usual"])
@@ -367,9 +384,18 @@ def simulated_egress(sh: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
                 .to_numpy()
             )
 
+        lag = lags.get((venue, sensor), 0.0)
         shapes_ = {
             "learned_other_nights": mean_shape(other),
             **({"learned_same_venue": mean_shape(same)} if not same.empty else {}),
+            "forecast_mode": beta_shares(
+                t["rel_min"].to_numpy(),
+                "depart",
+                lag,
+                fcfg,
+                cfg["gates_open_minutes"],
+                cfg["block_minutes"],
+            ),
             **{
                 k: s.reindex(t["block"]).fillna(0).to_numpy() for k, s in series.items()
             },
@@ -377,23 +403,32 @@ def simulated_egress(sh: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
         extra = t["extra"].to_numpy()
         o_share = extra / extra.sum()
         total = extra.sum()
+        y = t["total"].to_numpy()
+        hours = t["block"].dt.floor("h").to_numpy()
         for name, shape in shapes_.items():
             m = shape_metrics(o_share, shape, cfg["block_minutes"])
-            share = shape / shape.sum() if shape.sum() > 0 else shape
-            pred = t["usual"].to_numpy() + total * share
-            y = t["total"].to_numpy()
-            rows.append(
-                {
-                    "night": day,
-                    "location_id": sensor,
-                    "method": name,
-                    "blocks": len(t),
-                    "observed_extra": round(float(total)),
-                    **{f"shape_{k}": v for k, v in m.items()},
-                    "count_mae": float(np.mean(np.abs(y - pred))),
-                    "count_corr": float(np.corrcoef(y, pred)[0, 1]),
-                }
-            )
+            for given, groups in (("window", np.zeros(len(t))), ("hour", hours)):
+                if name in series:
+                    # The simulations' own counts, not respread.
+                    pred = t["usual"].to_numpy() + shape
+                    if given == "hour":
+                        continue
+                    given = "own"
+                else:
+                    pred = t["usual"].to_numpy() + spread(shape, extra, groups)
+                rows.append(
+                    {
+                        "night": day,
+                        "location_id": sensor,
+                        "method": name,
+                        "extra_given": given,
+                        "blocks": len(t),
+                        "observed_extra": round(float(total)),
+                        **{f"shape_{k}": v for k, v in m.items()},
+                        "count_mae": float(np.mean(np.abs(y - pred))),
+                        "count_corr": float(np.corrcoef(y, pred)[0, 1]),
+                    }
+                )
     return pd.DataFrame(rows)
 
 
@@ -421,7 +456,7 @@ def run() -> pd.DataFrame:
             if loc in v["sensors"]:
                 lags[(venue, loc)] = dist / s["forecast"]["speed_mps"] / 60
     comp = compare_shapes(sh, cfg, s["forecast"], lags)
-    sim = simulated_egress(sh, cfg)
+    sim = simulated_egress(sh, cfg, s["forecast"], lags)
 
     out = REPO_ROOT / s["output_dir"] / "event_excess"
     out.mkdir(parents=True, exist_ok=True)

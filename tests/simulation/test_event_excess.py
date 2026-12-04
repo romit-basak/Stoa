@@ -209,3 +209,13 @@ def test_event_end_comes_from_listing_curfew_duration_or_assumption():
         "assumed",
         pd.Timestamp("2026-10-27 22:30"),
     )
+
+
+def test_spread_keeps_each_hours_extra_and_follows_the_shape():
+    shape = np.array([1.0, 3.0, 0.0, 0.0])
+    extra = np.array([10.0, 30.0, 5.0, 15.0])
+    hours = np.array([0, 0, 1, 1])
+    out = es.spread(shape, extra, hours)
+    assert out.tolist() == [10.0, 30.0, 10.0, 10.0]  # an empty hour is spread evenly
+    whole = es.spread(shape, extra, np.zeros(4))
+    assert whole.sum() == pytest.approx(60.0) and whole[1] == pytest.approx(45.0)

@@ -563,10 +563,18 @@ def per_sensor(
     return out.round(1)
 
 
-def run_hourly(model_uri: str, variant: str = "rich") -> dict[str, Any]:
+def run_hourly(
+    model_uri: str, variant: str = "rich", keep_clashes: bool = False
+) -> dict[str, Any]:
+    """The hourly layer and its tests. `keep_clashes` keeps the games that overlap a game
+    at the other venue (a check after the test, written to event_excess/with_clashes/)."""
     s = settings()
     cfg = s["event_excess"]
+    if keep_clashes:
+        cfg = {**cfg, "exclude_clashes": False}
     out_dir = REPO_ROOT / s["output_dir"] / "event_excess"
+    if keep_clashes:
+        out_dir = out_dir / "with_clashes"
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = build_rows(s, cfg)
     flow, flow_label = flow_predictions(model_uri, variant, rows)
@@ -747,12 +755,17 @@ def main() -> None:
     h = sub.add_parser("hourly", help="the hourly layer and its venue-holdout test")
     h.add_argument("--model-uri", required=True, help="the flow model, for comparison")
     h.add_argument("--variant", default="rich")
+    h.add_argument(
+        "--keep-clashes",
+        action="store_true",
+        help="keep games overlapping a game at the other venue (a sensitivity check)",
+    )
     sub.add_parser(
         "minute", help="arrival and departure shapes from the minute archive"
     )
     args = ap.parse_args()
     if args.cmd == "hourly":
-        summary = run_hourly(args.model_uri, args.variant)
+        summary = run_hourly(args.model_uri, args.variant, args.keep_clashes)
         print(json.dumps(summary["verdict"], indent=2))
     else:
         from src.simulation import event_shape

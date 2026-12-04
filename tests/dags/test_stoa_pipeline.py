@@ -128,7 +128,7 @@ def test_wiring(dag):
     # The decay check is last and only runs on data that passed validate.
     assert upstream("check_decay") == {"validate", "build_dashboard"}
     # The drift monitor also runs last, and both monitors feed the one shared trigger.
-    assert upstream("drift_decision") == {"build_dashboard"}
+    assert upstream("drift_decision") == {"validate", "build_dashboard"}
     assert upstream("request_retrain") == {"check_decay", "drift_decision"}
     # Prediction drift sits beside it but only alerts: nothing waits on it.
     assert upstream("prediction_drift") == {"build_dashboard"}
@@ -181,3 +181,11 @@ def test_prediction_drift_skips_without_log_access_and_runs_after_failures(dag):
     assert 99 in t.skip_on_exit_code
     assert t.trigger_rule == "all_done"
     assert t.python_callable().endswith("src.pipeline.prediction_drift")
+
+
+def test_one_failure_never_silences_a_monitor_or_its_request(dag):
+    # A failed simulation or dashboard doesn't skip the monitors, as long as validate
+    # passed; a failed monitor doesn't drop the other monitor's retrain request.
+    for task_id in ("drift_decision", "check_decay"):
+        assert dag.get_task(task_id).trigger_rule == "all_done_min_one_success", task_id
+    assert dag.get_task("request_retrain").trigger_rule == "all_done"

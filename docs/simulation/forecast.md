@@ -271,6 +271,8 @@ Walkers an hour against the observed extra traffic at the MCG (mean over the see
 - The train share is Marvel's. Nothing here measures how many MCG fans arrive by train or which station they use.
 - The station-by-line rule uses the 2026 network for 2023 to 2025 games (the Metro Tunnel).
 
+A learned alternative to the walkers, tested by holding out each of these two venues in turn, is in [learned_forecast.md](learned_forecast.md).
+
 Outputs: `data/simulation/forecast_validation/<venue>/frozen_<train access>_<radius>m/` (seeds.csv, by_sensor_all.csv, by_sensor_after.csv, access.csv, hours.parquet, summary.json, and unit_profile.parquet, the walkers per 10,000 attendees per sensor and minute that the learned forecast uses as a prior).
 
 ```

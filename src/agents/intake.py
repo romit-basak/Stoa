@@ -190,10 +190,8 @@ def gemini_call(cfg: dict[str, Any]) -> Callable[[str], tuple[str, dict[str, int
                 "total_token_count",
             )
         }
-        return (
-            r.text or "",
-            usage,
-        )  # a blocked or empty answer fails the check and is retried
+        # A blocked or empty answer fails the check and is retried.
+        return r.text or "", usage
 
     return call
 

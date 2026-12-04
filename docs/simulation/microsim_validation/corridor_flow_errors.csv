@@ -1,0 +1,7 @@
+source,mae_selection,mae_other,runs_selection,runs_other
+jupedsim,0.2814,0.3488,15,14
+jupedsim_free_speed,0.2863,0.3269,15,14
+jupedsim_free_speed_gap_0.25,0.16,0.1065,15,14
+jupedsim_free_speed_gap_0.5,0.0745,0.0967,15,14
+jupedsim_free_speed_gap_0.75,0.1586,0.222,15,14
+jupedsim_free_speed_gap_1,0.2863,0.3269,15,14

@@ -4,6 +4,8 @@
 
 data_dir: data/raw/juelich
 output_dir: docs/simulation/microsim_validation
+# Every sampled density and speed (large; not tracked).
+samples_dir: data/simulation/microsim_validation
 
 # The JuPedSim settings under test are the microsimulation's own: time step and body
 # radius from this area's `microsim` block, desired speed from its `walkers` block

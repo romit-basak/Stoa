@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -212,9 +213,13 @@ def replay(
     """Simulate the people entering at their own place and time; return their tracks.
 
     An entry that lands too close to someone already there is tried again next step, as
-    in microsim.simulate.
+    in microsim.simulate, for as long as anyone is walking. An entry point within a body
+    radius of a wall is moved just inside it; one JuPedSim still refuses with nobody else
+    in the area is dropped. The tracks' `attrs` count who got in, who didn't, and who was
+    still walking when the run stopped.
     """
     from shapely.geometry import Point
+    from shapely.ops import nearest_points
 
     from src.simulation.microsim import agent_parameters
 
@@ -223,9 +228,9 @@ def replay(
     )
     stage = sim.add_exit_stage(exit_area)
     journey = sim.add_journey(jps.JourneyDescription([stage]))
-    inner = geometry.buffer(-model["radius"])
+    inner = geometry.buffer(-(model["radius"] + 0.05))
     queue = people.to_dict("records")
-    upcoming, waiting, who, rows = 0, [], {}, []
+    upcoming, waiting, who, rows, dropped = 0, [], {}, [], 0
     every = max(1, round(record_s / model["dt"]))
     step = 0
     while (upcoming < len(queue) or waiting or sim.agent_count() > 0) and (
@@ -239,7 +244,7 @@ def replay(
         for p in due:
             spot = Point(p["x"], p["y"])
             if not inner.contains(spot):
-                spot = inner.boundary.interpolate(inner.boundary.project(spot))
+                spot = nearest_points(inner, spot)[0]
             extra = {"time_gap": model["time_gap"]} if "time_gap" in model else {}
             try:
                 added = sim.add_agent(
@@ -254,7 +259,10 @@ def replay(
                     )
                 )
             except RuntimeError:
-                waiting.append(p)
+                if sim.agent_count() == 0:
+                    dropped += 1
+                else:
+                    waiting.append(p)
                 continue
             who[added] = p["person"]
         sim.iterate()
@@ -262,9 +270,21 @@ def replay(
         if step % every == 0:
             t = round(sim.elapsed_time(), 6)
             rows += [(who[a.id], t, *a.position) for a in sim.agents()]
-    if upcoming < len(queue) or waiting or sim.agent_count():
-        log.warning("stopped at %.0f s with people still walking", max_seconds)
-    return pd.DataFrame(rows, columns=["person", "t", "x", "y"])
+    not_entered = len(queue) - upcoming + len(waiting) + dropped
+    if not_entered or sim.agent_count():
+        log.warning(
+            "stopped at %.0f s: %d still walking, %d never got in",
+            sim.elapsed_time(),
+            sim.agent_count(),
+            not_entered,
+        )
+    tracks = pd.DataFrame(rows, columns=["person", "t", "x", "y"])
+    tracks.attrs = {
+        "entered": len(who),
+        "not_entered": not_entered,
+        "still_walking": sim.agent_count(),
+    }
+    return tracks
 
 
 def corridor_runs(cfg: dict[str, Any], models: dict[str, dict], jps: Any) -> dict:
@@ -315,6 +335,9 @@ def corridor_runs(cfg: dict[str, Any], models: dict[str, dict], jps: Any) -> dic
                     "speed": mid["speed"].mean(),
                     "specific_flow": flow(cross, tuple(c["middle_quantiles"])) / w,
                     "last_crossing_s": cross.max() if len(cross) else np.nan,
+                    "crossed": len(cross),
+                    "not_entered": tracks.attrs.get("not_entered", 0),
+                    "still_walking": tracks.attrs.get("still_walking", 0),
                 }
             )
         log.info("corridor %s done", run)
@@ -359,6 +382,8 @@ def bottleneck_runs(cfg: dict[str, Any], models: dict[str, dict], jps: Any) -> d
                     "flow": j,
                     "specific_flow": j / b,
                     "last_crossing_s": cross.max() if len(cross) else np.nan,
+                    "not_entered": tracks.attrs.get("not_entered", 0),
+                    "still_walking": tracks.attrs.get("still_walking", 0),
                 }
             )
         log.info("bottleneck %s done", run)
@@ -417,18 +442,102 @@ def tg_name(tg: float) -> str:
     return f"jupedsim_free_speed_gap_{tg:g}"
 
 
-def main() -> None:
-    import jupedsim as jps
+COLOURS = {  # Okabe-Ito: told apart with any colour vision
+    "experiment": "#000000",
+    "jupedsim": "#D55E00",
+    "chosen": "#0072B2",
+    "jupedsim_free_speed_gap_0.25": "#009E73",
+}
 
+
+def figures(cfg: dict[str, Any]) -> None:
+    """Speed against density in the corridor, and flow through the bottleneck."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    out = REPO_ROOT / cfg["output_dir"]
+    chosen = json.loads((out / "chosen.json").read_text())["time_gap_variant"]
+    labels = {
+        "experiment": "Experiment (Jülich, HERMES 2009)",
+        "jupedsim": "JuPedSim at the microsimulation's settings",
+        chosen: f"Free speed, time gap {chosen.rsplit('_', 1)[-1]} s (chosen)",
+        "jupedsim_free_speed_gap_0.25": "Free speed, time gap 0.25 s",
+    }
+    samples = pd.read_parquet(
+        REPO_ROOT / cfg["samples_dir"] / "corridor_samples.parquet"
+    )
+    bins = cfg["corridor"]["density_bins"]
+    mids = [(a + b) / 2 for a, b in pairwise(bins)]
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for source, label in labels.items():
+        g = binned(samples[samples["source"] == source], bins)
+        ok = g["samples"].to_numpy() >= cfg["corridor"]["min_samples"]
+        colour = COLOURS.get(source, COLOURS["chosen"])
+        ax.plot(
+            np.array(mids)[ok],
+            g["speed"].to_numpy()[ok],
+            marker="o" if source == "experiment" else "s",
+            markersize=5,
+            linewidth=2,
+            color=colour,
+            label=label,
+        )
+    ax.set_xlabel("Density in the corridor's middle (people per m²)")
+    ax.set_ylabel("Mean speed (m/s)")
+    ax.set_ylim(0, 1.6)
+    ax.grid(alpha=0.25)
+    ax.legend(frameon=False, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "corridor_speed_density.png", dpi=150)
+    plt.close(fig)
+
+    b = pd.read_csv(out / "bottleneck_runs.csv")
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for source, label in labels.items():
+        g = b[b["source"] == source].sort_values("width_m")
+        colour = COLOURS.get(source, COLOURS["chosen"])
+        ax.plot(
+            g["width_m"],
+            g["specific_flow"],
+            marker="o" if source == "experiment" else "s",
+            markersize=5,
+            linewidth=2,
+            color=colour,
+            label=label,
+        )
+    ax.set_xlabel("Bottleneck width (m)")
+    ax.set_ylabel("Specific flow (people per second per metre)")
+    ax.set_ylim(0, 3.2)
+    ax.grid(alpha=0.25)
+    ax.legend(frameon=False, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "bottleneck_flow.png", dpi=150)
+    plt.close(fig)
+    log.info("wrote the figures to %s", out)
+
+
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=["corridor", "bottleneck"])
+    ap.add_argument(
+        "--figures", action="store_true", help="draw the figures from saved results"
+    )
     args = ap.parse_args()
     cfg = load_config()
+    if args.figures:
+        figures(cfg)
+        return
+    import jupedsim as jps
+
     out = REPO_ROOT / cfg["output_dir"]
     out.mkdir(parents=True, exist_ok=True)
+    samples_dir = REPO_ROOT / cfg["samples_dir"]
+    samples_dir.mkdir(parents=True, exist_ok=True)
     base = model_settings(cfg)
     v0 = free_speed(cfg)
     free = {**base, "speed": round(v0, 3)}
@@ -450,7 +559,7 @@ def main() -> None:
             axis=1,
         )
         table.round(4).to_csv(out / "corridor_speed_density.csv")
-        res["samples"].round(4).to_parquet(out / "corridor_samples.parquet")
+        res["samples"].round(4).to_parquet(samples_dir / "corridor_samples.parquet")
         best, errors = choose_time_gap(res["runs"], cfg["time_gap_grid"])
         errors.round(4).to_csv(out / "corridor_flow_errors.csv")
         (out / "chosen.json").write_text(json.dumps({"time_gap_variant": best}) + "\n")

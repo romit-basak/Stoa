@@ -68,17 +68,27 @@ sdd_route_choice:
   # length_beta 3.0). Nothing is tuned here.
   route_settings: {config: configs/simulation.yaml, area: melbourne_park}
   trip_label: Pedestrian
-  # Videos of one scene were not all filmed from the same spot. Videos are grouped into
-  # views whose track maps line up without shifting: per-track presence on a 16 px grid,
-  # log(1 + n), blurred by one cell and standardised; two videos line up when the
-  # correlation at zero shift is at least min_corr and at least min_corr_ratio of the best
-  # correlation over all shifts. A video joins a view only if it lines up with every video
-  # already in it (videos taken in number order). Views with one video are left out.
+  # How tracks are split between the half that builds the walkable space and the half that is
+  # tested. The videos of one scene were not filmed from one spot: their track maps line up
+  # only after shifts of up to several hundred pixels, and even videos that line up at zero
+  # shift cover each other poorly (docs/simulation/route_choice_sdd.md, "Why not split by
+  # video"). So each video is split in time: its frames fall in blocks of block_frames, the
+  # blocks alternate between halves A and B, and a track belongs to the block of its first
+  # frame in view. No track is in both halves. Each half builds the walkable space once and is
+  # tested once on the other half's trips (two folds).
+  split: time_blocks
+  block_frames: 1800      # one minute at 30 frames per second
+  # The video split, kept as a check of how badly it covers: videos grouped into views whose
+  # track maps line up without shifting (per-track presence on a 16 px grid, log(1 + n),
+  # blurred by one cell and standardised; the correlation at zero shift at least min_corr and
+  # at least min_corr_ratio of the best over all shifts; a video joins a view only if it lines
+  # up with every video in it). Within a view, videos in number order alternate between halves.
   views: {cell_px: 16, blur_cells: 1.0, min_corr: 0.4, min_corr_ratio: 0.9}
-  # Within a view, videos in number order alternate between halves A and B. Each half builds
-  # the walkable space once and is tested once on the other half's trips (two folds).
   cell_px: 8
-  min_tracks: 2           # a cell is walkable when this many tracks (any class) visit it
+  # A cell is walkable when this many tracks (any class) of the build half visit it. One, so
+  # that a path walked once in the other half counts; two drops 10 to 40% of test-half
+  # pedestrian positions in most videos, and those are the off-path walks this checks.
+  min_tracks: 1
   dilate_cells: 1
   # Trips: pedestrian tracks whose straight-line displacement is at least this share of the
   # frame diagonal (the frame is the largest x and y seen in the video).
@@ -92,7 +102,12 @@ sdd_route_choice:
   max_outside_walkable: 0.2
   # Metrics.
   overlap_radius_cells: 3
-  main_path_share: 0.5    # main paths: the busiest half of walkable cells by half-A tracks
+  # Main paths: the busiest half of visited cells by build-half track count, dilated like the
+  # walkable space. Counts tie, so the cut keeps either the cells at the cut count or not,
+  # whichever is nearer half. The literal version (the busiest half of all walkable cells,
+  # the dilation ring included) is reported too; there the ring, with a count of zero, makes
+  # up much of the cells, so walking along a path's edge counts as leaving it.
+  main_path_share: 0.5
   shortcut_min_share: 0.2 # a trip takes a shortcut when this share of its length is off them
   pit_bins: 10
   seeds: [7, 11, 23]      # route draws and the PIT's tie-breaking; results are the mean

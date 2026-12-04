@@ -144,3 +144,31 @@ drift_monitor:
   alert_every_days: 7
   # Each run's scores and decision, in reports_dir (overwritten).
   report: drift_report.json
+
+# Prediction drift (src/pipeline/prediction_drift.py, task `prediction_drift` in stoa_pipeline;
+# docs/pipeline/drift_retrain.md). The API logs a histogram of log1p(predicted) with every
+# prediction (src/api/prediction_log.py); this check compares the latest days of those
+# histograms with the weeks before, per site, variant and release. It only ever alerts: the
+# mix of queries moves the predictions, so a shift there is no evidence the model decayed.
+prediction_drift:
+  # Bin edges for log1p(predicted): 0 to 11 (about 60,000 people an hour) in steps of 0.5.
+  # The API logs with these edges and the check skips entries logged with other ones, so
+  # changing them starts the comparison afresh.
+  histogram: {low: 0.0, high: 11.0, width: 0.5}
+  window_days: 7       # the recent window, ending at the start of today (UTC)
+  reference_days: 28   # the window before it
+  # Too few predicted rows or requests on either side gives no score.
+  min_rows: 2000
+  min_requests: 20
+  psi_threshold: 0.25
+  # Scenario runs with closures or entrances are what-ifs, not the model's base forecast.
+  skip_edited: true
+  # At most one alert in this many days.
+  alert_every_days: 7
+  # Where the entries are: the project's Cloud Logging, the API's Cloud Run service.
+  project: stoa-511822   # STOA_GCP_PROJECT overrides it
+  service: stoa-api      # STOA_API_SERVICE overrides it
+  # Stop reading after this many entries (the Logging API returns 1,000 a page).
+  max_entries: 200000
+  # Each run's results and decision, in reports_dir (overwritten).
+  report: prediction_drift_report.json

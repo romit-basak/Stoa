@@ -3,6 +3,8 @@ network needed, so these run in CI). Feature correctness is test_parity.py's job
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -358,3 +360,40 @@ def test_the_agent_runs_on_the_sites_first_served_variant(tables, monkeypatch):
         r = c.post("/agent/sessions", json={})
         assert r.status_code == 200, r.text
     assert made == [("portable", portable)]
+
+
+def summaries(caplog):
+    return [
+        r.json_fields for r in caplog.records if r.getMessage() == "prediction_summary"
+    ]
+
+
+def test_predict_logs_one_summary_without_request_text(client, caplog, monkeypatch):
+    monkeypatch.setenv("STOA_RELEASE", "rich-v3_portable-v1_t00000000")
+    caplog.set_level("INFO", logger="stoa.api.predictions")
+    hours = ["2026-11-24T08:00", "2026-11-24T09:00", "2026-11-24T17:00"]
+    r = client.post("/predict", json={"segment_ids": SEGMENTS[:2], "hours": hours})
+    assert r.status_code == 200, r.text
+    [s] = summaries(caplog)
+    assert s["endpoint"] == "/predict" and s["variant"] == "rich"
+    assert s["release"] == "rich-v3_portable-v1_t00000000"
+    assert s["model_version"] == "stoa-flow-rich v3" and s["site"] == "melbourne"
+    assert (s["rows"], s["segments"], s["hours"], s["edited"]) == (6, 2, 3, False)
+    assert len(s["hist"]) == 22 and sum(s["hist"]) == 6
+    # HourModel: predicted 80, 90, 170; the range is half to double.
+    logp = np.log1p([80, 90, 170])
+    assert s["mean_log_pred"] == pytest.approx(logp.mean(), abs=1e-3)
+    width = (np.log1p([160, 180, 340]) - np.log1p([40, 45, 85])).mean()
+    assert s["mean_log_width"] == pytest.approx(width, abs=1e-3)
+    # Counts and labels only: no segment IDs or hours from the request.
+    text = json.dumps(s)
+    assert "100-0" not in text and "2026-11-24" not in text
+
+
+def test_a_refused_prediction_logs_no_summary(client, caplog):
+    caplog.set_level("INFO", logger="stoa.api.predictions")
+    r = client.post(
+        "/predict", json={"segment_ids": ["nope"], "hours": ["2026-11-24T08:00"]}
+    )
+    assert r.status_code == 404
+    assert summaries(caplog) == []

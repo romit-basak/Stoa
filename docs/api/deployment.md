@@ -70,10 +70,32 @@ Measured resource use, per endpoint and thread count: [resource_use.md](resource
 
 ## Logs and monitoring
 
-- **Request logs and errors:** Cloud Run sends the container's stdout and every request to Cloud Logging: [stoa-api logs](https://console.cloud.google.com/run/detail/us-east1/stoa-api/logs?project=stoa-511822). The API logs each model it loads, and anything it couldn't load.
+This section covers deployment guidelines 6.5 (logs and monitoring after deployment), and with the drift checks, 5.1 and 5.2.
+
+- **Request logs and errors:** Cloud Run sends the container's stdout and every request to Cloud Logging: [stoa-api logs](https://console.cloud.google.com/run/detail/us-east1/stoa-api/logs?project=stoa-511822). The API writes its own lines as JSON (`severity`, `message` and fields), so Cloud Logging files them under `jsonPayload` with the right severity (`src/api/prediction_log.py`). It logs each model it loads, anything it couldn't load, and errors with their stack trace. uvicorn's access lines stay plain text.
+- **One summary per prediction:** every `POST /predict`, `POST /storefronts/compare` and agent run logs a `prediction_summary` line: variant, release, model version, site, endpoint, rows, segments, hours, whether the scenario was edited, a histogram of log1p(predicted) in 0.5-wide bins from 0 to 11, and the mean log prediction and range width. It holds no request text, segment IDs or places. The fields are listed in [docs/pipeline/drift_retrain.md](../pipeline/drift_retrain.md#prediction-drift).
+- **Log-based metrics:** `stoa_api_predictions` counts the summaries by variant, endpoint and release, and `stoa_api_mean_log_prediction` is the distribution of each prediction's mean log1p(predicted), by variant and endpoint. Both can be charted in Metrics Explorer as `logging.googleapis.com/user/<name>`.
+- **Uptime check:** `stoa-api /health` calls `/health` every 5 minutes from three US regions, with a 60 s timeout for cold starts. It passes only on a 2xx with `"status":"ok"`, which `/health` sends once a model is loaded.
+- **Alerts:** two policies email the team (`STOA_ALERT_EMAILS`) through Cloud Monitoring: *uptime check failing* (failing from more than one region for 10 minutes) and *5xx above 5% of requests* (over 10 minutes; with little traffic a single error can cross it). Each alert says where to look and how to roll back.
 - **Latency, request count, 4xx/5xx, instances, memory:** the service's Metrics tab in Cloud Run, from Cloud Monitoring.
 - **Deployments:** each `deploy-api.yml` run writes a summary: release, commit, image, new and previous revision, URL, result. `ops/gcp/rollback_api.sh --list` lists the revisions with their release.
-- **Model quality after deployment** (decay against new counts, and the retrain it triggers): [docs/models/monitoring.md](../models/monitoring.md).
+- **Model quality after deployment** (decay against new counts, and the retrain it triggers): [docs/models/monitoring.md](../models/monitoring.md). **Prediction drift** (the logged histograms, last 7 days against the 28 before, alerts only): [docs/pipeline/drift_retrain.md](../pipeline/drift_retrain.md#prediction-drift).
+
+Reading the summaries:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="stoa-api"
+  AND jsonPayload.message="prediction_summary"' \
+  --project stoa-511822 --freshness 1d --limit 20 \
+  --format 'table(timestamp, jsonPayload.endpoint, jsonPayload.variant, jsonPayload.release, jsonPayload.rows, jsonPayload.mean_log_pred)'
+```
+
+**Setting it up.** `ops/gcp/monitoring_setup.sh` creates the metrics, the uptime check, an email channel per address in `STOA_ALERT_EMAILS` (read from `.env` when unset; an existing channel for an address is reused) and the two policies (`ops/gcp/monitoring/`). It also grants `roles/logging.viewer` to the `stoa-airflow-dvc` account, so the VM's prediction-drift check can read the logs. Rerunning it updates what exists and creates no duplicates. It needs gcloud, python3 and curl, an Owner (for the IAM grant) and a deployed service.
+
+```bash
+ops/gcp/monitoring_setup.sh --plan   # what it would create or update
+ops/gcp/monitoring_setup.sh          # do it
+```
 
 ## Notifications
 

@@ -430,3 +430,25 @@ def test_pins_need_an_event_first(client):
         json={"kind": "gate", "point": [144.95, -37.81], "label": "Gate 3"},
     )
     assert r.status_code == 409
+
+
+def test_a_run_logs_a_summary_marked_edited_after_a_closure(client, caplog):
+    caplog.set_level("INFO", logger="stoa.api.predictions")
+    sid = new(client)
+    run(client, sid)
+    client.post(
+        f"/agent/sessions/{sid}/annotations",
+        json={"kind": "close", "segment_ids": ["a"]},
+    )
+    run(client, sid)
+    before, after = [
+        r.json_fields for r in caplog.records if r.getMessage() == "prediction_summary"
+    ]
+    assert (
+        before["endpoint"] == "agent.run_prediction" and before["site"] == "melbourne"
+    )
+    assert before["model_version"] == "stoa-flow-rich v4"
+    assert (before["rows"], before["segments"], before["hours"]) == (4, 2, 2)
+    assert before["edited"] is False
+    # The closed segment isn't predicted, and the run is a what-if.
+    assert (after["rows"], after["segments"], after["edited"]) == (2, 1, True)

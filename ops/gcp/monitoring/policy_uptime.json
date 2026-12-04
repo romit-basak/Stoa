@@ -1,0 +1,31 @@
+{
+  "displayName": "Stoa API: /health uptime check failing",
+  "combiner": "OR",
+  "severity": "CRITICAL",
+  "conditions": [
+    {
+      "displayName": "/health failing from more than one region for 10 minutes",
+      "conditionThreshold": {
+        "filter": "metric.type=\"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.label.check_id=\"__CHECK_ID__\" AND resource.type=\"uptime_url\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "1200s",
+            "perSeriesAligner": "ALIGN_NEXT_OLDER",
+            "crossSeriesReducer": "REDUCE_COUNT_FALSE",
+            "groupByFields": ["resource.label.*"]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 1,
+        "duration": "600s",
+        "trigger": {"count": 1}
+      }
+    }
+  ],
+  "alertStrategy": {"autoClose": "1800s"},
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "[Stoa] the prediction API's /health check is failing",
+    "content": "The uptime check on `__SERVICE__`'s `/health` has failed from more than one region for 10 minutes. `/health` answers 503 until a model is loaded, so a revision that can't load its model fails it too.\n\nCheck the service's logs and revisions, and roll back with `ops/gcp/rollback_api.sh` if the latest revision is the cause (docs/api/deployment.md)."
+  }
+}

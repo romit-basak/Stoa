@@ -175,3 +175,16 @@ def test_hours_without_weather_are_422(client):
     # Beyond the fake forecast and beyond any archive: refused, not predicted without weather.
     r = client.post("/storefronts/compare", json=body(date="2031-03-01"))
     assert r.status_code == 422 and "weather" in r.json()["detail"]
+
+
+def test_compare_logs_one_prediction_summary(client, caplog):
+    caplog.set_level("INFO", logger="stoa.api.predictions")
+    r = client.post("/storefronts/compare", json=body())
+    assert r.status_code == 200, r.text
+    [s] = [
+        r.json_fields for r in caplog.records if r.getMessage() == "prediction_summary"
+    ]
+    assert s["endpoint"] == "/storefronts/compare" and s["variant"] == "rich"
+    assert s["model_version"] == "stoa-flow-rich v3"
+    assert s["hours"] == 24 and s["rows"] == 24 * s["segments"]
+    assert sum(s["hist"]) == s["rows"] and s["edited"] is False

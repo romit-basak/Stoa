@@ -55,21 +55,31 @@
       display: flex; flex-direction: column; gap: 18px;
     }
     .glass {
-      background: var(--surface);
-      backdrop-filter: blur(26px) saturate(185%);
-      -webkit-backdrop-filter: blur(26px) saturate(185%);
-      border: 1px solid var(--border);
+      background:
+        radial-gradient(62% 52% at 10% 6%, rgba(56, 189, 248, 0.14) 0%, rgba(56, 189, 248, 0) 70%),
+        radial-gradient(56% 48% at 92% 10%, rgba(245, 158, 11, 0.14) 0%, rgba(245, 158, 11, 0) 70%),
+        radial-gradient(50% 44% at 80% 94%, rgba(20, 184, 166, 0.11) 0%, rgba(20, 184, 166, 0) 72%),
+        var(--surface);
+      backdrop-filter: blur(26px) saturate(190%);
+      -webkit-backdrop-filter: blur(26px) saturate(190%);
+      border: 1px solid rgba(255, 255, 255, 0.24);
       border-radius: 24px;
-      box-shadow: var(--shadow), var(--glass-rim);
+      box-shadow:
+        0 24px 56px rgba(0, 0, 0, 0.56),
+        0 0 28px rgba(56, 189, 248, 0.10),
+        0 0 36px rgba(245, 158, 11, 0.08),
+        var(--glass-rim);
     }
     .glass-pill {
-      background: rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(18px) saturate(180%);
-      -webkit-backdrop-filter: blur(18px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      background:
+        radial-gradient(80% 90% at 18% 20%, rgba(56, 189, 248, 0.18) 0%, rgba(56, 189, 248, 0) 75%),
+        rgba(255, 255, 255, 0.09);
+      backdrop-filter: blur(18px) saturate(185%);
+      -webkit-backdrop-filter: blur(18px) saturate(185%);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       border-radius: 999px;
       color: var(--ink);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.30), 0 0 14px rgba(56, 189, 248, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.38);
     }
     header.glass {
       padding: 18px 24px; display: flex; flex-wrap: wrap; align-items: center;
@@ -187,16 +197,19 @@
     /* Unified Crystalline Liquid-Glass Chat Composer */
     .chat-compose { display: flex; flex-direction: column; gap: 8px; }
     .composer-box {
-      background: rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(20px) saturate(185%);
-      -webkit-backdrop-filter: blur(20px) saturate(185%);
-      border: 1.5px solid rgba(255, 255, 255, 0.24);
+      background:
+        radial-gradient(70% 80% at 8% 12%, rgba(56, 189, 248, 0.14) 0%, rgba(56, 189, 248, 0) 72%),
+        radial-gradient(65% 75% at 94% 88%, rgba(245, 158, 11, 0.14) 0%, rgba(245, 158, 11, 0) 72%),
+        rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(20px) saturate(190%);
+      -webkit-backdrop-filter: blur(20px) saturate(190%);
+      border: 1.5px solid rgba(255, 255, 255, 0.26);
       border-radius: 18px;
       padding: 10px 12px 10px 14px;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34), 0 0 20px rgba(56, 189, 248, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.38);
       transition: border-color 0.16s ease, box-shadow 0.16s ease;
     }
     .composer-box:focus-within {
@@ -280,19 +293,34 @@
     /* Scenario & Confirmation column */
     .scroll-col { flex: 1; overflow-y: auto; max-height: 550px; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
     .subcard {
-      background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 16px; padding: 13px 15px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      background:
+        radial-gradient(65% 60% at 8% 10%, rgba(56, 189, 248, 0.12) 0%, rgba(56, 189, 248, 0) 72%),
+        radial-gradient(60% 55% at 92% 90%, rgba(245, 158, 11, 0.11) 0%, rgba(245, 158, 11, 0) 72%),
+        rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      border-radius: 16px; padding: 13px 15px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26), 0 0 16px rgba(56, 189, 248, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.26);
       display: flex; flex-direction: column; gap: 8px;
     }
     .subcard-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: var(--ink); }
 
     .pending-card {
-      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(251, 191, 36, 0.40);
-      border-radius: 13px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--ink);
+      background:
+        radial-gradient(80% 90% at 10% 10%, rgba(251, 191, 36, 0.24) 0%, rgba(251, 191, 36, 0) 75%),
+        rgba(245, 158, 11, 0.13);
+      border: 1px solid rgba(251, 191, 36, 0.48);
+      border-radius: 13px; padding: 10px 12px;
+      box-shadow: 0 0 18px rgba(245, 158, 11, 0.16), inset 0 1px 0 rgba(254, 243, 199, 0.28);
+      display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--ink);
     }
     .place-card {
-      background: rgba(56, 189, 248, 0.11); border: 1px solid rgba(56, 189, 248, 0.36);
-      border-radius: 13px; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: var(--ink);
+      background:
+        radial-gradient(80% 90% at 10% 10%, rgba(56, 189, 248, 0.24) 0%, rgba(56, 189, 248, 0) 75%),
+        rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.44);
+      border-radius: 13px; padding: 10px 12px;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.16), inset 0 1px 0 rgba(224, 242, 254, 0.28);
+      display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: var(--ink);
     }
     .strength-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
     .strength-pill {

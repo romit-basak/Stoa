@@ -76,6 +76,12 @@ request is fresh and no training run or earlier trigger started within 14 days, 
 team why, and passes the reason to `stoa_train`. So the drift and decay monitors can never
 both start training, and `stoa_train` still replaces the champion only with a better model.
 
+**When a task fails.** `drift_decision` and `check_decay` wait for `build_dashboard`, but
+run as long as `validate` passed (`all_done_min_one_success`), so a failed simulation or
+dashboard doesn't silence them. `request_retrain` runs once both have finished, whatever
+happened to them (`all_done`), so a failed monitor can't drop the other one's request. A
+failed task still emails the team.
+
 ## The thresholds
 
 All in `drift_monitor`, `configs/validation.yaml`:

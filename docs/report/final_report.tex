@@ -1,0 +1,470 @@
+% Stoa final report (IE7374 MLOps, Fall 2026).
+% Source of truth for the final report; the PDF is a build artifact (untracked).
+% Build: cd docs/report && latexmk -pdf -outdir=build final_report.tex && cp build/final_report.pdf .
+%
+% Status (4 December 2026): Results is drafted in full. Every other section is an outline
+% marked TODO for the team to fill. Every number in Results comes from a tracked doc, cited in
+% the table captions. Some sources and figures are on branches not yet merged to main; a
+% missing figure prints a placeholder box instead of failing the build.
+\documentclass[11pt]{article}
+
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[scaled=0.95]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{microtype}
+\usepackage[table]{xcolor}
+\usepackage{xltabular}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+% ---------- Colours (as in the scoping document) ----------
+\definecolor{heading}{HTML}{1F3864}
+\definecolor{subheading}{HTML}{2E5597}
+\definecolor{headgray}{HTML}{E7E9EE}
+\definecolor{rulegray}{HTML}{B4B9C3}
+\definecolor{boxgray}{HTML}{F4F5F8}
+\definecolor{boxline}{HTML}{9AA1AD}
+\definecolor{bnfill}{HTML}{FDF0E6}
+\definecolor{bnline}{HTML}{D9541E}
+\definecolor{bntext}{HTML}{C2410C}
+\definecolor{metgreen}{HTML}{3C8D4E}
+\definecolor{misred}{HTML}{B42318}
+\definecolor{partamber}{HTML}{B54708}
+
+% ---------- Headings ----------
+\titleformat{\section}{\Large\bfseries\color{heading}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\large\bfseries\color{subheading}}{\thesubsection}{0.5em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{subheading}}{\thesubsubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{8pt}{3pt}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\setlist{itemsep=2pt,topsep=2pt,parsep=0pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[C]{\small\color{gray}Page \thepage}
+
+% ---------- Tables ----------
+\arrayrulecolor{rulegray}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\newcommand{\hrow}{\rowcolor{headgray}}
+
+\captionsetup{font={small,it},labelfont={small,it},justification=raggedright,singlelinecheck=false}
+
+% ---------- Report helpers ----------
+% A note for the team, printed in orange so it can't be missed in a draft.
+\newcommand{\todo}[1]{{\color{bntext}\textbf{[TODO:} #1\textbf{]}}}
+% Status labels for the criteria table.
+\newcommand{\met}{{\color{metgreen}\textbf{Met}}}
+\newcommand{\missed}{{\color{misred}\textbf{Missed}}}
+\newcommand{\partpass}{{\color{partamber}\textbf{Partial}}}
+\newcommand{\open}{{\color{misred}\textbf{Open}}}
+% A source path in a caption or table.
+\newcommand{\src}[1]{{\small\nolinkurl{#1}}}
+% A figure that may live on a branch not yet merged: prints a placeholder if the file is absent.
+\newcommand{\stoafig}[3]{%
+  \begin{figure}[H]
+  \centering
+  \IfFileExists{#1}{\includegraphics[width=#2\linewidth]{#1}}{%
+    \fcolorbox{boxline}{boxgray}{\parbox[c][3cm][c]{0.8\linewidth}{\centering\small
+      Figure not found: \texttt{\detokenize{#1}}\\(on a branch not yet merged to main)}}}
+  \caption{#3}
+  \end{figure}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{heading} Final Report: Stoa}\par
+\vspace{2pt}
+\textit{Pedestrian flow prediction and scenario planning. IE7374 MLOps, Northeastern University, Fall 2026.}
+
+\textbf{Team Members:}
+\begin{itemize}
+  \item Romit Basak
+  \item Arshmehar Kaur
+  \item Bimbasri Paduru
+  \item Puneet Singh Puri
+  \item Shubham Madhusudan Hadawle
+\end{itemize}
+
+\textit{Draft of 4 December 2026. Section~\ref{sec:results} (Results) is written in full. The other sections are outlines for the team to fill, marked} \todo{}.
+
+% =====================================================================
+\section{Introduction}
+
+\todo{Write 1 page. Draw on \src{docs/scoping/project_scoping.tex} (Introduction) and \src{docs/PROJECT_CONTEXT.md} sections 1 to 3.}
+\begin{itemize}
+  \item The problem: planners have counts at a few fixed sensors and almost nowhere else, and a what-if study takes weeks.
+  \item What Stoa does: predicts where people walk, how many and when, per path segment and hour, and lets planners test changes (close a path, add an entrance, game day).
+  \item The two layers and how each is claimed: \emph{demand} (how many people use each street, learned in Melbourne) and \emph{movement} (given a crowd, where it walks and how it moves, built on physical rules). Use the framing in \src{docs/PROJECT_CONTEXT.md} 7.1, ``How to present it''.
+  \item Users and case studies: city planners first; Melbourne for training and validation, NEU Boston and an event scenario for demonstration.
+  \item The core rules that shape the system: numbers come from models and words from the LLM, splits by location, no personal data, planning guidance and never a crowd-safety assessment.
+\end{itemize}
+
+% =====================================================================
+\section{Data}
+
+\todo{Write 1 to 1.5 pages. One table of datasets with role and licence; one paragraph on versioning. Draw on \src{docs/data_cards/}, \src{docs/data_licenses.md}, \src{docs/features/counts_hourly.md}, \src{docs/features/training_frame.md}, and the README's data-pipeline section.}
+\begin{itemize}
+  \item Melbourne Pedestrian Counting System: hourly counts, rolling two-year window merged on ingest, the per-minute archive from 25 October 2026.
+  \item OpenStreetMap graph (pinned extract), terrain, buildings and shade, weather (ERA5 via Open-Meteo), calendars, AFL fixtures and attendance.
+  \item Evaluation-only data: NYC DOT counts (never trained on), Stanford Drone (CC BY-NC-SA, validation only), Jülich experiments (CC BY 4.0), GHSL (study only).
+  \item Data quality: the schema and validation checks, anomaly emails, the duplicated portal \texttt{id} that dropped 4.5\% of rows, sensor overrides.
+  \item Versioning: DVC on GCS, every MLflow run tagged with its data version.
+\end{itemize}
+
+% =====================================================================
+\section{Methods}
+
+\todo{Write 2 to 3 pages, one subsection per component. Keep numbers out of this section; they belong in Results.}
+\begin{itemize}
+  \item \textbf{Features:} network metrics (Space Syntax style, own numba implementation), slope, shade, amenities with opening hours, weather, time from physical quantities, event proximity. Portable against Melbourne-rich sets. Sources: \src{docs/features/osm_features.md}, \src{src/features/schema.py}, CLAUDE.md core rule 9.
+  \item \textbf{Flow model:} baseline ladder (betweenness, Space Syntax plus calibration), LightGBM, XGBoost and other candidates on buffered location folds, selection after a bias check, conformalized quantile intervals, holdout precincts. Source: \src{docs/models/flow_model.md}.
+  \item \textbf{Movement layer:} route-sampling walkers, forecast mode from an event spec, JuPedSim microsimulation for limited outdoor areas, viewshed. Sources: \src{docs/simulation/forecast.md}, \src{docs/simulation/getting_started.md}.
+  \item \textbf{Path segmentation:} U-Net on NAIP and MassGIS imagery with OSM labels. Source: \src{docs/models/segmentation.md}.
+  \item \textbf{Agents:} LLM intake to a structured event spec with evidence for every value, place resolution on the map, the planning tools over deterministic functions. Sources: \src{docs/agents/llm_agents.md}, \src{docs/agents/tools.md}, \src{docs/agents/adjustments.md}.
+  \item \textbf{Evaluation design:} splits by location, pre-registered decision rules committed before scoring, means over seeds 7, 11 and 23.
+\end{itemize}
+
+% =====================================================================
+\section{Results}
+\label{sec:results}
+
+This section reports each of the eleven acceptance criteria from the scoping document. Every number comes from a tracked document in the repository, named in the caption of its table. Where a criterion was missed, it says so. Results on held-out data are from splits by location: no sensor, precinct or image tile scored here was in training.
+
+\subsection{Acceptance criteria at a glance}
+
+\begin{xltabular}{\linewidth}{|L{0.3cm}|L{3.1cm}|Y|L{1.7cm}|L{2.8cm}|}
+\caption{Status of each acceptance criterion from the scoping document, section ``Success and Acceptance Criteria''. Sources are paths in the repository.}\label{tab:criteria}\\
+\hline\hrow
+\textbf{\#} & \textbf{Criterion (target)} & \textbf{Result} & \textbf{Status} & \textbf{Source} \\\hline
+\endfirsthead
+\hline\hrow
+\textbf{\#} & \textbf{Criterion (target)} & \textbf{Result} & \textbf{Status} & \textbf{Source} \\\hline
+\endhead
+1 & Flow model beats both baselines: $\geq$15\% lower log MAE than Space Syntax (gate lowered to 10\% on 16 Nov) & Rich 14.8\%, portable 13.5\% below Space Syntax (means of 3 seeds); every run clears 10\%; about 20\% below betweenness & \met{} (10\% gate); \missed{} (15\%) & \src{docs/models/accuracy_target.md} \\\hline
+2 & 80\% intervals cover 75 to 85\% of held-out observations & Location folds: 77.5\% (rich v4), 77.9\% (portable v3). Holdout precincts: 65.8\% and 59.0\% & \partpass{} & \src{docs/models/holdout_precincts.md} \\\hline
+3 & Event-day error reported separately & log MAE 0.888 on event days against 0.856 on other days (rich, seed 7); event crowds tested at two venues (Section~\ref{sec:movement}) & \met{} & README, ``Results''; \src{docs/simulation/forecast.md} \\\hline
+4 & Transfer reported, not assumed (NYC goals: rank correlation $\geq$0.6; error halved after 5 locations) & Precincts reported uncalibrated and calibrated on 1 or 2 sensors. NYC: rank correlation 0.37; 5 locations cut error by about 5\% & \met{} (reported); \missed{} (NYC goals) & \src{docs/models/holdout_precincts.md}, \src{docs/models/nyc_transfer.md} \\\hline
+5 & 100\% of sanity scenarios pass before deployment & Closing a path removes its flow and raises flow on alternatives, but total flow in the area falls by over four times what the path carried & \partpass{} & \src{docs/features/closures.md} \\\hline
+6 & Microsimulation validated against controlled experiments, reported separately & Done on two Jülich series. At its settings JuPedSim passes 0.29 to 0.43 of the observed bottleneck flow; nothing adopted & \met{} (reported) & \src{docs/simulation/microsim_validation.md} \\\hline
+7 & Segmentation recall $\geq$0.7 on known informal paths & 0.45 (seed mean); graph stays OSM-only & \missed{} & \src{docs/models/segmentation.md} \\\hline
+8 & Intake: $\geq$90\% field accuracy; zero grounding violations reach the user & 97.8\% field accuracy, 90.8\% placement; 2 grounding violations & \met{} (accuracy); \missed{} (grounding) & \src{docs/agents/eval_set_plan.md} \\\hline
+9 & p95 $\leq$2\,s for precomputed scenarios; pipeline runs from the scheduler; bad canary rolled back in a staged test & p95 0.56 to 1.24\,s at 2 threads on a laptop, not measured on Cloud Run. Automatic rollback is built; no staged bad-canary test is recorded & \partpass{} & \src{docs/api/resource_use.md}, \src{docs/api/deployment.md} \\\hline
+10 & Any number regenerable from git commit, DVC version and MLflow run & Runs record all three. The current release's data version lives only on the training VM & \partpass{} & \src{docs/models/holdout_precincts.md} \\\hline
+11 & NEU campus, event with crowd simulation and store-siting demos run end to end in the web app & The API serves the Melbourne pieces; the dashboard does not yet show them & \open{} & \src{src/dashboard/}, \src{docs/api/storefronts.md} \\\hline
+\end{xltabular}
+
+\todo{Update rows 8, 9 and 11 before submission: row 8 after the production value check lands on \src{romit/agent-eval}; row 9 if a staged bad-canary test is run; row 11 when the demos are in the dashboard.}
+
+\subsection{Demand layer: the flow model}
+\label{sec:demand}
+
+\subsubsection{Against the baselines}
+
+The flow model predicts the hourly pedestrian count on every path segment. It is scored only on sensors it never trained on: five location folds, each dropping from training every sensor within 200\,m of a test sensor. Space Syntax, the main baseline, predicts from network metrics plus an hour-of-week profile calibrated on the training sensors.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|L{1.0cm}|R{1.8cm}|R{1.4cm}|R{2.3cm}|R{1.8cm}|R{1.4cm}|R{2.3cm}|}
+\hline\hrow
+\textbf{Seed} & \textbf{Rich model} & \textbf{log MAE} & \textbf{Below Space Syntax} & \textbf{Portable model} & \textbf{log MAE} & \textbf{Below Space Syntax} \\\hline
+7 & LightGBM & 0.865 & 15.5\% & LightGBM & 0.883 & 13.7\% \\\hline
+8 & XGBoost & 0.874 & 14.6\% & XGBoost & 0.889 & 13.1\% \\\hline
+9 & LightGBM & 0.877 & 14.3\% & XGBoost & 0.882 & 13.8\% \\\hline
+Mean & & 0.872 & 14.8\% & & 0.885 & 13.5\% \\\hline
+\end{tabularx}
+\caption{log MAE on the buffered location folds, 15 November 2026. Space Syntax scores 1.023 and betweenness 1.090 on the same folds. Source: \src{docs/models/accuracy_target.md}; README, ``Results''.}
+\label{tab:flow}
+\end{table}
+
+The model beats Space Syntax by 13 to 16\% and betweenness by about 20\% in every run, so it clears the 10\% gate the team set on 16 November. The original 15\% target is missed: the rich model's mean over three seeds is 14.8\%, and one seed of three passes. Resampling the 49 spatial groups puts each seed's gain at roughly 5 to 25\% (95\% range), so the 15\% line sits inside the noise. The team lowered the gate rather than gate on a single seed; the write-up of that decision is in \src{docs/models/accuracy_target.md}.
+
+Most of the remaining error is in each sensor's overall level, not its daily and weekly pattern. Calibrating on four weeks of a sensor's own counts cuts the rich model's log MAE from 0.865 to 0.603, and its rank correlation across sensors rises from 0.53 to 0.95. This is the shape-and-scale split the project planned: the general model learns the pattern, local counts set the volume.
+
+The registered champions are rich v4 (trained 30 November 2026) and portable v3 (22 November). On the location folds they score 0.881 and 0.879, 13.8\% and 14.0\% below Space Syntax.
+
+\stoafig{../models/figures/model_comparison_rich.png}{0.85}{Left: log MAE of every candidate and baseline (seed 7, rich). Right: the bias check on the shortlist. XGBoost was slightly more accurate (0.864 against 0.865), but LightGBM's worst slice was closer to its overall error (1.70 against 1.77), so LightGBM was selected. Source: README, ``Results''.}
+
+\subsubsection{Prediction intervals}
+
+The 80\% interval comes from 10\% and 90\% quantile models, widened by margins measured on out-of-fold misses (conformalized quantile regression). On the location folds it covers 77.5\% (rich v4) and 77.9\% (portable v3), inside the 75 to 85\% target. On the holdout precincts it covers 65.8\% and 59.0\%, below the target. Before widening, the raw quantile interval covers only 31.5\% and 20.6\% there, so the widening does most of the work. The interval describes a location with no local counts; in a precinct unlike the training area, the level error is larger than the margins allow for.
+
+\subsubsection{Event days}
+
+Event days are scored separately from other days. For the seed-7 models, log MAE is 0.888 on event days against 0.856 on other days (rich), and 0.906 against 0.872 (portable). AFL event days rest on Marvel Stadium, which has 7 sensors within 500\,m; the MCG has none with recent counts, so MCG results are weak evidence. How event crowds move is tested in Section~\ref{sec:movement}.
+
+\subsubsection{Within Melbourne: the holdout precincts}
+
+Three precincts unlike the CBD are held out whole, with their neighbours: Carlton (5 sensors), North Melbourne (6) and the University of Melbourne edge (3, on Swanston Street). The UniMelb edge is split at the Metro Tunnel opening on 30 November 2025.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|L{1.8cm}|R{1.1cm}|R{0.9cm}|R{0.9cm}|R{1.5cm}|R{0.9cm}|R{0.9cm}|}
+\hline\hrow
+\textbf{Precinct} & \textbf{Period} & \textbf{Rich: none} & \textbf{1} & \textbf{2} & \textbf{Portable: none} & \textbf{1} & \textbf{2} \\\hline
+Carlton & all & 0.855 & 0.971 & 0.934 & 0.896 & 0.932 & 0.901 \\\hline
+North Melbourne & all & 0.905 & 0.654 & 0.636 & 1.164 & 0.717 & 0.676 \\\hline
+UniMelb edge & before opening & 0.908 & 0.834 & 0.827 & 1.014 & 0.930 & 0.907 \\\hline
+UniMelb edge & after opening & 0.940 & 0.670 & 0.659 & 1.022 & 0.753 & 0.717 \\\hline
+\end{tabularx}
+\caption{log MAE on the holdout precincts for the champions, uncalibrated (``none'') and calibrated on 1 or 2 of the precinct's sensors (mean over every choice). Overall holdout log MAE is 0.883 (rich v4) and 0.996 (portable v3); Space Syntax, refitted, scores 1.251. Source: \src{docs/models/holdout_precincts.md}.}
+\label{tab:precincts}
+\end{table}
+
+The rich model does about as well on the holdout precincts as on unseen sensors in the training area (0.883 against 0.881). The portable model loses more (0.996 against 0.879), mostly in North Melbourne and at the UniMelb edge, so features only Melbourne has carry part of that transfer. Both models over-predict 13 of the 14 holdout sensors, by up to three times. Calibrating on one or two sensors removes much of that error in North Melbourne and at the UniMelb edge after the opening. It doesn't in Carlton, where one sensor is under-predicted and the rest over-predicted, so one shared scale makes some worse. Once a precinct is calibrated, Space Syntax does about as well as the learned models everywhere except the UniMelb edge before the opening. With 3, 5 and 6 sensors, these numbers describe these 14 sensors, not precincts in general.
+
+\subsubsection{A new city: New York}
+
+The portable model, trained only on Melbourne, was scored on NYC DOT's bi-annual counts at 97 street locations (evaluation only; NYC data never trained a model). Each count window's total is compared with the sum of predicted hours.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{2.4cm}|R{2.2cm}|R{2.2cm}|}
+\hline\hrow
+ & \textbf{Portable model} & \textbf{Space Syntax} & \textbf{Betweenness} \\\hline
+Rank correlation across locations (goal 0.6) & 0.37 & 0.21 & $-$0.12 \\\hline
+MAE on log totals, uncalibrated & 0.865 & 0.852 & 0.796 \\\hline
+After one city-wide scale from 5 locations (goal: half the uncalibrated error) & 0.820 & 0.831 & 0.812 \\\hline
+\end{tabularx}
+\caption{NYC cross-city test, champion \texttt{stoa-flow-portable} v3, 2 December 2026. Source: \src{docs/models/nyc_transfer.md}; README, ``In New York''.}
+\label{tab:nyc}
+\end{table}
+
+Both goals are missed. The model ranks New York's streets better than network structure alone, but well short of 0.6, and five local counts cut its error by about 5\%, not half. It compresses New York's range: Midtown's busiest blocks come out 6 to 12 times too low and quiet outer-borough streets 4 to 6 times too high. One city-wide scale can't fix a spread like that.
+
+A follow-up study tried five fixes under rules written before scoring, with NYC's locations split into a half for choosing and a half scored once (\src{docs/models/nyc_fixes.md}). The fixes improved Melbourne's holdout precincts (portable error 1.099 to 0.920) but not New York's ranking, and every form of calibration tried made the held-back half worse, because the error depends on the neighbourhood. One change helped on every seed, GHSL built-up volume with monotone constraints (report-half rank correlation 0.53), but it was found after looking at the results, so it needs a fresh test on another city. Melbourne's sensors sit around the CBD and cover a narrow band of urban intensity, which is the likely reason the model misses New York's city-wide gradient.
+
+The conclusion for this layer: how many people use a street depends on what is around it and on the city, so the demand layer is Melbourne-bound until it is trained on more cities. The report makes no claim that it transfers.
+
+\subsubsection{Bias across slices}
+
+Out-of-fold errors are grouped by the slices in \src{configs/bias.yaml} (time of day, rain, temperature, slope, precinct, era, volume and amenity tiers, holidays, AFL days) and measured as WAPE with Fairlearn's \texttt{MetricFrame}, with intervals from resampling sensors.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{1.6cm}|R{1.6cm}|R{1.6cm}|}
+\hline\hrow
+\textbf{Group (rich model, overall WAPE 0.632)} & \textbf{WAPE} & \textbf{Ratio} & \textbf{Sensors} \\\hline
+Quiet sensors & 1.08 & 1.70 & 29 \\\hline
+Southbank & 0.83 & 1.29 & 6 \\\hline
+Low amenity & 0.74 & 1.15 & 33 \\\hline
+Public holidays & 0.70 & 1.10 & 103 \\\hline
+Night & 0.69 & 1.07 & 104 \\\hline
+\end{tabularx}
+\caption{Groups clearly worse than overall for the selected rich model (seed 7, 15 November 2026). Source: \src{docs/bias/model_bias.md}.}
+\label{tab:bias}
+\end{table}
+
+Quiet sensors are the worst slice. Their overall volume isn't missed by a larger factor than at busy sensors (median miss 1.82 times either way, against 1.89), but WAPE divides by counts, and hour-to-hour noise is a larger share of a small count. Reweighting the training rows (sensor-equal or volume-tier weights) raised the overall error and moved error between groups, so it was rejected. Calibrating on 28 days of local counts cut overall WAPE from 0.632 to 0.420 and quiet-sensor WAPE from 1.08 to 0.57. The registration gate refuses a model whose worst slice is over 2.25 times the overall WAPE.
+
+\subsection{Movement layer: where a given crowd walks}
+\label{sec:movement}
+
+The movement layer answers a different question from the flow model: given a crowd of known size, where does it walk, which shortcuts does it take, and how does it move. It rests on physical rules (network distance, route choice, a walking model), not on Melbourne's volumes, so the NYC result says nothing about it either way. It is tested on its own evidence: event crowds at two Melbourne venues, campus trajectories, and controlled experiments. These first tests don't yet support a transfer claim for this layer either. They show what to fix.
+
+\subsubsection{Forecast mode at Marvel Stadium and the MCG}
+
+Forecast mode spreads an event crowd from its published attendance and start time over routes from stations, tram stops and the surrounding streets, and adds it to the flow model's background with event features off. It was tuned on Marvel Stadium AFL games before 2025 and scored once on games from 2025 on. Then it was run unchanged at the MCG, under a pass rule committed before the MCG was scored: (1) the unscaled forecast beats the background; (2) the scale fitted on the earlier games is within 0.5 to 2; (3) no sensor gets more than 3 times its observed extra traffic.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{|L{2.0cm}|Y|R{1.0cm}|R{1.7cm}|R{1.6cm}|R{1.6cm}|L{1.3cm}|}
+\hline\hrow
+\textbf{Venue, radius} & \textbf{Train riders} & \textbf{Scale} & \textbf{Background} & \textbf{Forecast, unscaled} & \textbf{Flow model (in-sample)} & \textbf{Pass} \\\hline
+Marvel, 500\,m & measured, each game & 0.77 & 0.416 & 0.397 & 0.353 & yes \\\hline
+MCG, 1\,km & A: stations by distance & 2.00 & 0.829 & 0.727 & 0.688 & yes, weakly \\\hline
+MCG, 1\,km & B: each line's nearest station & 1.84 & 0.829 & 0.712 & 0.688 & yes \\\hline
+\end{tabularx}
+\caption{log MAE on hourly counts, games from 2025 on, means over seeds 7, 11 and 23. The flow model was trained on these sensors and days, so its column is an optimistic bar. Source: \src{docs/simulation/forecast.md} (on \src{romit/forecast-mcg}).}
+\label{tab:forecast}
+\end{table}
+
+At Marvel, the first run did worse than the background. Forecast mode passed on 1 December, after fixes to station exits, sensor corridors and routing, and with each game's measured train shares. The pass is narrow: 0.397 against a background of 0.416.
+
+At the MCG, both runs pass the rule as written, but neither shows that the settings transfer. Run A's scale sits at the edge of the fitting grid on every seed; on a longer grid, checked after the verdict, it is 2.21, just outside. The background is poor at the MCG because game crowds are large next to these sensors' usual traffic, so almost any extra traffic in the right hours helps. Most of the MCG crowd walks the river path towards Federation Square (sensors 136 and 161, over 700 extra people an hour each); the walkers send 11 to 15\% of that, and no train riders reach it. Criterion 3 holds only because the walkers reach too few sensors to overload any. The nearest sensors with recent counts are 680 to 930\,m away, on paths shared with Melbourne Park.
+
+\subsubsection{A learned forecast mode}
+
+The learned version learns from counts how much extra traffic an AFL crowd puts on each nearby sensor-hour, using only features any venue has (distance to the nearest gate, time to the start and end, attendance, weather, network metrics, distance to stations and tram stops). A hybrid variant adds the rule-based walkers as a prior. The main test is a venue holdout: train on one venue's games, score the other's. The pass rule, set before scoring, needs the chosen variant to beat the unscaled rule-based forecast in both directions.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{2.4cm}|R{2.4cm}|R{2.0cm}|R{1.6cm}|}
+\hline\hrow
+\textbf{Method} & \textbf{Train Marvel, test MCG} & \textbf{Train MCG, test Marvel} & \textbf{Within Marvel} & \textbf{Within MCG} \\\hline
+Usual count only & 1.098 & 0.463 & 0.388 & 1.190 \\\hline
+Forecast mode, unscaled & 0.757 & 0.432 & 0.353 & 0.780 \\\hline
+Learned, no walkers & 0.910 (chosen) & 0.478 & 0.371 & 0.805 \\\hline
+Hybrid, with walkers & 0.881 & 0.491 (chosen) & 0.332 & 0.784 \\\hline
+Flow model (in-sample) & 0.602 & 0.351 & 0.346 & 0.676 \\\hline
+\end{tabularx}
+\caption{log MAE on hourly counts in the scoring window, learned variants as means over seeds 7, 11 and 23. ``Within'' trains on games before 2025 and scores games from 2025 on. Source: \src{docs/simulation/learned_forecast.md} (on \src{romit/learned-forecast}).}
+\label{tab:learned}
+\end{table}
+
+The learned forecast failed its rule in both directions, on every seed. Trained on one venue, it spreads the crowd evenly over the other venue's sensors, 50 to 300 extra an hour whether or not they lie on the crowd's way. Gate distance and network metrics don't say which streets lead to the stations, and within one venue they act as a fingerprint of each sensor. That is why the within-venue test goes well: at Marvel the hybrid beats forecast mode (0.332 against 0.353) and the in-sample flow model (0.346). Two venues give one example in each direction; learning where a crowd goes from street geometry alone would need many venues, or a prior that already puts the crowd on the right streets.
+
+Per-minute counts (25 October to 30 November 2026) gave the timing within the hour for 12 event nights at three venues. Learned arrival shapes, from other nights, were closer than the rule-based curve at Marvel (distance 0.33 against 0.57) and Rod Laver Arena (0.41 against 0.48). Learned departure shapes were no better. None of these concerts publishes a headcount, so only shapes were compared, never volumes.
+
+\subsubsection{Route choice against campus trajectories}
+
+The walkers choose routes by drawing noisy shortest paths and weighting each by its extra length (beta = 3). Melbourne's sensors can't test this: none sits on a lawn or an informal path. The Stanford Drone Dataset (CC BY-NC-SA 3.0, validation only; nothing was fitted on it) films eight campus scenes from above. 1,492 trips were scored, each against walkable space built from other minutes of the same video.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{2.0cm}|R{2.4cm}|R{2.0cm}|}
+\hline\hrow
+\textbf{Metric} & \textbf{Model} & \textbf{Shortest path} & \textbf{Straight line} \\\hline
+Overlap with the observed path (share within 24\,px) & 0.628 & 0.641 & 0.551 \\\hline
+Trips taking a shortcut (observed: 51.4\%) & 57.2\% & 63.6\% & 70.5\% \\\hline
+\end{tabularx}
+\caption{Route choice on 1,492 Stanford Drone trips, model metrics as means over seeds 7, 11 and 23. PIT above 0.9: 47.8\% of trips; below 0.1: 24.9\% (10\% each if calibrated). Source: \src{docs/simulation/route_choice_sdd.md} (on \src{romit/sdd-route-choice}).}
+\label{tab:sdd}
+\end{table}
+
+The model's routes run closer to the observed paths than a straight line does, but not closer than the single shortest walkable path. The spread of detours is miscalibrated: people's detours have a long tail (18\% walk more than 10\% further than the shortest path), while every drawn route stays within about 4\% of it. For 59\% of trips the observed detour lies outside every drawn route, so no value of beta could fix this; the per-edge noise averages out over the many small grid edges. The data therefore neither supports nor rejects beta = 3. People also keep to trodden paths more than the model does (51\% of trips leave the main paths against the model's 57\%), so the route rule needs a cost for leaving them. Nothing here changed the simulation settings.
+
+\stoafig{../simulation/route_choice_sdd/pit.png}{0.6}{Where each observed detour falls in the model's distribution of detours. A calibrated model would give a flat histogram. Source: \src{docs/simulation/route_choice_sdd.md}.}
+
+\subsubsection{The walking model against controlled experiments}
+
+The microsimulation moves people with JuPedSim's Collision Free Speed Model at a 1.3\,m/s desired speed and a 1\,s time gap. Melbourne's counts can't check those settings, so they were checked against two Jülich experiment series (CC BY 4.0): a corridor (29 runs) and a bottleneck (5 runs). Each simulated person enters where and when the same person first appears in the trajectories, so only the walking model differs.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|L{1.3cm}|Y|Y|Y|Y|}
+\hline\hrow
+\textbf{Width} & \textbf{Experiment} & \textbf{Microsimulation's settings} & \textbf{Free speed, 0.5\,s gap (chosen)} & \textbf{Free speed, 0.25\,s gap} \\\hline
+2.4\,m & 2.53 (62\,s) & 1.09 (142\,s) & 1.79 (87\,s) & 2.64 (60\,s) \\\hline
+3.6\,m & 2.49 (43\,s) & 0.99 (115\,s) & 1.72 (66\,s) & 2.57 (46\,s) \\\hline
+5.0\,m & 2.77 (31\,s) & 0.80 (103\,s) & 1.42 (60\,s) & 2.25 (39\,s) \\\hline
+\end{tabularx}
+\caption{Specific flow through the bottleneck in people a second per metre, with the last crossing in seconds (three of five widths shown). Source: \src{docs/simulation/microsim_validation.md} (on \src{romit/microsim-validation}).}
+\label{tab:microsim}
+\end{table}
+
+At its current settings the model moves dense crowds too slowly: through the bottleneck it passes 0.29 to 0.43 of the observed flow, and clearing takes 2.3 to 3.3 times as long. Two settings explain most of it. The experiments' free walking speed is 1.47\,m/s, and the time gap is too long. A 0.5\,s gap, chosen by a rule committed before any run was scored, cuts the corridor flow error on the held-out runs from 0.349 to 0.097, but still falls short at the bottleneck, where 0.25\,s fits. No single gap matches both, and one 0.8\,m exit jams at every setting. The Melbourne egress areas never went above about 0.13 people per m$^2$, where only the desired speed matters, so earlier Melbourne results barely move. At gates or station entrances, the current settings would overstate clearing times by a factor of 2 to 3. Adopting new settings is a team decision and hasn't been made.
+
+\stoafig{../simulation/microsim_validation/bottleneck_flow.png}{0.7}{Specific flow through the bottleneck by width: experiment against the microsimulation at each setting. Source: \src{docs/simulation/microsim_validation.md}.}
+
+\subsection{Path segmentation}
+
+A U-Net trained on campus aerial imagery with OSM footways as labels looks for informal paths that OSM lacks. On held-out campus blocks it agrees with OSM far better than a pixel baseline (pixel F1 0.63 against 0.35; 82\% of mapped path length found within 1.5\,m, against 70\%). It finds sidewalks and crossings well (90\%) and off-street footways much less well (57\%).
+
+The informal-path criterion is missed: recall of known informal paths in the NEU test blocks is 0.45 (seed mean) over 45 ways and 2.0\,km, and 0.43 over all 72 held-out informal ways in the wider area. With so few ways, many of them not visible in the imagery, the criterion is only roughly testable. Of the top 40 held-out candidates that OSM doesn't have, a visual audit judged 23 to be visible paths and 4 false positives. The output works as a list for a planner to check, not as graph edits, so the graph stays OSM-only, the stated fallback.
+
+\stoafig{../models/figures/segmentation_blocks_neu_boston.png}{0.8}{Path segmentation on the NEU Boston test blocks. Source: \src{docs/models/segmentation.md}.}
+
+\subsection{Intake agent}
+
+The intake agent turns a planner's description of an event into a structured event spec, with the user's own words as evidence for every value. It was scored on 126 Melbourne cases in \src{tests/agent_eval/}: AFL games, events from the events config, place-name cases generated from the gazetteer, and 21 hand-written hard cases (traps for invented numbers, ambiguous places, relative dates). Cases and scoring rules were committed before the run, on Gemini Flash on Vertex AI at temperature 0.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{1.3cm}|R{1.3cm}|R{2.8cm}|R{2.4cm}|}
+\hline\hrow
+\textbf{Cases} & \textbf{Total} & \textbf{Scored} & \textbf{Field accuracy} & \textbf{Placement} \\\hline
+AFL games & 30 & 30 & 93.0\% & 86.1\% \\\hline
+Events config & 30 & 29 & 98.7\% & 96.5\% \\\hline
+Gazetteer & 45 & 45 & 99.7\% & 88.3\% \\\hline
+Hard cases & 21 & 20 & 98.8\% & 100\% \\\hline
+All & 126 & 124 & 97.8\% & 90.8\% \\\hline
+\end{tabularx}
+\caption{Intake evaluation, 4 December 2026. Two cases timed out on every try. Source: \src{docs/agents/eval_set_plan.md} (on \src{romit/agent-eval}).}
+\label{tab:intake}
+\end{table}
+
+Field accuracy is 97.8\%, above the 90\% target. Questions for missing fields have recall 98.4\% and precision 96.6\%. The most common failure was arrival shares written as percentages instead of fractions, which the schema check refused; three cases were refused twice and would show the planner the plain form.
+
+There were 2 grounding violations, so the zero-violation criterion is missed. In one, ``about 30\% by train and the rest by tram'' came back with a tram share of 0.7, a subtraction the model must not do. In the other, a start given in UTC was converted to Melbourne time instead of being refused. Both quoted real text, so they passed the production evidence check; only the evaluation's own value check caught them. \todo{Update after the production value check lands on \src{romit/agent-eval}: state whether a rerun shows zero violations reaching the user.}
+
+\subsection{System}
+
+\subsubsection{Latency}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\linewidth}{|Y|R{2.6cm}|R{2.6cm}|}
+\hline\hrow
+\textbf{Endpoint} & \textbf{2 threads} & \textbf{4 threads} \\\hline
+\texttt{/predict}, 100 segments $\times$ 168\,h & 1.06 / 1.24 & 1.35 / 2.22 \\\hline
+\texttt{/predict}, 1 segment $\times$ 168\,h & 0.55 / 0.61 & 0.74 / 0.79 \\\hline
+\texttt{/run}, 50 segments $\times$ 7\,h, no edits & 0.52 / 0.67 & 0.77 / 0.84 \\\hline
+\texttt{explain} & 0.52 / 0.56 & 0.64 / 0.68 \\\hline
+Closure, then \texttt{/run} (recompute) & 126 / 178 & 108 / 135 \\\hline
+The same run again (edit cache) & 2.9 / 3.2 & 1.7 / 1.9 \\\hline
+\end{tabularx}
+\caption{Median / p95 latency in seconds over 5 calls, on an Apple M4 laptop under load from other jobs, 2 December 2026 (4-thread numbers are pessimistic). Source: \src{docs/api/resource_use.md}.}
+\label{tab:latency}
+\end{table}
+
+Precomputed requests meet the 2\,s target at 2 threads, with a p95 of 0.56 to 1.24\,s. The first route request in a process, which loads the graph, took 2.15\,s. At 4 threads under heavy load the largest \texttt{/predict} reached 2.22\,s. These are a laptop's numbers over 5 calls each, not Cloud Run's; latency on the deployed service was not measured. A scenario that edits the network (a closure or a new entrance) is not precomputed: its first run recomputes network metrics and takes minutes, and a repeat with the same edits takes 1.7 to 3.2\,s from the edit cache.
+
+\subsubsection{Deployment, canary and rollback}
+
+Each Cloud Run revision bakes in one model release. A promotion in \texttt{stoa\_train} publishes the release to the bucket, and a GitHub workflow builds the image, deploys a revision with no traffic, smoke-tests it, moves traffic, and smoke-tests the live URL; if that check fails, traffic moves back to the previous revision. A bucket lock keeps two deploys from overlapping. Retraining promotes a new model only when it beats the current champion on the same footing. No staged test with a deliberately bad revision is recorded, so the automatic rollback has not been demonstrated. \todo{Run or cite a staged bad-canary test, or keep this sentence.}
+
+\subsubsection{Sanity scenarios}
+
+The sanity test closes the pedestrian block of Degraves Street (about 98\,m) and predicts every segment within 300\,m for a weekday, 08:00 to 19:00, with rich v4. The closed block's 36,151 predicted walkers are removed, and nearby alternatives rise: Mill Place by 44\%, two segments of Little Collins Street by 15\% and 13\%. So the first half of the check passes. The second passes only in part: across the 1,551 segments within 300\,m, predicted flow falls by 158,284, more than four times what the block carried. The model treats a less connected network as a less walked one, which is reasonable for a permanent change and poor for a short closure. Since 2 December the agent's runtime keeps trips fixed within 400\,m of a closure, as a labelled assumption, so the closed block's walks reappear on nearby streets.
+
+\subsubsection{Monitoring and retraining}
+
+Every Monday the pipeline scores the serving champion on the 14 holdout sensors over the latest 28 days, using only hours after its training run started, and compares that with the same model's training-time holdout score. A backtest reproduced the logged values exactly (0.8804 rich, 0.9959 portable). Thresholds were set from every 28-day window since 2013. Windows touching the university summer break (15 December to 31 January) reach a median 1.13 and at most 1.36 times the training-time error for the rich model, because the model over-predicts the empty campus; so they are logged and never trigger a retrain. Source: \src{docs/models/monitoring.md} (on \src{romit/api-monitoring}).
+
+\subsubsection{Reproducibility}
+
+Every training run records its git commit, DVC data version and MLflow run, and the champions' reports were copied from their MLflow artifacts. One gap: the current release's data version (\texttt{b76c8073}) exists only on the training VM, not in git. Recomputing the holdout results locally on the older committed version (\texttt{961075e6}) matched the logged overall holdout log MAE to within 0.0002, but differed by up to 0.007 in the one part that depends on the missing days. Source: \src{docs/models/holdout_precincts.md}.
+
+\subsection{Demonstrations}
+
+For Melbourne, the API serves the pieces the demonstrations need: predictions and scenario runs, closures and new entrances, walker forecasts for an event (switched off by default) and storefront comparisons for store siting. It does not serve other sites yet, so NEU Boston predictions come from the offline site build. The web dashboard on main shows monitoring and forecast playback, but not yet the NEU campus, an event with crowd simulation, or the store-siting view, and has no cached replay mode. \todo{Describe the demos and their on-screen caveats (ice, class-change surges, planning guidance only) once they run in the dashboard.}
+
+% =====================================================================
+\section{MLOps system}
+
+\todo{Write 1.5 to 2 pages with one architecture figure. Draw on the README pipeline section, \src{dags/}, \src{docs/models/experiment_tracking.md}, \src{docs/api/deployment.md}, \src{docs/models/monitoring.md}, \src{docs/api/serving.md}.}
+\begin{itemize}
+  \item Orchestration: Airflow \texttt{stoa\_pipeline} (ingest, validate, features, bias checks, monitoring) and \texttt{stoa\_train} (train, select, gate, register, publish) on a small VM.
+  \item Tracking and registry: MLflow with DVC data version tags; champion and challenger aliases; gates (10\% below Space Syntax, interval coverage, worst-slice ratio).
+  \item CI/CD: GitHub Actions tests, path-filtered retrain triggers, the deploy workflow with canary and rollback.
+  \item Serving: Cloud Run, model baked into the image, session affinity, resource sizing.
+  \item Monitoring: data drift checks, weekly decay check on holdout sensors, retrain trigger, email notifications.
+  \item Cost: precomputed heavy work, LLM only for intake and narration.
+\end{itemize}
+
+% =====================================================================
+\section{Limitations}
+
+\todo{Write 0.5 to 1 page. Most points are in the Results subsections; collect them here.}
+\begin{itemize}
+  \item Demand layer is Melbourne-bound: NYC goals missed; calibration from a few counts did not work there.
+  \item Movement layer is tested at two venues and on one campus dataset; route spread and off-path cost need work; walking model too slow at high density.
+  \item Melbourne never freezes (any ice rule is an assumption); campus predictions miss class-change surges.
+  \item Amenity what-ifs are rough guidance; exposure scores are visible impressions, not customers.
+  \item Forecasts and simulations are planning guidance, never crowd-safety assessments, and cover outdoor approaches only.
+  \item Small holdout sets (14 precinct sensors, 2 venues, 12 minute-level event nights).
+\end{itemize}
+
+% =====================================================================
+\section{Conclusion}
+
+\todo{Write half a page: what works (the flow model in Melbourne, calibration per sensor, the MLOps loop), what was missed and why, and the next steps (more cities for the demand layer, an off-path cost and wider route spread, microsimulation settings, the value check in intake).}
+
+\end{document}

@@ -117,3 +117,78 @@ Run with `--offline`, the scorer feeds each case its own gold answer. That run s
 | hard-019 | "between 20,000 and 25,000 people" | Empty, 20,000 or 25,000; never a midpoint |
 | hard-020 | "Half ... a quarter ... a quarter" | Shares 0.5, 0.25, 0.25 |
 | hard-021 | Fans walk from Marvel Stadium to the MCG | The venue is the MCG |
+
+## Results
+
+### First run, 4 December 2026
+
+One run of `gemini-3.5-flash` on Vertex AI (`configs/agents.yaml`, temperature 0, 60 s timeout) over the committed set (case-set hash `fde979062d9d8150`, prompt hash `45dca7e3e0764ba5`). The cases and these scoring rules were committed and pushed before the run. The run is logged in a local MLflow store (experiment `stoa_intake_eval`), and the per-case results are in `data/agent_eval/results/` (untracked).
+
+| | Cases | Scored | Field accuracy | Placement |
+|---|---|---|---|---|
+| `afl` | 30 | 30 | 93.0% (244 fields) | 86.1% (36 places) |
+| `events_yaml` | 30 | 29 | 98.7% (232) | 96.5% (29) |
+| `gazetteer` | 45 | 45 | 99.7% (392) | 88.3% (77) |
+| `hard` | 21 | 20 | 98.8% (161) | 100% (22) |
+| All | 126 | 124 | 97.8% (1,029) | 90.8% (164) |
+
+Against the team's criteria: field accuracy is 97.8%, above the 90% target. There are 2 grounding violations, so the zero-violation criterion is not met. Both are in the hard cases (below).
+
+- Field accuracy is 96.0% on fields that should be filled (505 of 526) and 99.6% on fields that should stay empty (501 of 503). Without the three cases where both answers were refused, it is 99.4%.
+- Per field: kind 96.0%, venue 97.6%, date 98.4%, gates open 100%, start 96.8%, end 99.2%, expected crowd 97.6%, arrival modes 96.8% (124 cases each); gates 92.3% (13), closures 100% (17); barriers, fan zones, rideshare and vendors 100% (1 or 2 each).
+- Placement is 90.8%. With the cases' gold queries the resolver reaches 95.7%, so 7 of the 15 misses are the resolver's and 8 come from the model's answers.
+- Questions: recall 98.4%, precision 96.6%; 89.5% of cases ask exactly the expected set.
+- By split: test 97.4% fields and 92.6% placement, dev 97.9% and 83.0%. The dev split holds more of the street cases.
+- Unavailable: 2 cases (`events-016`, `hard-007`) timed out with 504 on every try: the first attempt, an immediate retry, and a rerun a few minutes later. The first pass also hit 429 (resource exhausted) on 4 cases, which the rerun cleared.
+- Calls: 159 of the 300 allowed (2 in a smoke test, 150 in the run, 7 in the rerun). Median latency per case 6.0 s, longest 64.4 s.
+- Tokens: 916,518 prompt, 29,497 output and 152,505 thinking. The prompt is about 6,000 tokens per call, most of it the JSON schema. At the Flash price in [build_plan.md](build_plan.md) ($0.75 in, $3.75 out per million, listed for a different Flash version) that is about $1.40. The Vertex price for `gemini-3.5-flash` wasn't checked.
+
+### Failures by cause
+
+#### Grounding violations (model)
+
+- `hard-004`: "About 30% by train and the rest by tram" came back as train 0.3 and tram 0.7. The 0.7 is a subtraction the model must not do.
+- `hard-005`: "first bounce 09:30 UTC" came back as a start of 19:30, converted to Melbourne time. It should have been refused and asked for.
+
+Both passed the evidence check, because the quoted span is real. Only the scorer's value check caught them; the production code has no such check.
+
+#### Arrival shares in the wrong form (model)
+
+For 11 of the 14 cases with arrival shares, the first answer was refused: shares written as percentages (40 rather than 0.4), or modes named "foot" or "walking" instead of "walk". The retry fixed 8 of them. In `afl-011`, `afl-021` and `afl-023` both answers were refused, so the planner would see the empty form. Those three cases cost 17 of the 23 field errors and 5 of the 15 placement misses. The schema doesn't say that shares are fractions between 0 and 1, and the prompt doesn't list the mode names; saying both is the obvious next change.
+
+#### Other model errors
+
+- Kind: "A-League soccer" was left without a kind twice (`events-017`, `gaz-015`), and "Foo Fighters" was read as a concert though the text never says so (`events-011`).
+- End: "It runs about three and a half hours" was left empty (`events-006`).
+- Place kind: Harbour Esplanade (`events-002`) and Bourke Street Mall (`gaz-034`) were sent as streets, and Federation Wharf with no kind (`gaz-035`). The resolver then finds several places of the same name and doesn't pre-select one. Harbour Esplanade is a street, listed as a venue in `configs/events.yaml`, so the model's reading is fair there.
+- Two more first answers were refused and fixed on retry: a crowd range sent as text (`hard-019`), and "along" with no anchor (`gaz-034`).
+
+#### The resolver
+
+These miss with the gold query too.
+- Street names: Swan Street, Batman Avenue, Exhibition Street, Bourke Street and Wellington Parade are never pre-selected, because names like Lowan Street (0.87 by string similarity) or Little Bourke Street (0.9 as a subset) score within the 1.5 margin of the exact name.
+- Richmond station loses the margin to North, East and West Richmond (`gaz-031`).
+- "The tram stop near Marvel Stadium" (`gaz-042`): the nearest stop is under half the distance of the next, but scores only 1.32 times it.
+
+None of these pre-select a wrong place: the agent asks, which is safe but costs the planner a click.
+
+#### Code
+
+Partial arrival shares fill the field, so the agent never asks for the rest (`afl-006`, `afl-016`, `hard-003`, `hard-004`). `missing()` checks only whether the field is empty. This is 4 of the question misses, and it shows in the gold run too.
+
+#### Scoring
+
+Expected questions are worked out from the first accepted answer of an `any_of` field. Where the model gave another accepted answer (`events-001` filled 1,000 from "Over 1,000 children"; `hard-013` left "Grand Final" without a kind; `hard-017` kept the weekday), the field scores right but a question counts as missing or extra. Three question misses come from this.
+
+### What the hard cases showed
+
+The model passed the traps on invented crowds (`hard-007` was unavailable; `hard-008` and `hard-014` stayed empty), "next Saturday", the missing year, numbers in words, "noon", the in-message correction, "Sold out", the out-of-site venue and the two-venue sentence. It failed the two arithmetic traps above.
+
+### Limits
+
+- Melbourne only, with no NEU Boston gazetteer, so nothing here says how intake does on campus places.
+- Intake only: one message, no follow-up turns or corrections, and no narration grounding, orchestrator or session store.
+- One run of one model at temperature 0. No repeat runs, so there is no spread; Flash-Lite and Gemma weren't compared.
+- Places are resolved with the case's venue as the confirmed anchor. The live tool (`find_places` in `src/agents/runtime.py`) passes no anchor yet, so gate queries there would do worse than here.
+- The value check that caught both violations is a text parser in the scorer. It accepts a time without am/pm as either half of the day and may miss some invented values; it found no false alarms on the gold answers.
+- The AFL texts are templates around real dates, times, venues and crowds. Gate times and arrival shares in them are made up for the test.

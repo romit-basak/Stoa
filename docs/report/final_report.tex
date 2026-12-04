@@ -164,13 +164,13 @@ This section reports each of the eleven acceptance criteria from the scoping doc
 5 & 100\% of sanity scenarios pass before deployment & Closing a path removes its flow and raises flow on alternatives, but total flow in the area falls by over four times what the path carried & \partpass{} & \src{docs/features/closures.md} \\\hline
 6 & Microsimulation validated against controlled experiments, reported separately & Done on two Jülich series. At its settings JuPedSim passes 0.29 to 0.43 of the observed bottleneck flow; nothing adopted & \met{} (reported) & \src{docs/simulation/microsim_validation.md} \\\hline
 7 & Segmentation recall $\geq$0.7 on known informal paths & 0.45 (seed mean); graph stays OSM-only & \missed{} & \src{docs/models/segmentation.md} \\\hline
-8 & Intake: $\geq$90\% field accuracy; zero grounding violations reach the user & 97.8\% field accuracy, 90.8\% placement; 2 grounding violations & \met{} (accuracy); \missed{} (grounding) & \src{docs/agents/eval_set_plan.md} \\\hline
+8 & Intake: $\geq$90\% field accuracy; zero grounding violations reach the user & 97.9\% field accuracy, 90.8\% placement; 0 grounding violations reach the user after intake's value check (2 caught) & \met{} & \src{docs/agents/eval_set_plan.md} \\\hline
 9 & p95 $\leq$2\,s for precomputed scenarios; pipeline runs from the scheduler; bad canary rolled back in a staged test & p95 0.56 to 1.24\,s at 2 threads on a laptop, not measured on Cloud Run. Automatic rollback is built; no staged bad-canary test is recorded & \partpass{} & \src{docs/api/resource_use.md}, \src{docs/api/deployment.md} \\\hline
 10 & Any number regenerable from git commit, DVC version and MLflow run & Runs record all three. The current release's data version lives only on the training VM & \partpass{} & \src{docs/models/holdout_precincts.md} \\\hline
 11 & NEU campus, event with crowd simulation and store-siting demos run end to end in the web app & The API serves the Melbourne pieces; the dashboard does not yet show them & \open{} & \src{src/dashboard/}, \src{docs/api/storefronts.md} \\\hline
 \end{xltabular}
 
-\todo{Update rows 8, 9 and 11 before submission: row 8 after the production value check lands on \src{romit/agent-eval}; row 9 if a staged bad-canary test is run; row 11 when the demos are in the dashboard.}
+\todo{Update rows 9 and 11 before submission: row 9 if a staged bad-canary test is run; row 11 when the demos are in the dashboard.}
 
 \subsection{Demand layer: the flow model}
 \label{sec:demand}
@@ -392,7 +392,7 @@ All & 126 & 124 & 97.8\% & 90.8\% \\\hline
 
 Field accuracy is 97.8\%, above the 90\% target. Questions for missing fields have recall 98.4\% and precision 96.6\%. The most common failure was arrival shares written as percentages instead of fractions, which the schema check refused; three cases were refused twice and would show the planner the plain form.
 
-There were 2 grounding violations, so the zero-violation criterion is missed. In one, ``about 30\% by train and the rest by tram'' came back with a tram share of 0.7, a subtraction the model must not do. In the other, a start given in UTC was converted to Melbourne time instead of being refused. Both quoted real text, so they passed the production evidence check; only the evaluation's own value check caught them. \todo{Update after the production value check lands on \src{romit/agent-eval}: state whether a rerun shows zero violations reaching the user.}
+The first run had 2 grounding violations. In one, ``about 30\% by train and the rest by tram'' came back with a tram share of 0.7, a subtraction the model must not do. In the other, a start given in UTC was converted to Melbourne time instead of being refused. Both quoted real text, so they passed the evidence check; only the evaluation's own value check caught them. That check now runs in intake (\src{src/agents/value_check.py}): an answer with a number, time, share or date its quote doesn't contain is sent back once, and if the value is still unsupported, the field is left empty and the planner is asked for it. Re-scored on the same model answers, no grounding violation reaches the user, and the check caught the same 2 values, with field accuracy at 97.9\%. Run live once more, both retries dropped the computed value. The parser behind the check can miss values it can't read, so zero here means zero that this parser can detect; a value that is in its quote but misread counts as a field error instead.
 
 \subsection{System}
 
@@ -465,6 +465,6 @@ For Melbourne, the API serves the pieces the demonstrations need: predictions an
 % =====================================================================
 \section{Conclusion}
 
-\todo{Write half a page: what works (the flow model in Melbourne, calibration per sensor, the MLOps loop), what was missed and why, and the next steps (more cities for the demand layer, an off-path cost and wider route spread, microsimulation settings, the value check in intake).}
+\todo{Write half a page: what works (the flow model in Melbourne, calibration per sensor, the MLOps loop), what was missed and why, and the next steps (more cities for the demand layer, an off-path cost and wider route spread, microsimulation settings, a check that partial arrival shares prompt a question).}
 
 \end{document}

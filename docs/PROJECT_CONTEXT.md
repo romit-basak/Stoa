@@ -297,7 +297,12 @@ Boston is demonstration only, so held-out Melbourne sensors alone can't tell us 
 *Movement* (given a crowd: where it walks, which shortcuts it takes, how it moves and what it sees; forecast mode, walkers, microsimulation, viewshed):
 - it rests on physical rules (network distance, route choice, a walking model, line of sight), not on Melbourne's volumes;
 - it is tested on its own: event crowds at Marvel Stadium and the MCG, campus trajectories (Stanford Drone, validation only) and controlled experiments (Jülich). The results are in `docs/simulation/`;
-- the NYC result says nothing about this layer either way.
+- the NYC result says nothing about this layer either way;
+- the first results (December 2026) don't yet support a transfer claim for this layer either. They say what to fix:
+  - Forecast mode passed narrowly at Marvel. With Marvel's settings frozen it passed at the MCG only against a weak background, and its walkers missed the river path that carries most of the MCG's crowd ([forecast.md](simulation/forecast.md)).
+  - A learned version did better within a venue but worse than the rules at a venue it hadn't seen ([learned_forecast.md](simulation/learned_forecast.md)).
+  - On a campus, people kept to busy paths more than the route rule's routes did ([route_choice_sdd.md](simulation/route_choice_sdd.md)).
+  - At the microsimulation's settings, JuPedSim moved dense crowds 2 to 3 times too slowly through a bottleneck. At the low densities seen at Melbourne's egress areas, that hardly matters ([microsim_validation.md](simulation/microsim_validation.md)).
 
 The success criterion in section 13 for NYC calibration ("error on log totals halved after calibrating on 5 locations") was missed: 5 locations cut it by about 5%.
 

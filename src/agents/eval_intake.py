@@ -1037,7 +1037,10 @@ def main() -> None:
     if args.limit:
         cases = cases[: args.limit]
     mode = "gold" if args.offline else "cache" if args.cache_only else "live"
-    places = Places.load("melbourne")
+    sites = {c["site"] for c in cases}
+    if len(sites) != 1:
+        raise SystemExit(f"run one site at a time (got {sorted(sites)})")
+    places = Places.load(sites.pop())
     results, meta = run(cases, mode, min(args.workers, 4), args.max_calls, places)
     summ = summaries(results)
     by_id = {c["id"]: c for c in cases}

@@ -36,8 +36,11 @@ import pandas as pd
 import yaml
 
 from src.agents.event_spec import agents_config, kind_hours
+from src.features.common import load_features_config
 from src.ingest.common import REPO_ROOT
 
+# The cases are Melbourne's (its venues, AFL games and gazetteer): the training site.
+SITE = load_features_config()["counts_hourly"]["site"]
 CASES_DIR = REPO_ROOT / "tests" / "agent_eval"
 CASES = CASES_DIR / "cases.jsonl"
 HARD = CASES_DIR / "hard_cases.jsonl"
@@ -184,7 +187,7 @@ def finish(case: dict[str, Any], text_parts: list[str]) -> dict[str, Any]:
 def new_case(case_id: str, source: str) -> dict[str, Any]:
     return {
         "id": case_id,
-        "site": "melbourne",
+        "site": SITE,
         "source": source,
         "split": split_of(case_id),
         "text": "",
@@ -1074,7 +1077,7 @@ def load_hard() -> list[dict[str, Any]]:
         return []
     cases = [json.loads(line) for line in HARD.read_text().splitlines() if line.strip()]
     for c in cases:
-        c.setdefault("site", "melbourne")
+        c.setdefault("site", SITE)
         c["source"], c["split"] = "hard", "hard"
         c.setdefault("evidence", {})
         c.setdefault("expected_places", [])
@@ -1084,7 +1087,7 @@ def load_hard() -> list[dict[str, Any]]:
     return cases
 
 
-def build(site: str = "melbourne") -> list[dict[str, Any]]:
+def build(site: str = SITE) -> list[dict[str, Any]]:
     rng = random.Random(SEED)
     gaz = load_gazetteer(site)
     north = agents_config()["sites"][site].get("grid_north_deg", 0.0)
@@ -1108,7 +1111,7 @@ def write(cases: list[dict[str, Any]], path: Path = CASES) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--site", default="melbourne")
+    ap.add_argument("--site", default=SITE)
     args = ap.parse_args()
     cases = build(args.site)
     write(cases)

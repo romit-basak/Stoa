@@ -262,11 +262,10 @@ def stoa_pipeline():
         # uploads the data; committing the updated data/*.dvc pointers is left to a person.
         return f"{STOA} src.pipeline.dvc_push"
 
-    # The data-drift monitor (src/pipeline/drift_trigger.py, docs/pipeline/drift_retrain.md):
-    # the latest 28 days against the same weeks of earlier years. Drifted counts ask the
-    # shared trigger for a retrain (request_retrain decides); drifted inputs alone send an
-    # alert. none_failed, so a skipped dvc_push (no bucket credentials) doesn't skip it.
-    @task.bash(trigger_rule="none_failed")
+    # It waits for build_dashboard, so it never holds memory beside it, but runs as long as
+    # validate passed (all_done_min_one_success): a failed simulation or dashboard doesn't
+    # silence it, and data that failed validate is never scored.
+    @task.bash(trigger_rule="all_done_min_one_success")
     def drift_decision():
         return f"{STOA} src.pipeline.drift_trigger"
 
@@ -286,7 +285,8 @@ def stoa_pipeline():
     # The weekly model decay check (src/models/flow/monitor.py, docs/models/monitoring.md),
     # on Mondays only: exit 99 skips it on other days. It runs after validate, so only on data
     # that passed the checks, and last, so it never holds the hourly table beside another task.
-    @task.bash(skip_on_exit_code=99)
+    # all_done_min_one_success: as for drift_decision, a failed dashboard doesn't skip it.
+    @task.bash(skip_on_exit_code=99, trigger_rule="all_done_min_one_success")
     def check_decay():
         return f'[ "$(date -u +%u)" = 1 ] || exit 99; {STOA} src.models.flow.monitor'
 
@@ -294,7 +294,9 @@ def stoa_pipeline():
     # two never both start stoa_train. Exit 99 unless a monitor asked for a retrain tonight
     # and no training started within the cooldown. none_failed: it still runs on days the
     # decay check is skipped, for a monitor that runs daily (data drift).
-    @task.bash(skip_on_exit_code=99, trigger_rule="none_failed")
+    # all_done: it runs once both monitors finish, whatever happened to them, so a failed
+    # drift_decision can't drop a decay request. With no fresh request it exits 99.
+    @task.bash(skip_on_exit_code=99, trigger_rule="all_done")
     def request_retrain():
         return f"{STOA} src.models.flow.retrain_trigger"
 
@@ -369,7 +371,7 @@ def stoa_pipeline():
     # Data drift reads only the columns it compares (well under 1 GB), so it can run beside
     # the decay check. Both monitors feed the one trigger.
     drift = drift_decision()
-    dashboard >> drift
+    [checked, dashboard] >> drift
     [decay, drift] >> request_retrain() >> retrain
 
 

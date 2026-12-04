@@ -259,3 +259,6 @@ candidates:
 # half) still read the registered v2 model's saved totals for every location, so its
 # report-half numbers were seen before this point. No choice above depends on them.
 final: {A: monotone_a, B: baseline, B_tiers: false, post_hoc: [diag_ghsl_monotone]}
+
+# GHSL R2023A 100 m tiles (Mollweide) that cover each site (src/models/flow/nyc_extras.py).
+ghsl_tiles: {melbourne: R14_C31, nyc: R5_C12}

@@ -177,7 +177,9 @@ class SavedModel:
 
 def base_columns() -> list[str]:
     osm = tf.sensor_features(
-        pd.read_parquet(nf.features_dir("melbourne") / "sensor_osm_features.parquet"),
+        pd.read_parquet(
+            nf.features_dir(nf.train_site()) / "sensor_osm_features.parquet"
+        ),
         nf.VARIANT,
     )
     return list(osm.columns)

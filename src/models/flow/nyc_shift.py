@@ -56,7 +56,7 @@ def segments_near(site: str, points: gpd.GeoSeries, radius_m: float) -> pd.Index
 
 def count_points(site: str) -> gpd.GeoSeries:
     data_cfg, fcfg = load_config(), load_features_config()
-    if site == "nyc":
+    if site == nf.test_site():
         cfg = tn.load_transfer_config()
         g = gpd.read_file(REPO_ROOT / data_cfg["raw_dir"] / cfg["counts"])
         return g.geometry
@@ -73,7 +73,7 @@ def samples(
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     """Both cities' segment features for the spec, a city label (1 = NYC) and spatial groups."""
     parts, labels, groups = [], [], []
-    for label, site in [(0, "melbourne"), (1, "nyc")]:
+    for label, site in [(0, nf.train_site()), (1, nf.test_site())]:
         ids = segments_near(site, count_points(site), RADIUS_M)
         x = nf.segment_table(site, spec, base_cols, ids)
         mid = (
@@ -184,8 +184,8 @@ def sensor_weights_from(
 ) -> pd.DataFrame:
     """Each Melbourne sensor's p(NYC|x)/p(Melbourne|x) at its segment, clipped, mean 1 over
     sensors (row weights then follow each sensor's hours)."""
-    seg_of = nf.sensor_segments("melbourne")
-    x = nf.segment_table("melbourne", spec, base_cols, pd.Index(seg_of.unique()))
+    seg_of = nf.sensor_segments(nf.train_site())
+    x = nf.segment_table(nf.train_site(), spec, base_cols, pd.Index(seg_of.unique()))
     p = model.predict_proba(x.reindex(seg_of.to_numpy()))[:, 1]
     prior = model.booster_.params.get("is_unbalance", True)
     ratio = np.clip(p / np.maximum(1 - p, 1e-6), *WEIGHT_CLIP)
@@ -198,7 +198,7 @@ def sensor_weights_from(
 
 def sensor_weights(site: str, spec_name: str) -> pd.Series:
     """The density-ratio weights `diagnose --spec spec_name` wrote, per Melbourne sensor."""
-    if site != "melbourne":
+    if site != nf.train_site():
         raise ValueError("row weights are for the training site only")
     path = weights_path(spec_name)
     w = pd.read_csv(path)
@@ -213,7 +213,9 @@ def weights_path(spec_name: str):
 def diagnose(spec_name: str, importance_from: str | None) -> pd.DataFrame:
     spec = nf.Spec.from_config(spec_name, nf.load_specs())
     data_osm = tf.sensor_features(
-        pd.read_parquet(nf.features_dir("melbourne") / "sensor_osm_features.parquet"),
+        pd.read_parquet(
+            nf.features_dir(nf.train_site()) / "sensor_osm_features.parquet"
+        ),
         nf.VARIANT,
     )
     base_cols = list(data_osm.columns)
@@ -236,8 +238,8 @@ def diagnose(spec_name: str, importance_from: str | None) -> pd.DataFrame:
                 "importance_from": importance_from,
                 "classifier_auc_grouped_cv": auc,
                 "segments": {
-                    "melbourne": int((y == 0).sum()),
-                    "nyc": int((y == 1).sum()),
+                    nf.train_site(): int((y == 0).sum()),
+                    nf.test_site(): int((y == 1).sum()),
                 },
                 "radius_m": RADIUS_M,
             },

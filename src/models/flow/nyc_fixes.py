@@ -74,6 +74,16 @@ def load_specs(path: Path = CONFIG) -> dict[str, dict[str, Any]]:
     return yaml.safe_load(path.read_text())["candidates"]
 
 
+def train_site() -> str:
+    """The site the model is trained on (configs/features.yaml, counts_hourly.site)."""
+    return load_features_config()["counts_hourly"]["site"]
+
+
+def test_site() -> str:
+    """The site the transfer test scores (configs/transfer.yaml, site)."""
+    return tn.load_transfer_config()["site"]
+
+
 @dataclass
 class Spec:
     """One candidate: what changes against the portable model."""

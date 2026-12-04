@@ -37,7 +37,17 @@ from src.ingest.common import REPO_ROOT, load_config
 
 GHSL_RADII_M = (250, 500, 1000)
 FLOOR_RADII_M = (200, 400)
-GHSL_TILES = {"melbourne": "R14_C31", "nyc": "R5_C12"}
+
+
+def ghsl_tile(site: str) -> str:
+    """The GHSL 100 m tile that covers a site (configs/nyc_fixes.yaml, ghsl_tiles)."""
+    import yaml
+
+    from src.models.flow.nyc_fixes import CONFIG
+
+    return yaml.safe_load(CONFIG.read_text())["ghsl_tiles"][site]
+
+
 GHSL_PRODUCTS = {
     "ghsl_pop": "GHS_POP_E2020_GLOBE_R2023A_54009_100_V1_0_{tile}.tif",
     "ghsl_builtv": "GHS_BUILT_V_E2020_GLOBE_R2023A_54009_100_V1_0_{tile}.tif",
@@ -96,7 +106,7 @@ def ghsl(site: str, segment_ids: pd.Index) -> pd.DataFrame:
     pad = max(GHSL_RADII_M) + 500.0
     out = pd.DataFrame(index=segment_ids)
     for name, pattern in GHSL_PRODUCTS.items():
-        path = raw_dir() / "ghsl" / "tif" / pattern.format(tile=GHSL_TILES[site])
+        path = raw_dir() / "ghsl" / "tif" / pattern.format(tile=ghsl_tile(site))
         with rasterio.open(path) as src:
             win = (
                 from_bounds(

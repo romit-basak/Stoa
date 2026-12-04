@@ -1,0 +1,53 @@
+scene,view,videos,fold,build,test,ped_rows_on_walkable
+bookstore,0,video0 video3,0.0,video0,video3,0.8827958404633408
+bookstore,0,video0 video3,1.0,video3,video0,0.6986616405277446
+bookstore,1,video1,,,,
+bookstore,2,video2,,,,
+bookstore,3,video4,,,,
+bookstore,4,video5,,,,
+bookstore,5,video6,,,,
+coupa,0,video0 video1,0.0,video0,video1,0.672219765099022
+coupa,0,video0 video1,1.0,video1,video0,0.7030438900411207
+coupa,1,video2 video3,0.0,video2,video3,0.36198822710774264
+coupa,1,video2 video3,1.0,video3,video2,0.7474024394481704
+deathCircle,0,video0,,,,
+deathCircle,1,video1 video3 video4,0.0,video1 video4,video3,0.6426942567567567
+deathCircle,1,video1 video3 video4,1.0,video3,video1 video4,0.8828805965328375
+deathCircle,2,video2,,,,
+gates,0,video0 video2 video8,0.0,video0 video8,video2,0.24096264223139663
+gates,0,video0 video2 video8,1.0,video2,video0 video8,0.5728582404917403
+gates,1,video1,,,,
+gates,2,video3,,,,
+gates,3,video4,,,,
+gates,4,video5,,,,
+gates,5,video6,,,,
+gates,6,video7,,,,
+hyang,0,video0 video7,0.0,video0,video7,0.8770390889504462
+hyang,0,video0 video7,1.0,video7,video0,0.36148594525983707
+hyang,1,video1,,,,
+hyang,2,video2,,,,
+hyang,3,video3 video6 video10,0.0,video3 video10,video6,0.6456088329596683
+hyang,3,video3 video6 video10,1.0,video6,video3 video10,0.8276106258965373
+hyang,4,video4 video9,0.0,video4,video9,0.5494505494505495
+hyang,4,video4 video9,1.0,video9,video4,0.12534816818762026
+hyang,5,video5,,,,
+hyang,6,video8,,,,
+hyang,7,video11,,,,
+hyang,8,video12,,,,
+hyang,9,video13,,,,
+hyang,10,video14,,,,
+little,0,video0 video1 video3,0.0,video0 video3,video1,0.8781336814271848
+little,0,video0 video1 video3,1.0,video1,video0 video3,0.4467926333413059
+little,1,video2,,,,
+nexus,0,video0 video1 video2 video3,0.0,video0 video2,video1 video3,0.6430820006411637
+nexus,0,video0 video1 video2 video3,1.0,video1 video3,video0 video2,0.7880859973892398
+nexus,1,video4,,,,
+nexus,2,video5,,,,
+nexus,3,video6 video7 video8,0.0,video6 video8,video7,0.7211591945711425
+nexus,3,video6 video7 video8,1.0,video7,video6 video8,0.8294951833629636
+nexus,4,video9 video10 video11,0.0,video9 video11,video10,0.7013123070136744
+nexus,4,video9 video10 video11,1.0,video10,video9 video11,0.4661353917457883
+quad,0,video0,,,,
+quad,1,video1,,,,
+quad,2,video2,,,,
+quad,3,video3,,,,

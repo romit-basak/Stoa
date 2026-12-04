@@ -70,12 +70,12 @@ sdd_route_choice:
   trip_label: Pedestrian
   # How tracks are split between the half that builds the walkable space and the half that is
   # tested. The videos of one scene were not filmed from one spot: their track maps line up
-  # only after shifts of up to several hundred pixels, and even videos that line up at zero
-  # shift cover each other poorly (docs/simulation/route_choice_sdd.md, "Why not split by
-  # video"). So each video is split in time: its frames fall in blocks of block_frames, the
-  # blocks alternate between halves A and B, and a track belongs to the block of its first
-  # frame in view. No track is in both halves. Each half builds the walkable space once and is
-  # tested once on the other half's trips (two folds).
+  # only after shifts, often of hundreds of pixels, and only 32 of 60 videos have a partner
+  # that lines up (docs/simulation/route_choice_sdd.md, "Changes from the plan"). So each
+  # video is split in time: its frames fall in blocks of block_frames, the blocks alternate
+  # between halves A and B, and a track belongs to the block of its first frame in view.
+  # No track is in both halves. Each half builds the walkable space once and is tested once
+  # on the other half's trips (two folds).
   split: time_blocks
   block_frames: 1800      # one minute at 30 frames per second
   # The video split, kept as a check of how badly it covers: videos grouped into views whose
@@ -86,8 +86,9 @@ sdd_route_choice:
   views: {cell_px: 16, blur_cells: 1.0, min_corr: 0.4, min_corr_ratio: 0.9}
   cell_px: 8
   # A cell is walkable when this many tracks (any class) of the build half visit it. One, so
-  # that a path walked once in the other half counts; two drops 10 to 40% of test-half
-  # pedestrian positions in most videos, and those are the off-path walks this checks.
+  # that a path walked once in the other half counts; two cut coverage of the test half's
+  # pedestrian positions by 10 to 50 points in the busy videos checked, and the positions
+  # lost are the off-path walks this checks.
   min_tracks: 1
   dilate_cells: 1
   # Trips: pedestrian tracks whose straight-line displacement is at least this share of the

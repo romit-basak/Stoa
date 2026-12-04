@@ -241,7 +241,7 @@ The weights would enter as baseline rung 3 ("hand-weighted costs"), as cost-weig
 3. The calibration curve: accuracy against the number of local sensors used.
 4. Event days separately, centred on Marvel Stadium.
 5. Bias step 4: rerun `bias_errors` on the real model.
-6. Shortcut costs: fit the desire-path threshold on Boston-area campus imagery and check routes against the Stanford Drone Dataset, without fitting anything shipped to it.
+6. Shortcut costs: fit the desire-path threshold on Boston-area campus imagery and check routes against the Stanford Drone Dataset, without fitting anything shipped to it. The first check of the current rule, with no surface costs, is in [route_choice_sdd.md](../simulation/route_choice_sdd.md): people kept to busy paths more than the rule's routes did.
 7. Fix the documentation points above.
 
 ### Deployment and monitoring

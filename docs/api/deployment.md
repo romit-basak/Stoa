@@ -182,3 +182,29 @@ The script:
 3. **Pins `CURRENT`** to the target's release, so the 6-hourly check doesn't put the newer release back.
 
 `CURRENT` moves again at the next `stoa_train` publish of a different champion. To keep the older model served after a retrain, also roll back the registry on the VM: `python -m src.models.flow.registry --rollback`. Running the script needs `run.admin` and write access to the bucket.
+
+## Staged bad-canary test (4 December 2026)
+
+A deploy that would serve a broken revision never leaves it serving. We checked both ways a candidate can fail, on a throwaway service (`stoa-api-canary`, same region, same script as CI, deleted afterwards). `stoa-api` was not touched. Each bad revision was a deliberate fault in a working copy of `main` at `d888824`. The faults were never committed.
+
+| Run | Fault injected in `src/api/app.py` | What `deploy_api.sh` did | Traffic afterwards |
+|---|---|---|---|
+| Baseline | none | Candidate `00002` passed its smoke test; traffic moved; live check passed | 100% on the new revision |
+| Canary A | `/predict` answers 500 for the portable variant | Candidate `00008` **failed its smoke test on the tag URL**; traffic never moved; candidate tag removed; exit 1 | 100% on `00005` (the previous good revision); live smoke test passed |
+| Canary B | `/predict` answers 500 except through the `candidate---` tag URL, so it passes as a candidate and breaks under live traffic | Candidate `00010` passed; traffic moved to it; **the live check failed and the script moved traffic back** to `00005`; candidate tag removed; exit 1 | 100% on `00005`; live smoke test passed |
+
+From the Cloud Run audit log, canary B served live traffic for **19 seconds** (23:47:35 to 23:47:54 UTC): the time the live smoke test takes to fail after its retries. The candidate tag was removed 5 seconds later. Canary A never served live traffic.
+
+To repeat it (an Editor account needs a token, because the new service can't be made public):
+
+```bash
+export STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token)
+STOA_API_SERVICE=stoa-api-canary ops/gcp/deploy_api.sh --force   # baseline
+# inject a fault in src/api/app.py's predict(), don't commit it, then:
+STOA_API_SERVICE=stoa-api-canary ops/gcp/deploy_api.sh --force   # expect exit 1, old revision serving
+gcloud run services describe stoa-api-canary --region us-east1 --format='yaml(status.traffic)'
+gcloud run services delete stoa-api-canary --region us-east1 --quiet
+gcloud artifacts docker images delete us-east1-docker.pkg.dev/stoa-511822/stoa/stoa-api-canary --delete-tags --quiet
+```
+
+The script prints a note when the working tree has uncommitted changes under `src/`, so an image built from a fault is visibly not `main`. The same rollback path is unit-tested in `tests/ops/test_deploy_api.py`.

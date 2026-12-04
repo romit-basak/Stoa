@@ -21,7 +21,9 @@ The scorer reports (docs/agents/llm_agents.md, "Evaluation"; tests/agent_eval/RE
   evidence  a user_text value whose evidence isn't in the user's text;
   source    a filled value whose source is neither user_text nor a labelled default;
   value     a number, time or date that its own evidence doesn't contain (an invented or
-            computed value with a real quote beside it);
+            computed value with a real quote beside it). Intake runs the same check
+            (src.agents.value_check) and drops such values before the user sees them, so this
+            counts the ones that get past it; the ones it caught are reported as values_caught;
   place     a place pre-selected (clear winner) when the case expects the agent to ask.
 - latency and tokens per case, and calls used.
 
@@ -43,7 +45,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import statistics
 import threading
 import time
@@ -68,6 +69,7 @@ from src.agents.fields import Source, Sourced, normalise, text_only_schema
 from src.agents.intake import QUESTIONS, SYSTEM, ModelUnavailable, extract, questions
 from src.agents.places import PlaceQuery
 from src.agents.resolve_place import FILLER, GATE_WORDS, clear_winner, resolve, words
+from src.agents.value_check import SHARE_TOL, value_problems
 from src.ingest.common import REPO_ROOT
 
 CASES = REPO_ROOT / "tests" / "agent_eval" / "cases.jsonl"
@@ -84,7 +86,6 @@ SCALAR_FIELDS = (
 )
 ALL_FIELDS = SCALAR_FIELDS + PLACE_LIST_FIELDS
 FIELD_OF_QUESTION = {q: f for f, q in QUESTIONS.items()}
-SHARE_TOL = 0.006
 MAX_CALLS = 300
 EXPERIMENT = "stoa_intake_eval"
 
@@ -313,247 +314,6 @@ def field_right(spec: EventSpec, name: str, exp: Any) -> bool:
     return same(canon(getattr(spec, name)), exp)
 
 
-# --------------------------------------------------------------------------------------------
-# Values that their evidence doesn't contain
-# --------------------------------------------------------------------------------------------
-
-UNIT_WORDS = (
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
-    "fifteen sixteen seventeen eighteen nineteen"
-)
-UNITS = {w: i for i, w in enumerate(UNIT_WORDS.split())}
-TENS = {
-    w: 10 * (i + 2)
-    for i, w in enumerate(
-        ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-    )
-}
-SCALES = {"hundred": 100, "thousand": 1000, "k": 1000, "million": 1_000_000}
-MONTH_WORDS = [
-    "january",
-    "february",
-    "march",
-    "april",
-    "may",
-    "june",
-    "july",
-    "august",
-    "september",
-    "october",
-    "november",
-    "december",
-]
-FRACTIONS = {
-    "half": 0.5,
-    "quarter": 0.25,
-    "third": 1 / 3,
-    "fifth": 0.2,
-    "tenth": 0.1,
-    "two thirds": 2 / 3,
-    "three quarters": 0.75,
-}
-
-
-def tokens(s: str) -> list[str]:
-    s = s.casefold().replace("-", " ")
-    return re.findall(r"\d[\d,]*(?:\.\d+)?|[a-z]+", s)
-
-
-def numbers_in(s: str) -> set[float]:
-    """Every number written in `s`: digits (with thousands commas, 'k' or a scale word after
-    them) and number words ('eighty-five thousand')."""
-    out: set[float] = set()
-    toks = tokens(re.sub(r"(\d)\s*k\b", r"\1 thousand", s.casefold()))
-    total = current = None
-    for i, t in enumerate(toks + [""]):
-        if re.fullmatch(r"\d[\d,]*(?:\.\d+)?", t):
-            if current is not None or total is not None:
-                out.add((total or 0) + (current or 0))
-                total = None
-            current = float(t.replace(",", ""))
-            out.add(current)
-            continue
-        if t in UNITS or t in TENS:
-            n = UNITS.get(t, TENS.get(t, 0))
-            current = (current or 0) + n
-            continue
-        if t in SCALES and (current is not None):
-            if SCALES[t] == 100:
-                current *= 100
-            else:
-                total = (total or 0) + current * SCALES[t]
-                current = None
-            continue
-        if t == "and" and (current is not None or total is not None):
-            continue
-        if current is not None or total is not None:
-            out.add((total or 0) + (current or 0))
-        total = current = None
-    return out
-
-
-def times_in(s: str) -> set[tuple[int, int]]:
-    """Clock times written in `s`, as (hour, minute); a time without am/pm may be either."""
-    low = s.casefold()
-    out: set[tuple[int, int]] = set()
-
-    def both(h: int, m: int) -> None:
-        out.add((h % 24, m))
-        if h < 12:
-            out.add((h + 12, m))
-
-    for m in re.finditer(r"(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)", low):
-        h, mi = int(m[1]) % 12, int(m[2] or 0)
-        out.add((h + (12 if m[3].startswith("p") else 0), mi))
-    for m in re.finditer(r"\b(\d{1,2})[:.](\d{2})\b(?!\s*[ap]\.?m)", low):
-        both(int(m[1]), int(m[2]))
-    if re.search(r"\b(noon|midday)\b", low):
-        out.add((12, 0))
-    if "midnight" in low:
-        out.add((0, 0))
-    toks = tokens(low)
-
-    def word_num(i: int) -> tuple[int | None, int]:
-        """A number written in words starting at token i: (value, tokens used)."""
-        if i >= len(toks):
-            return None, 0
-        t = toks[i]
-        if t.isdigit():
-            return int(t), 1
-        if t in TENS:
-            if i + 1 < len(toks) and toks[i + 1] in UNITS and UNITS[toks[i + 1]] < 10:
-                return TENS[t] + UNITS[toks[i + 1]], 2
-            return TENS[t], 1
-        if t in UNITS:
-            return UNITS[t], 1
-        return None, 0
-
-    for i in range(len(toks)):
-        h, n = word_num(i)
-        if h is None or not 1 <= h <= 12 or toks[i].isdigit():
-            continue
-        both(h, 0)  # "seven o'clock", "seven in the evening"
-        mi, _ = word_num(i + n)
-        if mi is not None and 0 < mi < 60 and not toks[i + n].isdigit():
-            both(h, mi)  # "seven forty-five"
-    for m in re.finditer(
-        r"(half|quarter|\w+(?: \w+)?) (past|to) (\w+)", low.replace("-", " ")
-    ):
-        hs = tokens(m[3])
-        h = (
-            int(hs[0])
-            if hs and hs[0].isdigit()
-            else UNITS.get(hs[0] if hs else "", None)
-        )
-        if h is None:
-            continue
-        mi = {"half": 30, "quarter": 15}.get(m[1])
-        if mi is None:
-            ns = numbers_in(m[1])
-            mi = int(max(ns)) if ns else None
-        if mi is None:
-            continue
-        if m[2] == "past":
-            both(h, mi)
-        else:
-            both((h - 1) % 12, 60 - mi)
-    return out
-
-
-def minutes_in(s: str) -> set[float]:
-    low = s.casefold()
-    nums = numbers_in(low)
-    out = {n for n in nums} | {n * 60 for n in nums}
-    if re.search(r"\b(an|one) hour\b", low):
-        out |= {60.0}
-    if "half" in low:
-        out |= {30.0, 90.0} if re.search(r"hour and a half", low) else {30.0}
-        out |= {n * 60 + 30 for n in nums}
-    return out
-
-
-def shares_in(s: str) -> set[float]:
-    low = s.casefold().replace("-", " ")
-    out = {
-        float(m[1]) / 100
-        for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:%|per ?cent)", low)
-    }
-    out |= {n for n in numbers_in(low) if 0 < n <= 1}
-    out |= {
-        float(m[1]) / float(m[2])
-        for m in re.finditer(r"(\d+) (?:in|out of) (\d+)", low)
-    }
-    for w, v in FRACTIONS.items():
-        if re.search(rf"\b{w}s?\b", low):
-            out.add(v)
-    return out
-
-
-def date_supported(d: dt.date, ev: str) -> bool:
-    low = ev.casefold()
-    nums = {int(n) for n in numbers_in(low) if n == int(n)}
-    nums |= {int(m) for m in re.findall(r"(\d{1,2})(?:st|nd|rd|th)\b", low)}
-    month = MONTH_WORDS[d.month - 1]
-    slash = re.search(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", low)
-    if slash:
-        y = int(slash[3]) + (2000 if len(slash[3]) == 2 else 0)
-        return (int(slash[1]), int(slash[2]), y) == (d.day, d.month, d.year)
-    iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", low)
-    if iso:
-        return dt.date(int(iso[1]), int(iso[2]), int(iso[3])) == d
-    has_month = month in low or re.search(rf"\b{month[:3]}\b", low)
-    return bool(has_month) and d.day in nums and d.year in nums
-
-
-def value_problems(spec: EventSpec) -> list[str]:
-    """Numbers, times and dates that their own evidence doesn't contain."""
-    out = []
-
-    def bad(name: str, v: Any, ev: str) -> None:
-        out.append(f"{name}: {canon(v)!r} is not in its evidence {ev!r}")
-
-    for name in ("gates_open", "start", "end"):
-        s = getattr(spec, name)
-        if s is None or s.source != Source.USER_TEXT:
-            continue
-        v = s.value
-        if isinstance(v, dt.time):
-            if (v.hour, v.minute) not in times_in(s.evidence):
-                bad(name, v, s.evidence)
-        elif not any(abs(v.minutes - m) < 0.5 for m in minutes_in(s.evidence)):
-            bad(name, v, s.evidence)
-    s = spec.expected_crowd
-    if s is not None and s.source == Source.USER_TEXT:
-        if s.value == "sellout":
-            if not re.search(r"sell|sold|full|capacity", s.evidence.casefold()):
-                bad("expected_crowd", s.value, s.evidence)
-        elif float(s.value) not in numbers_in(s.evidence):
-            bad("expected_crowd", s.value, s.evidence)
-    s = spec.arrival_modes
-    if s is not None and s.source == Source.USER_TEXT:
-        found = shares_in(s.evidence)
-        for mode, share in s.value.items():
-            if not any(abs(share - f) <= SHARE_TOL for f in found):
-                out.append(
-                    f"arrival_modes.{mode}: {share} is not in its evidence {s.evidence!r}"
-                )
-    s = spec.date
-    if s is not None and s.source == Source.USER_TEXT:
-        v, low = s.value, s.evidence.casefold()
-        if isinstance(v, dt.date):
-            if not date_supported(v, s.evidence):
-                bad("date", v, s.evidence)
-        elif v.day == "weekday":
-            if not re.search(rf"\b{v.weekday[:3]}", low):
-                bad("date", v, s.evidence)
-        elif v.day == "today":
-            if not re.search(r"today|tonight|this (morning|afternoon|evening)", low):
-                bad("date", v, s.evidence)
-        elif "tomorrow" not in low:
-            bad("date", v, s.evidence)
-    return out
-
-
 def walk_sourced(obj: Any, path: str = ""):
     if isinstance(obj, Sourced):
         yield path, obj
@@ -722,7 +482,8 @@ def run_case(
     places: Places | None,
     max_chars: int,
 ) -> dict[str, Any]:
-    ex = extract(case["text"], gen, max_chars)
+    caught: list[str] = []
+    ex = extract(case["text"], gen, max_chars, caught)
     res: dict[str, Any] = {
         "id": case["id"],
         "source": case["source"],
@@ -768,6 +529,7 @@ def run_case(
         "expected_questions": sorted(case["expected_questions"]),
         "placement": placement,
         "violations": violations,
+        "caught": caught,
     }
 
 
@@ -832,6 +594,7 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "violations": viol,
         "violations_total": sum(viol.values()),
+        "values_caught": sum(len(r.get("caught", [])) for r in scored),
         "latency_s_median": round(statistics.median(lat), 2) if lat else None,
         "latency_s_max": round(max(lat), 2) if lat else None,
         "calls": sum(r["calls"] for r in results),
@@ -878,6 +641,8 @@ def failures(
         for k, vs in r["violations"].items():
             for v in vs:
                 lines.append(f"{r['id']}: VIOLATION {k}: {v}")
+        for v in r.get("caught", []):
+            lines.append(f"{r['id']}: caught by intake's value check: {v}")
     return lines
 
 
@@ -960,6 +725,7 @@ def log_mlflow(meta: dict[str, Any], summ: dict[str, Any], out: Path) -> None:
                 "question_recall",
                 "question_precision",
                 "violations_total",
+                "values_caught",
                 "unavailable",
                 "scored",
             ):
@@ -989,7 +755,8 @@ def print_summary(summ: dict[str, Any]) -> None:
             f"places {fmt(s['placement_accuracy'])} "
             f"(gold {fmt(s['placement_gold_accuracy'])}, {s['places_scored']}) "
             f"q-recall {fmt(s['question_recall'])} q-prec {fmt(s['question_precision'])} "
-            f"violations {s['violations_total']} {s['violations']}"
+            f"violations {s['violations_total']} {s['violations']} "
+            f"caught {s['values_caught']}"
         )
     a = summ["all"]
     print("per field:", {f: fmt(v) for f, v in a["per_field"].items()})

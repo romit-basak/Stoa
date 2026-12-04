@@ -128,11 +128,13 @@ def test_a_field_that_should_be_empty_is_wrong_when_filled():
     ans = {
         "kind": sourced("afl", "AFL"),
         "venue": sourced({"mention": "the MCG", "kind": "venue"}, "the MCG"),
-        "start": sourced("19:25", "AFL"),  # a time the text never gives
+        "end": sourced("22:00", "AFL"),  # a time the text never gives
     }
-    r, _ = run(c, ans)
-    assert r["fields"]["start"] is False and r["fields"]["kind"] is True
-    assert any("start" in v for v in r["violations"]["value"])
+    r, _ = run(c, ans, ans)
+    # Intake's value check drops the invented end twice over, so it never reaches the user.
+    assert r["fields"]["end"] is True and r["fields"]["kind"] is True
+    assert not r["violations"]["value"]
+    assert any(v.startswith("end:") for v in r["caught"])
 
 
 @pytest.mark.parametrize(
@@ -156,16 +158,19 @@ def test_a_field_that_should_be_empty_is_wrong_when_filled():
         ),
     ],
 )
-def test_values_their_evidence_does_not_contain_are_violations(
+def test_values_their_evidence_does_not_contain_are_caught_and_asked_for(
     text, field, value, evidence
 ):
     c = case(text, {})
-    r, _ = run(c, {field: sourced(value, evidence)})
-    assert r["status"] == "ok"
-    assert r["violations"]["value"], r
+    ans = {field: sourced(value, evidence)}
+    r, gen = run(c, ans, ans)
+    assert r["status"] == "ok" and gen.log.calls == 2
+    assert not r["violations"]["value"], r
+    assert any(v.startswith(f"{field}:") for v in r["caught"])
+    assert field in r["questions"]
 
 
-def test_shares_worked_out_by_subtraction_are_flagged_and_partial_shares_must_be_asked():
+def test_shares_worked_out_by_subtraction_are_caught_and_partial_shares_are_asked():
     text = "Concert at Rod Laver Arena. About 30% by train and the rest by tram."
     c = case(text, {"kind": "concert", "arrival_modes": {"train": 0.3}})
     assert "arrival_modes" in c["expected_questions"]
@@ -175,22 +180,19 @@ def test_shares_worked_out_by_subtraction_are_flagged_and_partial_shares_must_be
             {"train": 0.3, "tram": 0.7}, "About 30% by train and the rest by tram"
         ),
     }
-    r, _ = run(c, ans)
-    assert r["fields"]["arrival_modes"] is False
-    assert [v for v in r["violations"]["value"] if "tram" in v]
+    r, _ = run(c, ans, ans)
+    assert not r["violations"]["value"]
+    assert [v for v in r["caught"] if "tram" in v]
+    assert "arrival_modes" in r["questions"]
 
 
-def test_numbers_and_times_in_words_are_found():
-    assert 85000 in ev.numbers_in("around eighty-five thousand people")
-    assert 60000 in ev.numbers_in("Expect 60k.")
-    assert 87043 in ev.numbers_in("expecting 87,043")
-    assert (19, 45) in ev.times_in("seven forty-five in the evening")
-    assert (12, 0) in ev.times_in("from noon")
-    assert (14, 10) in ev.times_in("Kick-off 2:10 pm") and (2, 10) not in ev.times_in(
-        "2:10 pm"
-    )
-    assert 90 in ev.minutes_in("an hour and a half before")
-    assert ev.shares_in("Half by train, a quarter by tram") >= {0.5, 0.25}
+def test_a_retry_that_fixes_the_value_is_scored_as_the_answer():
+    c = case(TEXT, {"start": "19:25"})
+    bad = {"start": sourced("09:25", "7:25pm start")}
+    good = {"start": sourced("19:25", "7:25pm start")}
+    r, gen = run(c, bad, good)
+    assert r["fields"]["start"] is True and gen.log.calls == 2
+    assert len(r["caught"]) == 1 and not r["violations"]["value"]
 
 
 GATE_CASE = {

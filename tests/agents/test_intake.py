@@ -94,3 +94,39 @@ def test_a_known_kind_gives_a_labelled_default_end_instead_of_a_question():
     )
     assert spec.end.source == "default"
     assert "What time does it finish?" not in questions(spec)
+
+
+UTC = "Kick-off is 10:00 UTC at Marvel."
+CONVERTED = {
+    "start": {"source": "user_text", "evidence": "10:00 UTC", "value": "21:00"}
+}
+VENUE = {
+    "venue": {
+        "source": "user_text",
+        "evidence": "Marvel",
+        "value": {"mention": "Marvel", "kind": "venue"},
+    }
+}
+
+
+def test_a_value_not_in_its_evidence_is_sent_back_with_the_reason():
+    fake = Fake(VENUE | CONVERTED, VENUE)
+    caught = []
+    ex = extract(UTC, fake, 2000, caught)
+    assert ex.start is None and ex.venue is not None
+    assert "never convert" in fake.prompts[1] and "'21:00'" in fake.prompts[1]
+    assert caught and caught[0].startswith("start:")
+
+
+def test_a_value_still_unsupported_after_the_retry_is_dropped_and_asked_for():
+    fake = Fake(VENUE | CONVERTED, VENUE | CONVERTED)
+    ex = extract(UTC, fake, 2000)
+    assert ex is not None and ex.start is None and ex.venue is not None
+    spec = with_defaults(EventSpec.from_extraction(ex, "melbourne", UTC))
+    assert "What time does it start?" in questions(spec)
+
+
+def test_a_failed_retry_keeps_the_answer_without_the_unsupported_value():
+    fake = Fake(VENUE | CONVERTED, ModelUnavailable("timeout"))
+    ex = extract(UTC, fake, 2000)
+    assert ex is not None and ex.start is None and ex.venue is not None

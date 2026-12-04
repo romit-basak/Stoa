@@ -132,7 +132,7 @@ One run of `gemini-3.5-flash` on Vertex AI (`configs/agents.yaml`, temperature 0
 | `hard` | 21 | 20 | 98.8% (161) | 100% (22) |
 | All | 126 | 124 | 97.8% (1,029) | 90.8% (164) |
 
-Against the team's criteria: field accuracy is 97.8%, above the 90% target. There are 2 grounding violations, so the zero-violation criterion is not met. Both are in the hard cases (below).
+Against the team's criteria: field accuracy is 97.8%, above the 90% target. There were 2 grounding violations, so the zero-violation criterion was not met. Both were in the hard cases (below). Intake now runs the same value check and drops such values; with it, none reach the user ("With intake's value check", below).
 
 - Field accuracy is 96.0% on fields that should be filled (505 of 526) and 99.6% on fields that should stay empty (501 of 503). Without the three cases where both answers were refused, it is 99.4%.
 - Per field: kind 96.0%, venue 97.6%, date 98.4%, gates open 100%, start 96.8%, end 99.2%, expected crowd 97.6%, arrival modes 96.8% (124 cases each); gates 92.3% (13), closures 100% (17); barriers, fan zones, rideshare and vendors 100% (1 or 2 each).
@@ -143,6 +143,18 @@ Against the team's criteria: field accuracy is 97.8%, above the 90% target. Ther
 - Calls: 159 of the 300 allowed (2 in a smoke test, 150 in the run, 7 in the rerun). Median latency per case 6.0 s, longest 64.4 s.
 - Tokens: 916,518 prompt, 29,497 output and 152,505 thinking. The prompt is about 6,000 tokens per call, most of it the JSON schema. At the Flash price in [build_plan.md](build_plan.md) ($0.75 in, $3.75 out per million, listed for a different Flash version) that is about $1.40. The Vertex price for `gemini-3.5-flash` wasn't checked.
 
+### With intake's value check, 4 December 2026
+
+The scorer's value check moved into `src/agents/value_check.py`, and `intake.extract` runs it on every answer. An answer with a number, time, share or date that its own evidence doesn't contain goes back once with the reasons and an instruction to copy values as written or leave them out. If the retry still has the value, or the retry fails, the answer is kept without that field, so the planner is asked for it. The scorer now counts the values the check caught separately from violations, which are the ones that would reach the user.
+
+Re-scored on the cached answers from the first run, with no new calls: **0 grounding violations**, and the check caught the 2 values above. Field accuracy is 97.9% (1,029 fields), placement 90.8%, question recall 98.9% and precision 96.7%. The retries the check asks for weren't cached, so in this re-score both fields were dropped and asked for.
+
+The two caught cases were then run live once more (1 call each, using the cached first answers):
+- `hard-004`: the retry kept train 0.3 and left tram out. The agent still doesn't ask for the rest of the shares (the `missing()` fault under "Code", below).
+- `hard-005`: the retry left the start out, and the agent asks for it, as the case expects.
+
+Calls so far: 161 of the 300 allowed.
+
 ### Failures by cause
 
 #### Grounding violations (model)
@@ -150,7 +162,7 @@ Against the team's criteria: field accuracy is 97.8%, above the 90% target. Ther
 - `hard-004`: "About 30% by train and the rest by tram" came back as train 0.3 and tram 0.7. The 0.7 is a subtraction the model must not do.
 - `hard-005`: "first bounce 09:30 UTC" came back as a start of 19:30, converted to Melbourne time. It should have been refused and asked for.
 
-Both passed the evidence check, because the quoted span is real. Only the scorer's value check caught them; the production code has no such check.
+Both passed the evidence check, because the quoted span is real. Only the scorer's value check caught them, because the production code had no such check. It has one now (next section).
 
 #### Arrival shares in the wrong form (model)
 
@@ -190,5 +202,5 @@ The model passed the traps on invented crowds (`hard-007` was unavailable; `hard
 - Intake only: one message, no follow-up turns or corrections, and no narration grounding, orchestrator or session store.
 - One run of one model at temperature 0. No repeat runs, so there is no spread; Flash-Lite and Gemma weren't compared.
 - Places are resolved with the case's venue as the confirmed anchor. The live tool (`find_places` in `src/agents/runtime.py`) passes no anchor yet, so gate queries there would do worse than here.
-- The value check that caught both violations is a text parser in the scorer. It accepts a time without am/pm as either half of the day and may miss some invented values; it found no false alarms on the gold answers.
+- The value check is a text parser, and intake and the scorer now share it, so the scorer's zero counts only what that parser can see. It accepts a time without am/pm as either half of the day, and it may miss some invented values. A value that is in its quote but misread shows up as a field error, not a violation. It raised no false alarms on the gold answers or on the 124 model answers.
 - The AFL texts are templates around real dates, times, venues and crowds. Gate times and arrival shares in them are made up for the test.

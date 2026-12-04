@@ -6,8 +6,13 @@ checks it:
 - the model may only use `source: user_text`: the schema it gets offers no other source, and
   EventExtraction refuses any other. Defaults, public data and map picks are filled in by code
   or the user, and a model allowed to write them could skip the evidence check;
+- every number, time and date must be one its evidence actually contains (src.agents.value_check):
+  a real quote beside a value the model worked out ("the rest by tram" with a share of 0.7,
+  "10:00 UTC" with a start of 21:00) is a computed number, which core rule 1 forbids;
 - a refused answer goes back once with the reasons. A second refusal, a timeout or an API
-  error returns None, and the caller shows the plain form instead.
+  error returns None, and the caller shows the plain form instead. The exception is an answer
+  whose only problem is an unsupported value: if the retry doesn't fix it, that answer is used
+  with those fields left empty, so the planner is asked for them (`questions`).
 
 The caller then builds the stored spec: `with_defaults(EventSpec.from_extraction(ex, site,
 text))` for the first message, `spec.merge(ex, text)` for later ones. `questions` asks for what
@@ -48,6 +53,7 @@ from src.agents.event_spec import (
     with_defaults,
 )
 from src.agents.fields import text_only_schema
+from src.agents.value_check import unsupported
 from src.features.common import load_features_config
 
 log = logging.getLogger(__name__)
@@ -88,6 +94,12 @@ QUESTIONS = {
 }
 
 
+VALUE_HINT = (
+    "Copy each value as the text writes it. If the text doesn't give a value in the form the "
+    "field needs, leave the field out: never convert, add up or work out a value."
+)
+
+
 class ModelUnavailable(Exception):
     """The model call failed (timeout, quota, server error): fall back to the form."""
 
@@ -112,28 +124,44 @@ def check(raw: str, text: str) -> EventExtraction:
     return ex
 
 
-def extract(text: str, generate: Generate, max_chars: int) -> EventExtraction | None:
-    """The model's reading of `text`, or None when the caller should show the form instead."""
+def extract(
+    text: str, generate: Generate, max_chars: int, caught: list[str] | None = None
+) -> EventExtraction | None:
+    """The model's reading of `text`, or None when the caller should show the form instead.
+
+    `caught`, when given, collects every unsupported value the check removed or sent back (the
+    evaluation counts them)."""
     if len(text) > max_chars:
         raise ValueError(
             f"the text is {len(text)} characters; the limit is {max_chars}"
         )
     refused = None
+    trimmed = None  # the last answer with its unsupported values left out
     for attempt in (1, 2):  # the first answer and one retry
         try:
             raw = generate(prompt(text, refused))
         except ModelUnavailable as e:
             log.warning("Gemini call failed: %s", e)
-            return None
+            return trimmed
         try:
-            return check(raw, text)
+            ex = check(raw, text)
         except ValueError as e:
             refused = str(e)
             # Field names only: the reasons quote the user's text, which stays out of the logs.
             log.info(
                 "answer %d refused (%d problems)", attempt, refused.count("\n") + 1
             )
-    return None
+            continue
+        bad = unsupported(ex)
+        if not bad:
+            return ex
+        reasons = [f"{name}: {why}" for name, whys in bad.items() for why in whys]
+        if caught is not None:
+            caught.extend(reasons)
+        trimmed = ex.model_copy(update=dict.fromkeys(bad))
+        refused = "\n".join(reasons + [VALUE_HINT])
+        log.info("answer %d has unsupported values in %s", attempt, sorted(bad))
+    return trimmed
 
 
 def questions(spec: EventSpec) -> list[str]:

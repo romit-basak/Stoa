@@ -166,14 +166,22 @@ def test_multi_city_dashboard_discovery_and_build(tmp_path: Path) -> None:
     assert 42.3 < by_id["neu_boston_event"]["map_center"][0] < 42.4
 
     html = outputs["html"].read_text(encoding="utf-8")
-    assert "dateInput" in html
-    assert "timeModeSel" in html
-    assert "btnRunLive" in html
     assert "/api-config.json" in html
+    assert "/agent/sessions" in html
+    assert "/map/segments" in html
+    assert "/map/places" in html
+    assert "/map/venues" in html
+    assert "/places/confirm" in html
+    assert "/annotations" in html
+    assert (
+        "Planning guidance: predicted passersby, not a crowd-safety assessment." in html
+    )
+    assert "Pick strength (required)" in html
+    assert "Direct Forecast (No LLM)" in html
+    assert "Footsteps" in html
+    assert "composer-box" in html
+    assert "backdrop-filter" in html
     assert "fitBounds" in html
-    assert "Hourly Forecast Playback" in html
-    assert "Search sensor name or segment ID" in html
-    assert "Play Simulation" not in html
 
 
 def test_build_dashboard_works_in_pure_live_api_mode_without_scenarios(

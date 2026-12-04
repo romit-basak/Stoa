@@ -25,6 +25,7 @@ on:
       - "src/models/**"
       - "!src/models/flow/figures.py" # only copies results into the docs
       - "!src/models/flow/transfer_nyc.py" # scores a trained model; trains nothing
+      - "!src/models/flow/nyc_*.py" # the NYC fixes study; refits locally, registers nothing
       - "!src/models/segmentation/**" # path segmentation; does not touch the flow model
       - "src/features/training_frame.py"
       - "src/features/schema.py"

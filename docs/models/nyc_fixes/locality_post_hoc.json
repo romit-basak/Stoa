@@ -1,0 +1,150 @@
+[
+  {
+    "protocol": "A",
+    "uncalibrated": 0.7149855979361962,
+    "borough_scale_from_selection": 0.7765821543972908,
+    "by_borough_uncalibrated": {
+      "Bronx": 0.8636738017763194,
+      "Brooklyn": 0.5983158545060207,
+      "Manhattan": 0.7258015641963523,
+      "Queens": 0.6750850361001942,
+      "Staten Isla": 1.135416329394153,
+      "Harlem River Bridges": 0.6402577859277977
+    },
+    "by_borough_calibrated": {
+      "Bronx": 0.6956485076950494,
+      "Brooklyn": 0.5265411976567252,
+      "Manhattan": 1.173136460623317,
+      "Queens": 0.7052099789248611,
+      "Staten Isla": 0.40784324075191153,
+      "Harlem River Bridges": 0.2622893582664972
+    },
+    "selection_scale_by_borough": {
+      "Bronx": -0.952610989185064,
+      "Brooklyn": -0.38606383601477545,
+      "Harlem River Bridges": 0.5013680706990299,
+      "Manhattan": -1.4120545794228143,
+      "Queens": -0.16081039180934453,
+      "Staten Isla": 1.0570573981402696
+    },
+    "report_offset_by_borough": {
+      "Bronx": -0.4418399355712451,
+      "Brooklyn": -0.23508482043226142,
+      "Harlem River Bridges": 0.6304687855526215,
+      "Manhattan": -0.29769774447578956,
+      "Queens": 0.1395964753798562,
+      "Staten Isla": 1.135416329394153
+    }
+  },
+  {
+    "protocol": "B",
+    "uncalibrated": 0.7328035846728295,
+    "borough_scale_from_selection": 0.823731811599446,
+    "by_borough_uncalibrated": {
+      "Bronx": 0.7551143639820951,
+      "Brooklyn": 0.5724995915345434,
+      "Manhattan": 0.7534074280671158,
+      "Queens": 0.6884029405259734,
+      "Staten Isla": 1.2360532377968139,
+      "Harlem River Bridges": 0.997467728235783
+    },
+    "by_borough_calibrated": {
+      "Bronx": 0.5883639268000617,
+      "Brooklyn": 0.5257836908901858,
+      "Manhattan": 1.2597403665944429,
+      "Queens": 0.7358180563088489,
+      "Staten Isla": 0.5473131803244068,
+      "Harlem River Bridges": 0.5523468091497507
+    },
+    "selection_scale_by_borough": {
+      "Bronx": -0.9699954351475961,
+      "Brooklyn": -0.2743383073729252,
+      "Harlem River Bridges": 0.49940210189009165,
+      "Manhattan": -1.3664970097293736,
+      "Queens": -0.16111910413514077,
+      "Staten Isla": 0.9692350275461741
+    },
+    "report_offset_by_borough": {
+      "Bronx": -0.6039442790100606,
+      "Brooklyn": -0.14371078224416473,
+      "Harlem River Bridges": 0.997467728235783,
+      "Manhattan": -0.17449055528523036,
+      "Queens": 0.13358391038018405,
+      "Staten Isla": 1.2360532377968139
+    }
+  },
+  {
+    "protocol": "post_hoc",
+    "uncalibrated": 0.701730278997886,
+    "borough_scale_from_selection": 0.7523925052306706,
+    "by_borough_uncalibrated": {
+      "Bronx": 0.7386692471578752,
+      "Brooklyn": 0.6027186980808429,
+      "Manhattan": 0.7320595603368628,
+      "Queens": 0.6722968058780915,
+      "Staten Isla": 0.9487066260881368,
+      "Harlem River Bridges": 0.7865472022679995
+    },
+    "by_borough_calibrated": {
+      "Bronx": 0.539670115637174,
+      "Brooklyn": 0.5325404110753555,
+      "Manhattan": 1.0977760731060902,
+      "Queens": 0.7097857043791955,
+      "Staten Isla": 0.511001605359531,
+      "Harlem River Bridges": 0.3644004452571441
+    },
+    "selection_scale_by_borough": {
+      "Bronx": -0.942402099070438,
+      "Brooklyn": -0.4148952450883672,
+      "Harlem River Bridges": 0.5113580921992723,
+      "Manhattan": -1.3417206592808373,
+      "Queens": -0.16431441346559506,
+      "Staten Isla": 0.711053877114135
+    },
+    "report_offset_by_borough": {
+      "Bronx": -0.576011645885871,
+      "Brooklyn": -0.22516919215274794,
+      "Harlem River Bridges": 0.7808589437431293,
+      "Manhattan": -0.309989522422299,
+      "Queens": 0.0615638505163098,
+      "Staten Isla": 0.9461451811896832
+    }
+  },
+  {
+    "protocol": "registered_v2",
+    "uncalibrated": 0.7460533209269561,
+    "borough_scale_from_selection": 0.8243322380757317,
+    "by_borough_uncalibrated": {
+      "Bronx": 0.8082198975663457,
+      "Brooklyn": 0.6240640742334506,
+      "Manhattan": 0.7196240341772306,
+      "Queens": 0.7261386202826925,
+      "Staten Isla": 1.2123946531065264,
+      "Harlem River Bridges": 0.9840872849310243
+    },
+    "by_borough_calibrated": {
+      "Bronx": 0.5868510874162853,
+      "Brooklyn": 0.5599911403047508,
+      "Manhattan": 1.2095311350215656,
+      "Queens": 0.7689390818474794,
+      "Staten Isla": 0.5750929840949939,
+      "Harlem River Bridges": 0.5242343946072667
+    },
+    "selection_scale_by_borough": {
+      "Bronx": -0.9886612176583236,
+      "Brooklyn": -0.33340003123851414,
+      "Harlem River Bridges": 0.49647094041044315,
+      "Manhattan": -1.4204442025056856,
+      "Queens": -0.17801902344164153,
+      "Staten Isla": 0.8980938531807943
+    },
+    "report_offset_by_borough": {
+      "Bronx": -0.6393906607224068,
+      "Brooklyn": -0.19449688414918181,
+      "Harlem River Bridges": 0.9837106325449548,
+      "Manhattan": -0.2584040580042715,
+      "Queens": 0.0805126749359255,
+      "Staten Isla": 1.2123946531065262
+    }
+  }
+]

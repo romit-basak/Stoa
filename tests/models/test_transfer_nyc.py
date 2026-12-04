@@ -150,3 +150,72 @@ def test_a_city_wide_scale_removes_a_constant_offset():
     assert s["spearman_mean"] == pytest.approx(1.0)
     cal = tn.calibrated(t, "predicted", 3, 20, np.random.default_rng(1))
     assert cal["median"] == pytest.approx(0.0, abs=1e-9)
+
+
+# --------------------------------------------------------------------------------------------
+# Selection and report halves
+# --------------------------------------------------------------------------------------------
+
+
+def _points(n_per: int = 6) -> pd.DataFrame:
+    rows, loc = [], 1
+    for b, x0 in [("A", 0.0), ("B", 50_000.0)]:
+        for i in range(n_per):
+            rows.append({"loc": loc, "borough": b, "x": x0 + 3_000.0 * i, "y": 0.0})
+            loc += 1
+    # Two close pairs: each pair must land in one half.
+    rows.append({"loc": loc, "borough": "A", "x": 100.0, "y": 0.0})
+    rows.append({"loc": loc + 1, "borough": "B", "x": 50_000.0 + 200.0, "y": 0.0})
+    return pd.DataFrame(rows)
+
+
+def test_split_keeps_close_locations_together_and_balances_boroughs():
+    p = _points()
+    s = tn.split_locations(p, seed=3, radius_m=1000)
+    half = s.set_index("loc")["half"]
+    assert half[1] == half[13]  # 100 m apart
+    assert half[7] == half[14]  # 200 m apart
+    for _, g in s.groupby("borough"):
+        n = g["half"].value_counts()
+        assert abs(n.get("selection", 0) - n.get("report", 0)) <= 2
+    # Deterministic for a seed.
+    assert s.equals(tn.split_locations(p.sample(frac=1, random_state=1), 3, 1000))
+
+
+def test_split_groups_never_straddle_halves():
+    s = tn.split_locations(_points(), seed=5, radius_m=1000)
+    assert (s.groupby("group")["half"].nunique() == 1).all()
+
+
+def test_report_half_needs_final():
+    cfg = {"split": {"selection": [1, 2], "report": [3]}}
+    assert tn.locations_in(cfg, "selection") == {1, 2}
+    for split in ("report", "all"):
+        with pytest.raises(PermissionError):
+            tn.locations_in(cfg, split)
+    assert tn.locations_in(cfg, "report", final=True) == {3}
+    assert tn.locations_in(cfg, "all", final=True) is None
+    with pytest.raises(ValueError):
+        tn.locations_in(cfg, "other")
+
+
+def test_configured_split_is_reproduced_and_disjoint():
+    """The halves in configs/transfer.yaml are what split_locations gives for its seed."""
+    cfg = tn.load_transfer_config()
+    sel, rep = set(cfg["split"]["selection"]), set(cfg["split"]["report"])
+    assert not sel & rep
+    path = tn.REPO_ROOT / "data" / "raw" / cfg["counts"]
+    if not path.exists():
+        pytest.skip("NYC counts not pulled")
+    g = gpd.read_file(path).to_crs(32618)
+    p = pd.DataFrame(
+        {
+            "loc": g["loc"].astype(int),
+            "borough": g["borough"],
+            "x": g.geometry.x,
+            "y": g.geometry.y,
+        }
+    )
+    s = tn.split_locations(p, cfg["split"]["seed"], cfg["split"]["group_radius_m"])
+    assert set(s.loc[s["half"].eq("selection"), "loc"]) == sel
+    assert set(s.loc[s["half"].eq("report"), "loc"]) == rep

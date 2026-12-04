@@ -1,0 +1,261 @@
+# Candidate fixes for the NYC transfer test (src/models/flow/nyc_fixes.py,
+# docs/models/nyc_fixes.md). Each is the portable LightGBM model (configs/models.yaml, tuned
+# portable parameters) with the listed changes; fixes are cumulative, so each candidate lists
+# everything it keeps from its parent. Rules for keeping a fix: configs/transfer.yaml, fixes.
+#
+# Fields: parent; description; relative (feature groups turned into percentiles within the
+# segment's own city: network, amenity); drop (features left out); extras (extra segment
+# feature sets from src/models/flow/nyc_extras.py); monotone (feature prefix -> +1 or -1);
+# weights (row weights: shift:<spec>); protocols (the chains it belongs to, A and/or B); kind
+# (restrict or add, for protocol A's rule).
+candidates:
+  baseline:
+    description: The portable model as registered (v2 parameters), refitted in this harness.
+
+  # Fix 1: network and amenity features as percentiles within their own city
+  # (CLAUDE.md, "Shape vs. scale").
+  relative:
+    parent: baseline
+    description: Network metrics, node degree and amenity counts as within-city percentiles.
+    relative: [network, amenity]
+    kind: restrict
+    protocols: [A, B]
+    # Decided 29 November 2026 (decisions.csv): kept by A (Melbourne unchanged within 0.01),
+    # dropped by B (selection-half rank correlation 0.37 to 0.21). The chains split here.
+
+  # Fix 2: feature shift (configs/transfer.yaml, fixes.shift). The diagnosis of each chain's
+  # current model (shift_relative.csv, shift_baseline.csv) found tram_stop_dist_m almost
+  # perfectly separates the cities (NYC has none). It is merged into bus_stop_dist_m (the
+  # merged distance has shift 0.17, so it stays) and dropped; then the features with shift
+  # >= 0.5 and under 1% of mean |SHAP| are dropped.
+  shift_a:
+    parent: relative
+    protocols: [A]
+    kind: restrict
+    description: Tram stops merged into on-street stops; 4 shifted, little-used amenity percentiles dropped.
+    relative: [network, amenity]
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  shift_b:
+    parent: baseline
+    protocols: [B]
+    kind: restrict
+    description: Tram stops merged into on-street stops; angular integration, long-radius depth and reach, fountains and toilets dropped.
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m, poi_drinking_water_400, ang_integration_1600, ang_integration_800,
+           ang_integration_400, poi_toilets_400, ang_total_depth_1600, met_reach_1600,
+           poi_drinking_water_200]
+    # Decided (decisions.csv): shift_a kept by A (precincts 1.099 to 1.079), shift_b dropped by
+    # B (selection rank correlation 0.37 to -0.06).
+
+  # Diagnostic only (no protocol): the tram rework alone on the baseline, to see whether the
+  # rework or the drops make the NYC ranking collapse in shift_a and shift_b.
+  diag_rework_only:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. Baseline with only the tram rework (no drops).
+    extras: [onstreet_stop]
+    drop: [tram_stop_dist_m]
+
+  # Fix 3: features that carry scale across cities, one source at a time, cumulative per chain.
+  # GTFS frequency was skipped (MTA's terms are unclear, docs/data_licenses.md); OSM route
+  # relations stand in for it.
+  routes_a:
+    parent: shift_a
+    protocols: [A]
+    kind: add
+    description: Plus distinct transit routes stopping nearby (OSM route relations).
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  routes_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus distinct transit routes stopping nearby (OSM route relations).
+    extras: [osm_routes]
+    # Decided: routes_a kept by A (precincts 1.079 to 1.014), routes_b dropped by B (selection
+    # rank correlation 0.37 to 0.13). diag_rework_only: the tram rework alone takes the
+    # selection rank correlation from 0.37 to 0.17.
+
+  ghsl_a:
+    parent: routes_a
+    protocols: [A]
+    kind: add
+    description: Plus GHSL residents and built-up volume (total and non-residential) within 250, 500 and 1000 m.
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  ghsl_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus GHSL residents and built-up volume (total and non-residential) within 250, 500 and 1000 m.
+    extras: [ghsl]
+    # Decided: ghsl_a kept by A (precincts 1.014 to 0.977), ghsl_b dropped by B (selection rank
+    # correlation 0.37 to 0.06).
+
+  floor_a:
+    parent: ghsl_a
+    protocols: [A]
+    kind: add
+    description: Plus OSM floor area (footprints times floors) within 200 and 400 m.
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl, floor_area]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+  floor_b:
+    parent: baseline
+    protocols: [B]
+    kind: add
+    description: Plus OSM floor area (footprints times floors) within 200 and 400 m.
+    extras: [floor_area]
+    # Decided: floor_a dropped by A (log_mae_cv up 0.020), floor_b dropped by B (selection rank
+    # correlation 0.37 to 0.15).
+
+  # Fix 4: monotone constraints. Closer stops and more routes, more shops and cafes, and more
+  # built-up volume never lower the prediction.
+  monotone_a:
+    parent: ghsl_a
+    protocols: [A]
+    kind: restrict
+    description: Monotone constraints on transit (stop distances down, routes up), retail and food (up) and built-up volume (up).
+    relative: [network, amenity]
+    extras: [onstreet_stop, osm_routes, ghsl]
+    drop: [tram_stop_dist_m, poi_worship_100, poi_education_100, poi_toilets_100,
+           poi_culture_entertainment_100]
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, routes_: 1, poi_retail_: 1,
+               poi_food_drink_: 1, ghsl_builtv: 1}
+  monotone_b:
+    parent: baseline
+    protocols: [B]
+    kind: restrict
+    description: Monotone constraints on transit (stop distances down), retail and food (up).
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, tram_stop_dist_m: -1,
+               poi_retail_: 1, poi_food_drink_: 1}
+  # Diagnostic only: GHSL with the same constraints on the baseline, to test whether the
+  # constraints let built-up volume carry NYC's scale.
+  diag_ghsl_monotone:
+    parent: ghsl_b
+    protocols: []
+    description: Diagnostic. Baseline plus GHSL, with monotone constraints on transit, retail, food and built-up volume.
+    extras: [ghsl]
+    monotone: {bus_stop_dist_m: -1, rail_station_dist_m: -1, tram_stop_dist_m: -1,
+               poi_retail_: 1, poi_food_drink_: 1, ghsl_builtv: 1}
+
+  # Noise checks (no protocol): the baseline refitted with other seeds (training samples and
+  # model), to show how much the scores move with no change to the model at all.
+  diag_baseline_seed2:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. The baseline with seed 2.
+    seed: 2
+  diag_baseline_seed3:
+    parent: baseline
+    protocols: []
+    description: Diagnostic. The baseline with seed 3.
+    seed: 3
+    # Decided: monotone_a kept by A (precincts 0.977 to 0.920; selection rank correlation back
+    # to 0.28), monotone_b dropped by B (Melbourne much better, but NYC gains of +0.006 rank
+    # and -0.011 calibrated error are under the thresholds). diag_ghsl_monotone reaches 0.51
+    # and 0.713 on the selection half: GHSL helps once constrained, which the one-at-a-time
+    # rule can't find.
+
+  # Seed checks of the two models that matter (no protocol), decided after the baseline's seed
+  # checks showed seed noise larger than the decision thresholds.
+  diag_monotone_a_seed2:
+    parent: monotone_a
+    protocols: []
+    kind: restrict
+    description: Diagnostic. monotone_a with seed 2.
+    relative:
+    - network
+    - amenity
+    extras:
+    - onstreet_stop
+    - osm_routes
+    - ghsl
+    drop:
+    - tram_stop_dist_m
+    - poi_worship_100
+    - poi_education_100
+    - poi_toilets_100
+    - poi_culture_entertainment_100
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      routes_: 1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 2
+  diag_monotone_a_seed3:
+    parent: monotone_a
+    protocols: []
+    kind: restrict
+    description: Diagnostic. monotone_a with seed 3.
+    relative:
+    - network
+    - amenity
+    extras:
+    - onstreet_stop
+    - osm_routes
+    - ghsl
+    drop:
+    - tram_stop_dist_m
+    - poi_worship_100
+    - poi_education_100
+    - poi_toilets_100
+    - poi_culture_entertainment_100
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      routes_: 1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 3
+  diag_ghsl_monotone_seed2:
+    parent: diag_ghsl_monotone
+    protocols: []
+    description: Diagnostic. diag_ghsl_monotone with seed 2.
+    extras:
+    - ghsl
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      tram_stop_dist_m: -1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 2
+  diag_ghsl_monotone_seed3:
+    parent: diag_ghsl_monotone
+    protocols: []
+    description: Diagnostic. diag_ghsl_monotone with seed 3.
+    extras:
+    - ghsl
+    monotone:
+      bus_stop_dist_m: -1
+      rail_station_dist_m: -1
+      tram_stop_dist_m: -1
+      poi_retail_: 1
+      poi_food_drink_: 1
+      ghsl_builtv: 1
+    seed: 3
+
+# Final choices, fixed on 29 November 2026 before the report half was scored:
+# - protocol A: monotone_a (relative, shift_a, routes_a, ghsl_a, monotone_a kept; floor_a
+#   dropped); fix 5 is reported as calibration curves on the report half.
+# - protocol B: baseline (every fix dropped, fix 5 included: tiered scales scored 0.765 against
+#   0.746 for one city-wide scale over random halves of the selection half,
+#   tiers_selection_baseline.json); calibrated with one city-wide scale fitted on every
+#   selection-half street location.
+# - post hoc, outside both protocols: diag_ghsl_monotone, the best selection-half candidate.
+# Disclosure: a dry run of the final scoring (with the report half swapped for the selection
+# half) still read the registered v2 model's saved totals for every location, so its
+# report-half numbers were seen before this point. No choice above depends on them.
+final: {A: monotone_a, B: baseline, B_tiers: false, post_hoc: [diag_ghsl_monotone]}

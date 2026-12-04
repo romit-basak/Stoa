@@ -1,0 +1,10 @@
+{
+  "spec": "relative",
+  "importance_from": "relative",
+  "classifier_auc_grouped_cv": 1.0,
+  "segments": {
+    "melbourne": 15949,
+    "nyc": 26074
+  },
+  "radius_m": 200.0
+}

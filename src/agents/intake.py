@@ -144,6 +144,13 @@ def questions(spec: EventSpec) -> list[str]:
 def gemini(cfg: dict[str, Any]) -> Generate:
     """`generate` backed by Gemini structured output on Vertex AI; cfg is configs/agents.yaml's
     `llm`. STOA_GCP_PROJECT overrides the configured project."""
+    call = gemini_call(cfg)
+    return lambda p: call(p)[0]
+
+
+def gemini_call(cfg: dict[str, Any]) -> Callable[[str], tuple[str, dict[str, int]]]:
+    """Like `gemini`, but each call also returns the response's token counts (the evaluation,
+    src/agents/eval_intake.py, logs them)."""
     import httpx2  # google-genai's HTTP client (not httpx): timeouts raise its errors
     from google import genai
     from google.auth import exceptions as auth_errors
@@ -166,16 +173,29 @@ def gemini(cfg: dict[str, Any]) -> Generate:
         http_options=types.HttpOptions(timeout=int(cfg["timeout_s"] * 1000)),
     )
 
-    def generate(p: str) -> str:
+    def call(p: str) -> tuple[str, dict[str, int]]:
         try:
             r = client.models.generate_content(
                 model=cfg["model"], contents=p, config=config
             )
         except (errors.APIError, httpx2.HTTPError, auth_errors.GoogleAuthError) as e:
             raise ModelUnavailable(str(e)) from e
-        return r.text or ""  # a blocked or empty answer fails the check and is retried
+        meta = r.usage_metadata
+        usage = {
+            k: getattr(meta, k, 0) or 0
+            for k in (
+                "prompt_token_count",
+                "candidates_token_count",
+                "thoughts_token_count",
+                "total_token_count",
+            )
+        }
+        return (
+            r.text or "",
+            usage,
+        )  # a blocked or empty answer fails the check and is retried
 
-    return generate
+    return call
 
 
 def main() -> None:

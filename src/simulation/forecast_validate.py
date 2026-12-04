@@ -715,6 +715,57 @@ def run(
             ),
         }
 
+    def unit_shares(row, way, base_rest, parts, stems):
+        """Each route's share of a crowd of 1 for one game's train shares (`row`)."""
+        u = (1 - row[f"train_{way}"]) * base_rest
+        if "train" in parts["by_mode"]:
+            # Train riders by rule: the share at the access points the rule picked.
+            u = u + row[f"train_{way}"] * parts["by_mode"]["train"]
+        for name in stems:
+            u = u + row[f"train_{way}"] * row[f"split_{way}:{name}"] * parts["at"][name]
+        return u
+
+    def unit_profile(row, rest, parts, crowd=1e4, before_min=240, after_min=480):
+        """Walkers per sensor and minute relative to the start, for a crowd of `crowd`
+        with the train shares in `row`: the forecast mode as a prior for other models.
+        Flows are linear in the crowd and move with the start, so one profile serves
+        every game with the same shares."""
+        cfg = parts["cfg"]
+        rest_units = sum(rest[m] * parts["by_mode"][m] for m in rest)
+        stems = vcfg["measured_shares"].get("stations", {})
+        stems = stems if access_rule == "measured" else {}
+        start = pd.Timestamp("2024-05-04 19:00", tz=tz)
+        plan = fc.EventPlan(
+            crowd=crowd,
+            gate_nodes=gate_nodes,
+            shares={"walk": 1.0},
+            gates_open=start - pd.Timedelta(minutes=parts["gates_open"]),
+            start=start,
+            end=start + pd.Timedelta(hours=vcfg["game_hours"]),
+        )
+        blocks = pd.date_range(
+            start - pd.Timedelta(minutes=before_min),
+            start + pd.Timedelta(minutes=after_min),
+            freq="1min",
+            inclusive="left",
+        )
+        parts_out = []
+        for way, cdf, t0, sign in (
+            ("in", fc.arrival_cdf(plan, cfg["arrival"]), plan.gates_open, -1),
+            ("out", fc.departure_cdf(cfg["departure"]), plan.end, +1),
+        ):
+            n = unit_shares(row, way, rest_units, parts, stems) * crowd
+            f = fc.flows(parts["routes"], n, cdf, t0, blocks, 1, cfg["speed_mps"], sign)
+            parts_out.append(f.assign(way=way))
+        out = pd.concat(parts_out)
+        out["location_id"] = (
+            out["segment_id"]
+            .str.removeprefix("sensor:")
+            .astype(sensors["location_id"].dtype)
+        )
+        out["minute"] = ((out["block"] - start).dt.total_seconds() // 60).astype(int)
+        return out[["location_id", "way", "minute", "walkers"]]
+
     def score_measured(sh, decay, gates_open, alpha, rest=None, parts=None):
         """Train walkers per game from its measured train share and station split; the
         rest of the crowd by tram and on foot in the ratio `rest` (mode -> share of the
@@ -726,19 +777,7 @@ def run(
         stems = mcfg.get("stations", {}) if access_rule == "measured" else {}
 
         def unit(gi, way):
-            row = sh.iloc[gi]
-            u = (1 - row[f"train_{way}"]) * base_rest
-            if "train" in parts["by_mode"]:
-                # Train riders by rule: the share at the access points the rule picked.
-                u = u + row[f"train_{way}"] * parts["by_mode"]["train"]
-            for name in stems:
-                u = (
-                    u
-                    + row[f"train_{way}"]
-                    * row[f"split_{way}:{name}"]
-                    * parts["at"][name]
-                )
-            return u
+            return unit_shares(sh.iloc[gi], way, base_rest, parts, stems)
 
         return evaluate(
             parts["routes"],
@@ -784,6 +823,7 @@ def run(
             model.label,
             len(sensors),
             s,
+            unit_profile,
         )
     if shares_mode == "fit_split":
         return split_run(
@@ -1163,6 +1203,7 @@ def frozen_run(
     label,
     n_sensors,
     s,
+    unit_profile=None,
 ) -> dict[str, Any]:
     """Marvel's chosen settings, unchanged, at the venue in `vcfg`, once per route seed.
 
@@ -1170,7 +1211,10 @@ def frozen_run(
     the venue's `train_access`: with `measured`, each game's measured share and station split
     (the median where it has none); otherwise `frozen.train_share` for every game, at the
     stations the rule picks. Only the scale is fitted (on the games before the split), and
-    the pass rule is applied to the means over the seeds.
+    the pass rule is applied to the means over the seeds. With `unit_profile`, also writes
+    unit_profile.parquet: walkers per 10,000 attendees per sensor and minute from the start,
+    at the median of the games' train shares, per seed (src/simulation/event_excess.py uses
+    it as a prior).
     """
     fz = vcfg["frozen"]
     access = vcfg.get("train_access", "measured")
@@ -1186,12 +1230,15 @@ def frozen_run(
         )
     ch = vcfg["chosen"]
     setting = (ch["distance_decay_m"], ch["gates_open_minutes"], ch["route_alpha"])
-    rows, hours, access_rows = [], {}, []
+    rows, hours, access_rows, profiles = [], {}, [], []
+    typical = sh.median(numeric_only=True)
     for seed in fz["seeds"]:
         parts = measured_parts(*setting, seed=seed)
         t, k, before = score_measured(sh, *setting, rest=fz["rest"], parts=parts)
         hours[seed] = t
         access_rows.append(parts["access"].assign(seed=seed))
+        if unit_profile is not None:
+            profiles.append(unit_profile(typical, fz["rest"], parts).assign(seed=seed))
         rows.append(
             {
                 "seed": seed,
@@ -1226,6 +1273,8 @@ def frozen_run(
     sensors_all.to_csv(dest / "by_sensor_all.csv")
     sensors_after.to_csv(dest / "by_sensor_after.csv")
     pd.concat(access_rows).to_csv(dest / "access.csv", index=False)
+    if profiles:
+        pd.concat(profiles).to_parquet(dest / "unit_profile.parquet", index=False)
     pd.concat(h.assign(seed=k) for k, h in hours.items()).to_parquet(
         dest / "hours.parquet", index=False
     )

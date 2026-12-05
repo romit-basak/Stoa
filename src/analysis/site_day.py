@@ -8,7 +8,8 @@ hours of the day with the flow model, from the site's built tables and the archi
 (src/api/features.py builds the features exactly as the API does). It writes:
 - `hourly.parquet`: segment_id, day, hour, predicted, lower, upper;
 - `top_segments.csv`: the busiest segments by daily total, with their street name (a
-  sidewalk takes the name of the nearest named road within 25 m);
+  sidewalk takes the name of the nearest named road within 25 m), and the 80% interval of
+  each segment's peak hour;
 - `hourly_totals.csv`: the site's summed prediction by hour, and the night-to-peak ratio;
 - `gated_ranks.csv`: for each gated station, the Spearman rank correlation between the
   predicted flow on segments near its entrance and MBTA gated entries, hour by hour, on the
@@ -18,6 +19,11 @@ hours of the day with the flow model, from the site's built tables and the archi
 
 Numbers come from the model (CLAUDE.md core rule 1). At a site with no counts they are an
 unvalidated transfer, and the model has never seen class-change surges.
+
+Intervals are reported per hour only. Summing hourly 10% and 90% bounds over a day, or over
+segments, doesn't give an 80% interval for the sum: it assumes every hour misses on the same
+side at once. So the daily and site totals carry the prediction alone, and a top segment
+shows its peak hour's bounds.
 """
 
 from __future__ import annotations
@@ -144,7 +150,7 @@ def top_segments(
         hourly = hourly[hourly["segment_id"].isin(keep)]
     rows = []
     for day, g in hourly.groupby("day"):
-        tot = g.groupby("segment_id")[["predicted", "lower", "upper"]].sum()
+        tot = g.groupby("segment_id")[["predicted"]].sum()
         peak = g.loc[g.groupby("segment_id")["predicted"].idxmax()].set_index(
             "segment_id"
         )
@@ -160,9 +166,10 @@ def top_segments(
                     "footway": info.at[seg, "footway"],
                     "length_m": round(float(info.at[seg, "length_m"]), 1),
                     "daily_predicted": round(float(r["predicted"])),
-                    "daily_lower": round(float(r["lower"])),
-                    "daily_upper": round(float(r["upper"])),
                     "peak_hour": int(peak.at[seg, "hour"]),
+                    "peak_predicted": round(float(peak.at[seg, "predicted"])),
+                    "peak_lower": round(float(peak.at[seg, "lower"])),
+                    "peak_upper": round(float(peak.at[seg, "upper"])),
                 }
             )
     return pd.DataFrame(rows)
@@ -232,11 +239,8 @@ def plausibility(
 
 
 def hourly_totals(hourly: pd.DataFrame, night_hours: list[int]) -> pd.DataFrame:
-    tot = (
-        hourly.groupby(["day", "hour"])[["predicted", "lower", "upper"]]
-        .sum()
-        .reset_index()
-    )
+    """The site's summed prediction by hour. Bounds aren't summed (see the module notes)."""
+    tot = hourly.groupby(["day", "hour"])[["predicted"]].sum().reset_index()
     peak = tot.groupby("day")["predicted"].transform("max")
     tot["share_of_peak"] = tot["predicted"] / peak
     tot["is_night"] = tot["hour"].isin(night_hours)

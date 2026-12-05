@@ -48,6 +48,27 @@ def test_hourly_totals_mark_night_hours_against_the_peak():
     tot = sd.hourly_totals(hourly, [3])
     assert list(tot["share_of_peak"]) == [0.02, 1.0]
     assert list(tot["is_night"]) == [True, False]
+    # Summed hourly bounds aren't an 80% interval for the total, so none are reported.
+    assert not {"lower", "upper"} & set(tot.columns)
+
+
+def test_top_segments_give_the_daily_total_and_the_peak_hours_bounds():
+    hourly = pd.DataFrame(
+        {
+            "day": "2026-09-15",
+            "segment_id": ["a", "a", "a", "b", "b", "b"],
+            "hour": [3, 8, 17, 3, 8, 17],
+            "predicted": [2.0, 40.0, 60.0, 1.0, 10.0, 20.0],
+            "lower": [0.0, 20.0, 30.0, 0.0, 5.0, 8.0],
+            "upper": [30.0, 90.0, 150.0, 20.0, 25.0, 45.0],
+        }
+    )
+    top = sd.top_segments(hourly, edges(), 2)
+    a = top.set_index("segment_id").loc["a"]
+    assert list(top["segment_id"]) == ["a", "b"]
+    assert a["daily_predicted"] == 102 and a["peak_hour"] == 17
+    assert (a["peak_predicted"], a["peak_lower"], a["peak_upper"]) == (60, 30, 150)
+    assert not {"daily_lower", "daily_upper"} & set(top.columns)
 
 
 def test_gated_profile_is_the_median_per_hour_and_day_type():

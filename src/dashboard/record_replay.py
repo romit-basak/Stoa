@@ -187,7 +187,9 @@ def run_script(
         counts[fname] = n
         if n > 1:
             fname = fname[: -len(".json")] + f".{n}.json"
-        (out_dir / fname).write_text(json.dumps(data, indent=1), encoding="utf-8")
+        (out_dir / fname).write_text(
+            json.dumps(data, separators=(",", ":")), encoding="utf-8"
+        )
         files.append(fname)
         print(f"{status} {method} {path} -> {fname}", flush=True)
 

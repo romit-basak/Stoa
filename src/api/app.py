@@ -209,10 +209,13 @@ def example_segment(tables: SiteTables) -> str | None:
     one OSM extract: a pinned ID would break deploys after an extract refresh.
     """
     st = tables.steepness
-    if st is None or st.empty:
-        return None
-    sensors = st.index[st["place_source"] == "sensor"]
-    return str(min(sensors)) if len(sensors) else str(min(st.index))
+    if st is not None and not st.empty:
+        sensors = st.index[st["place_source"] == "sensor"]
+        return str(min(sensors)) if len(sensors) else str(min(st.index))
+    # A site with no count sensors and no steepness survey (any site but the training
+    # site): any served segment will do for a smoke test.
+    segs = getattr(tables, "segments", None)
+    return str(min(segs.index)) if segs is not None and len(segs) else None
 
 
 def create_app(

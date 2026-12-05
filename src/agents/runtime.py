@@ -56,7 +56,7 @@ class FlowRuntime:
         weather: Any = None,
     ) -> None:
         """From tables and a model already loaded (the API's). `weather`, if given, is the
-        API's ForecastWeather; without it, past days use the archive (as replays do)."""
+        API's ForecastWeather; without it, the runtime makes its own."""
         self.tables = tables
         self.site = tables.site
         self.variant = variant
@@ -68,7 +68,7 @@ class FlowRuntime:
             columns=["segment_id", "name", "highway"],
         ).set_index("segment_id")
         self._gaz: gpd.GeoDataFrame | None = None
-        self._weather: dict[dt.date, pd.DataFrame] = {}
+        self._past: pd.DataFrame | None = None
         from src.agents.event_spec import agents_config
 
         ccfg = agents_config().get("closures", {})
@@ -116,16 +116,34 @@ class FlowRuntime:
         return f"{name} ({kind})" if name else f"unnamed {kind} {segment_id}"
 
     def _weather_for(self, hours: list[pd.Timestamp]) -> pd.DataFrame:
+        """Weather covering the hours: the forecast for the last 92 days and the next 16,
+        else the archive the release holds (src.api.weather.covering). Hours neither covers
+        raise BadHours (a ValueError), which the tools and routes report; they are never
+        predicted with the weather missing."""
         from src.api.features import localize
-        from src.simulation.forecast_run import weather_for
+        from src.api.weather import ForecastWeather, covering
 
-        day = hours[0].date()
-        if self._forecast is not None and day >= dt.date.today():
-            times = localize(hours, self.tables.timezone)
-            return self._forecast.for_hours(times["ts_utc"])
-        if day not in self._weather:
-            self._weather[day] = weather_for(self.tables, day)
-        return self._weather[day]
+        if self._forecast is None:  # outside the API (scripts, replays)
+            self._forecast = ForecastWeather(
+                self.tables.data_cfg, self.site, interval_vars=self._interval_vars
+            )
+        times = localize(hours, self.tables.timezone)
+        return covering(
+            times["ts_utc"], self._forecast, self._archive, self._interval_vars
+        )
+
+    @property
+    def _interval_vars(self) -> list[str]:
+        return self.tables.fcfg["counts_hourly"]["weather_interval_vars"]
+
+    def _archive(self) -> pd.DataFrame:
+        """The release's past weather, read once (it never changes in an image)."""
+        from src.api.weather import read_archive
+
+        if self._past is None:
+            folder = REPO_ROOT / self.tables.data_cfg["raw_dir"] / "weather"
+            self._past = read_archive(folder, self.site)
+        return self._past
 
     def edited_tables(self, edits: Sequence[NetworkEdit]) -> Any:
         """The closure engine's tables for an edit list, cached (the recompute takes ~35 s).

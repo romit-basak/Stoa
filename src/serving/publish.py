@@ -18,11 +18,18 @@ release from the registry and the feature tables, and puts it in the bucket:
 
 The release name is the champion versions plus a hash of the tables
 (`rich-v3_portable-v3_t1a2b3c4d`), so publishing twice is a no-op, and a new champion or a
-refreshed table makes a new release. Each model is loaded and checked against the columns the
-API builds before anything is uploaded (src/api/model.py), so a model the API can't serve is
-never published. After CURRENT moves, .github/workflows/deploy-api.yml builds the image and
-deploys it: straight away when STOA_GITHUB_DISPATCH_TOKEN is set (a workflow_dispatch of
-deploy-api.yml naming the release), else at its next scheduled check.
+refreshed table makes a new release. The past weather is published but left out of the hash:
+the weather ingest re-downloads the current year on every run, so hashing it would make a new
+release, and a redeploy, after every retrain even when nothing the model reads had changed.
+The API uses the forecast for the last 92 days (src/api/weather.py, `covering`), so the
+archive only serves older days, which a refresh doesn't change. A release carries the archive
+as it was when the release was first built, and release.json records where it ends.
+
+Each model is loaded and checked against the columns the API builds before anything is
+uploaded (src/api/model.py), so a model the API can't serve is never published. After CURRENT
+moves, .github/workflows/deploy-api.yml builds the image and deploys it: straight away when
+STOA_GITHUB_DISPATCH_TOKEN is set (a workflow_dispatch of deploy-api.yml naming the release),
+else at its next scheduled check.
 
 Needs MLFLOW_TRACKING_URI and the bucket key (GOOGLE_APPLICATION_CREDENTIALS), as stoa_train's
 other tasks do.
@@ -55,35 +62,146 @@ BRANCH = "main"
 MARKER = "COMPLETE"
 
 
-def table_paths(site: str) -> list[Path]:
-    """The data files src/api/features.py reads at startup, relative to the repo.
+def viewshed_paths(site: str) -> tuple[list[Path], list[Path]]:
+    """(area files, the site's direction splits) for POST /storefronts/compare.
 
-    Configs (calendars, events log) are code and travel with the image's source; these are
-    the DVC-tracked tables. A file the API treats as optional (shade, venue distances, AFL
-    attendance) is published when present.
+    The area is `serving.<site>` in configs/viewshed.yaml; a site without one has none.
+    The API reads only these: the eye points and eye links stay out of the release.
+    """
+    from src.viewshed.surface import viewshed_config
+
+    cfg = viewshed_config()
+    area = cfg.get("serving", {}).get(site)
+    if area is None:
+        return [], []
+    base = Path(cfg["links"]["out_dir"])
+    files = ["face_points.parquet", "visibility_links.parquet", "links_meta.json"]
+    return [base / area / f for f in files], [base / site / "direction_splits.parquet"]
+
+
+def table_paths(site: str) -> list[Path]:
+    """The data files the API reads, relative to the repo.
+
+    Configs (calendars, events log, agent settings) are code and travel with the image's
+    source; these are the data files. Required:
+    - the tables src/api/features.py reads at startup;
+    - the graph and the OSM layers the agent routes read (src/agents/runtime.py, the
+      scenario engine in src/scenarios/closures.py, the gazetteer and the walker forecast),
+      including the build's venue outlines and transit lines (src/features/osm_tables.py),
+      so the image needs no OSM extract.
+
+    Optional, published when present:
+    - shade, venue distances and AFL attendance;
+    - the gazetteer (the agent builds it from the layers above when it's missing);
+    - the CLUE jobs and business points (`surroundings.sites.<site>`). Without them a
+      closure leaves the rich model's job and business counts as they were;
+    - the past weather, for agent runs on days the forecast doesn't cover;
+    - the storefront visibility tables (`viewshed_paths`), which aren't DVC-tracked:
+      `sync_viewshed` fetches them from the bucket first.
     """
     from src.features.common import load_features_config
 
     data_cfg, fcfg = load_config(), load_features_config()
     feats = Path(fcfg["processed_dir"]) / "features" / site
+    osm = Path(fcfg["interim_dir"]) / "osm" / site
     raw = Path(data_cfg["raw_dir"])
     required = [
         feats / "osm_segment_features.parquet",
         feats / "segment_steepness.parquet",
         raw / "calendars" / f"{site}_public_holidays.csv",
+        osm / "graph" / "edges.parquet",
+        osm / "graph" / "nodes.parquet",
+        osm / "graph" / "routing_edges.parquet",
+        osm / "pois.parquet",
+        osm / "transit.parquet",
+        osm / "entrances.parquet",
+        osm / "plazas.parquet",
+        osm / "venues.parquet",
+        osm / "transit_lines.parquet",
     ]
+    surroundings = fcfg.get("surroundings", {}).get("sites", {}).get(site, {})
+    area_files, splits = viewshed_paths(site)
     optional = [
         feats / "osm_segment_shade.parquet",
         feats / "shade_meta.json",
         feats / "osm_segment_venue_dist.parquet",
         raw / "events" / "afl_attendance.csv",
+        osm / "graph" / "segment_lineage.parquet",
+        feats / "gazetteer.parquet",
+        *(
+            raw / surroundings[k]
+            for k in ("clue_blocks", "clue_jobs", "businesses")
+            if k in surroundings
+        ),
+        *sorted(
+            p.relative_to(REPO_ROOT)
+            for p in (REPO_ROOT / raw / "weather").glob(f"{site}_openmeteo_*.json")
+        ),
+        *splits,
     ]
     missing = [str(p) for p in required if not (REPO_ROOT / p).exists()]
     if missing:
         raise FileNotFoundError(
             f"the API needs {missing}; run the pipeline or dvc pull"
         )
-    return required + [p for p in optional if (REPO_ROOT / p).exists()]
+    present = [p for p in optional if (REPO_ROOT / p).exists()]
+    # The storefront tables go together or not at all: the API refuses a partial set.
+    if area_files and all((REPO_ROOT / p).exists() for p in area_files):
+        present += area_files
+    elif area_files:
+        log.warning(
+            "no storefront tables for %s (%s): /storefronts/compare will answer 503",
+            site,
+            area_files[0].parent,
+        )
+    return required + present
+
+
+def sync_viewshed(site: str, bucket: Any) -> list[Path]:
+    """Download the site's storefront tables from gs://<bucket>/viewshed/ where missing.
+
+    They're built on a laptop with the `viewshed` extra and uploaded by hand to the same
+    paths under `viewshed/` that they have under data/viewshed/ (configs/viewshed.yaml
+    `links.out_dir`). A file already on disk is kept. Returns the files downloaded.
+    """
+    area_files, splits = viewshed_paths(site)
+    got = []
+    for p in [*area_files, *splits]:
+        dest = REPO_ROOT / p
+        if dest.exists():
+            continue
+        # data/viewshed/<area>/x.parquet is viewshed/<area>/x.parquet in the bucket.
+        blob = bucket.blob("/".join(p.parts[1:]))
+        if not blob.exists():
+            log.info("%s isn't in the bucket", blob.name)
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        blob.download_to_filename(str(dest), timeout=600)
+        got.append(p)
+    if got:
+        log.info("downloaded %d storefront table(s) from the bucket", len(got))
+    return got
+
+
+def is_weather(p: Path) -> bool:
+    """A past-weather file: published, but not part of the release name (module docstring)."""
+    return p.parent == Path(load_config()["raw_dir"]) / "weather"
+
+
+def weather_ends(paths: list[Path], site: str) -> str | None:
+    """The last hour of past weather the release holds (UTC), or None without any."""
+    from src.api.features import BadHours
+    from src.api.weather import read_archive
+
+    if not any(is_weather(p) for p in paths):
+        return None
+    try:
+        archive = read_archive(
+            REPO_ROOT / Path(load_config()["raw_dir"]) / "weather", site
+        )
+    except BadHours:
+        return None
+    return f"{archive.index.max():%Y-%m-%dT%H:%MZ}"
 
 
 def tables_hash(paths: list[Path]) -> str:
@@ -140,10 +258,11 @@ def build(site: str, out: Path) -> dict[str, Any]:
         shutil.copy2(REPO_ROOT / p, dest)
     name = "_".join(f"{v}-v{models[v]['version']}" for v in VARIANTS)
     release = {
-        "release": f"{name}_t{tables_hash(paths)}",
+        "release": f"{name}_t{tables_hash([p for p in paths if not is_weather(p)])}",
         "site": site,
         "models": models,
         "files": [str(p) for p in paths],
+        "weather_archive_ends": weather_ends(paths, site),
         "published_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "git": git_state(),
         "data": dvc_versions(),
@@ -274,7 +393,14 @@ def main(argv: list[str] | None = None) -> int:
     uri = tracking_uri()
     check_server(uri)
     mlflow.set_tracking_uri(uri)
-    result = publish(args.site or training_site(), dry_run=args.dry_run)
+    site = args.site or training_site()
+    try:
+        from google.cloud import storage
+
+        sync_viewshed(site, storage.Client().bucket(BUCKET))
+    except Exception as e:  # noqa: BLE001 (storefronts are optional; the rest publishes)
+        log.warning("couldn't fetch the storefront tables (%s)", e)
+    result = publish(site, dry_run=args.dry_run)
     print(json.dumps(result))
     return 0
 

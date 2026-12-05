@@ -39,14 +39,25 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
      releases/rich-v3_portable-v3_teaae2634/
        rich/model/  rich/model.json            the MLflow model and its registry version, metrics, run id
        portable/model/  portable/model.json
-       files/data/processed/features/melbourne/osm_segment_features.parquet, segment_steepness.parquet, ...
+       files/data/processed/features/melbourne/...   segment features, steepness, shade, gazetteer, ...
+       files/data/interim/osm/melbourne/...          the graph and OSM layers the agent routes read
+       files/data/raw/...                             holidays, AFL attendance, past weather, jobs and businesses
+       files/data/viewshed/...                        the storefront visibility tables
        release.json                            versions, files, commit, DVC data version, time
        COMPLETE                                written last
    ```
 
+   `table_paths` in `src/serving/publish.py` lists the files. The prediction tables, the graph and the OSM layers the agent routes read (including the build's venue outlines and transit lines, so the image needs no OSM extract) are required: a missing one stops the publish. The rest is published when present: shade, venue distances, AFL attendance, the gazetteer, the CLUE jobs and business points, the past weather, and the storefront tables.
+
+   **The storefront tables aren't DVC-tracked.** They're built on a laptop with the `viewshed` extra (`python -m src.viewshed.links`, [storefronts.md](storefronts.md)), and the API reads only `face_points.parquet`, `visibility_links.parquet` and `links_meta.json` of the area `configs/viewshed.yaml` names under `serving.<site>`, plus `<site>/direction_splits.parquet`. Upload those to the same paths under `gs://stoa-dvc-data/viewshed/` (for example `gcloud storage cp data/viewshed/melbourne_cbd/face_points.parquet gs://stoa-dvc-data/viewshed/melbourne_cbd/`). Publishing downloads any that are missing on the VM (`sync_viewshed`). Without the three area files, the release goes out without them and `POST /storefronts/compare` answers 503.
+
    The release name is the two champion versions plus a hash of the tables. Publishing the same thing twice is a no-op, and a new champion (or refreshed tables) makes a new release. `CURRENT` moves only after `COMPLETE` is written, so a half-uploaded release is never served.
+
+   **The past weather is published but isn't in the hash.** The weather ingest re-downloads the current year on every run, so hashing the weather files would make a new release, a rebuild and a "deployed" email after every retrain, even when the champions and tables hadn't changed. The archive only serves agent runs on days older than the forecast's reach: the API and the agent take the forecast first, which covers the past 92 days and the next 16, and fall back to the archive (`covering` in `src/api/weather.py`). A release keeps the archive it was first built with; `release.json` records where it ends (`weather_archive_ends`). An hour that neither covers, once a release is about three months old, is refused with the dates each source covers, never predicted without weather.
 3. **`deploy-api.yml`** (its deploy step runs `ops/gcp/deploy_api.sh`) runs when publishing starts it (a `workflow_dispatch` naming the release, if the VM has `STOA_GITHUB_DISPATCH_TOKEN`), every 6 hours as a fallback check, on a push to `main` that changes the API's code or image, and by hand. It asks the live API's `GET /model` which release and commit it serves, and does nothing if they already match. A release name from a trigger reaches the script only through `env:`, and it must match `rich-vN_portable-vM_t<8 hex>`.
-4. **The new revision gets traffic only after it passes `ops/gcp/smoke_api.sh`:** `/health` lists both variants, `/model` reports the expected release, and `/predict` returns a sane prediction from each variant for tomorrow, for the sensor segment `/model` names (`example_segment_id`, read from the served tables, because segment IDs change with the OSM extract). If the smoke test fails, the job fails and the old revision keeps serving. If the check after the traffic switch fails, the job moves traffic back to the previous revision. Either way the failed revision is left with no traffic and no URL; Cloud Run doesn't let the newest revision be deleted. `rollback_api.sh` tests any revision before giving it traffic, so it skips that one. The `candidate` tag is removed after every run. Every deploy passes `--clear-env-vars`, so each revision runs exactly the settings in its image, not variables someone set on the service earlier.
+4. **The new revision gets traffic only after it passes `ops/gcp/smoke_api.sh`:** `/health` lists both variants, `/model` reports the expected release, and `/predict` returns a sane prediction from each variant for tomorrow, for the sensor segment `/model` names (`example_segment_id`, read from the served tables, because segment IDs change with the OSM extract). If the smoke test fails, the job fails and the old revision keeps serving. If the check after the traffic switch fails, the job moves traffic back to the previous revision. Either way the failed revision is left with no traffic and no URL; Cloud Run doesn't let the newest revision be deleted. `rollback_api.sh` tests any revision before giving it traffic, so it skips that one. The `candidate` tag is removed after every run. Every deploy passes `--set-env-vars` with only the thread counts, which replaces anything set on the service earlier, so each revision runs the settings in its image plus those.
+
+   **The image build compiles the scenario engine.** After the release is copied in, `python -m src.api.warmup` runs one closure and one added entrance on the release's own tables. That fills the numba cache inside the image, so a new instance doesn't compile on its first closure, and it fails the build when the release lacks a table the agent routes read. It adds a few minutes to the build.
 
    A release that fails is retried at each 6-hourly check, emailing each time, until it's fixed or `CURRENT` moves (for example, by a rollback, below).
 
@@ -54,19 +65,19 @@ publish_champion ──── release ────►  gs://stoa-dvc-data/servin
 
 | Setting | Value | Why |
 |---|---|---|
-| CPU / memory | 1 vCPU, 2 GiB | The tables and both models take ~640 MiB |
-| Instances | min 0, max 2 | Zero cost when idle; a cap on a public URL |
-| Concurrency | 8 | Each request builds a feature frame in memory |
+| CPU / memory | 4 vCPU, 8 GiB (`STOA_API_CPU`, `STOA_API_MEMORY`) | A closure or entrance recompute is parallel numba code: 2 to 6 minutes on 1 or 2 vCPU on a laptop, with a peak of 3 to 4 GB. The tables and both models alone take ~640 MiB |
+| Timeout | 900 s | A recompute, plus any wait behind another one: one runs at a time per instance |
+| Concurrency | 4 | Light requests take under a second; 4 bounds the queue behind a recompute, so a fifth request goes to another instance |
+| Session affinity | on | Agent sessions live in one instance's memory. It's best effort: an instance that scales in, or a new revision, loses its sessions |
+| Instances | min 0 (`STOA_API_MIN_INSTANCES`), max 2 | Zero cost when idle; a cap on a public URL. For a demo or a grading window, deploy with `STOA_API_MIN_INSTANCES=1` so one instance stays warm; it bills all the time at 4 vCPU and 8 GiB, so set it back to 0 afterwards |
+| Threads | `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` = vCPUs | Set by the deploy, so numba and LightGBM don't start more threads than the instance has |
+| numba | `NUMBA_CACHE_DIR=/app/.numba-cache`, `NUMBA_CPU_NAME=generic`, `NUMBA_THREADING_LAYER=omp` (image `ENV`) | The cache filled at build time is valid on any CPU; the OpenMP layer, since the workqueue layer aborts on concurrent use. Generic code has no AVX instructions, so a closure may run slower on Cloud Run than the laptop times: time one after each rollout (Verify, below) |
 | Startup CPU boost | on | Loads in ~3 s locally |
 | Access | public (`--allow-unauthenticated`) | A planning demo; no personal data (CLAUDE.md core rule 6) |
 | Runtime account | Compute Engine default | The API calls nothing in GCP; the weather forecast is a public HTTP API |
 | Labels | `stoa-release`, `stoa-commit` | What each revision carries |
 
-Measured resource use, per endpoint and thread count: [resource_use.md](resource_use.md). Where it differs from the rows above, for the agent endpoints on `romit/forecast-routing`:
-- **CPU / memory:** a closure or entrance recompute peaks at 2.4 to 3.9 GB, so 2 GiB runs out of memory; the tables and models alone take ~640 MB, as above.
-- **Concurrency:** recomputes now run one at a time per instance, so a request queued behind one waits minutes; see the recommended value there.
-- **Timeout:** a recompute takes 2 to 6 minutes on 2 vCPU (an estimate from laptop numbers), past the deploy's `--timeout 120`.
-- **Session affinity:** agent sessions are held in memory per instance, so they need `--session-affinity`.
+The measurements behind these values, per endpoint and thread count, are in [resource_use.md](resource_use.md).
 
 ## Logs and monitoring
 
@@ -167,6 +178,19 @@ open "$URL/docs"                                  # interactive docs
 ```
 
 `hours` are local Melbourne clock times within the forecast (the past 92 and the next ~16 days).
+
+After a rollout that changes the image, time one closure on the live service. The build log has the warm-up's closure time, but on the runner's CPU, and the image's numba code is built for a generic CPU (Service settings):
+
+```bash
+SID=$(curl -s -X POST "$URL/agent/sessions" -H 'content-type: application/json' \
+  -d '{"site":"melbourne"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+curl -s -X POST "$URL/agent/sessions/$SID/annotations" -H 'content-type: application/json' \
+  -d '{"kind":"close","segment_ids":["715181647-2"]}' > /dev/null
+time curl -s -X POST "$URL/agent/sessions/$SID/run" -H 'content-type: application/json' \
+  -d '{"segment_ids":["715181647-2"],"date":"2026-12-10","from_hour":17,"to_hour":19}' > /dev/null
+```
+
+Use a date within the forecast and a segment `/model` names (`example_segment_id`). Record the time in [resource_use.md](resource_use.md); the service's 900 s timeout assumes a recompute of 2 to 4 minutes.
 
 ### Rolling back
 

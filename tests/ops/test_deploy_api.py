@@ -230,6 +230,34 @@ def test_update_goes_through_a_candidate_then_moves_traffic(tmp_path):
     assert o["release_json"].endswith(f"{RELEASE}/release.json")
 
 
+def test_the_service_is_sized_for_the_agent_routes(tmp_path):
+    # docs/api/resource_use.md: a recompute needs several vCPUs, 3-4 GB and minutes, and
+    # sessions live in one instance's memory. The thread counts follow the vCPUs.
+    d = _same(tmp_path)
+    assert d.run("--force").returncode == 0
+    deploy = next(c for c in d.calls.splitlines() if " run deploy " in f" {c} ")
+    for flag in (
+        "--cpu 4",
+        "--memory 8Gi",
+        "--min-instances 0",
+        "--timeout 900",
+        "--concurrency 4",
+        "--session-affinity",
+        "--set-env-vars OMP_NUM_THREADS=4,NUMBA_NUM_THREADS=4",
+    ):
+        assert flag in deploy, flag
+    assert "--clear-env-vars" not in deploy
+
+
+def test_a_demo_keeps_one_instance_warm(tmp_path):
+    d = _same(tmp_path)
+    d.env.update(STOA_API_MIN_INSTANCES="1", STOA_API_CPU="2", STOA_API_MEMORY="6Gi")
+    assert d.run("--force").returncode == 0
+    deploy = next(c for c in d.calls.splitlines() if " run deploy " in f" {c} ")
+    assert "--min-instances 1" in deploy and "--cpu 2 --memory 6Gi" in deploy
+    assert "OMP_NUM_THREADS=2,NUMBA_NUM_THREADS=2" in deploy
+
+
 def test_failed_candidate_never_gets_traffic(tmp_path):
     d = _same(tmp_path)
     (tmp_path / "smoke").write_text("1\n")

@@ -81,6 +81,9 @@ Sessions live in the process's memory. `AgentDeps.sessions` is a `SessionStore` 
 
 ## Recommended Cloud Run settings
 
+These are now the deploy's settings (`ops/gcp/deploy_api.sh`, `ops/gcp/api.Dockerfile`; the table in [deployment.md](deployment.md#service-settings)).
+
+
 | Flag | Value | Why |
 |---|---|---|
 | `--cpu` | 4 (2 at least; never 1) | A recompute scales with cores: 392 s at 1 thread, 126 s median at 2, 80 to 108 s at 4 under load, 38 s at 10. At 1 vCPU it would take 10 minutes or more on Cloud Run |
@@ -92,7 +95,7 @@ Sessions live in the process's memory. `AgentDeps.sessions` is a `SessionStore` 
 | `--session-affinity` | on | Sessions are per instance (above) |
 | `--cpu-boost` | on (unchanged) | Startup is about 1.6 s to `/health`; the boost helps the first recompute on a new instance more than startup |
 
-In the image (`ENV`, since every deploy passes `--clear-env-vars`):
+In the image (`ENV`; the deploy replaces the service's variables with the thread counts only):
 - `NUMBA_CACHE_DIR=/app/.numba-cache`, a directory the `stoa` user owns, filled by a warm-up run at build time (above);
 - `NUMBA_CPU_NAME=generic`, at build and at run time, so the cache built on the runner is valid on Cloud Run's CPU;
 - `NUMBA_THREADING_LAYER=omp`, so the image fails at startup if numba can't use OpenMP;

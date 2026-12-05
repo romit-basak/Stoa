@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -114,3 +115,49 @@ class ForecastWeather:
                 f"{int(empty.sum())} hour(s) have no weather forecast; it covers {span}"
             )
         return table
+
+
+ARCHIVE_SOURCE = "Open-Meteo archive, ERA5 (CC BY 4.0)"
+
+
+def read_archive(folder: Path, site: str) -> pd.DataFrame:
+    """The past weather a release holds (src/serving/publish.py), as training reads it.
+
+    Raises BadHours when there is none, rather than failing inside read_weather."""
+    if not any(folder.glob(f"{site}_openmeteo_*.json")):
+        raise BadHours(f"no weather archive is held for {site}")
+    archive = ch.read_weather(folder, site)
+    archive.attrs["source"] = ARCHIVE_SOURCE
+    return archive
+
+
+def covering(
+    ts_utc: pd.Series,
+    forecast: ForecastWeather | None,
+    archive: Callable[[], pd.DataFrame],
+    interval_vars: list[str],
+) -> pd.DataFrame:
+    """Weather that covers every hour asked for, or BadHours saying why there is none.
+
+    The forecast comes first: it covers the past 92 days and the next 16, so recent days are
+    there however old the release is. Older days fall back to the release's archive. The
+    archive stops about a week before the release was published and never grows in the
+    image, so without this order the days between its end and the forecast's reach would
+    get no weather rows, and the model would predict with its weather features empty. Hours
+    neither covers are refused, never predicted without weather. The API's own past-day path
+    (src/api/app.py, `weather_for`) follows the same order.
+    """
+    reason = "no weather forecast is set up"
+    if forecast is not None:
+        try:
+            return forecast.for_hours(ts_utc)
+        except (BadHours, WeatherUnavailable) as e:
+            reason = str(e)
+    table = archive()
+    got = ch.weather_for_counts(ts_utc, table, interval_vars)
+    if got.isna().any(axis=1).any():
+        raise BadHours(
+            f"{reason}; and the weather archive ends {table.index.max():%Y-%m-%d %H:%M} "
+            "UTC, so some hours have no weather"
+        )
+    return table

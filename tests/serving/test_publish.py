@@ -286,7 +286,7 @@ def test_dispatch_starts_the_deploy_workflow_with_the_release(monkeypatch):
     assert url.endswith("/actions/workflows/deploy-api.yml/dispatches")
     assert body == {
         "ref": "main",
-        "inputs": {"release": "rich-v4_portable-v3_t0123abcd"},
+        "inputs": {"release": "rich-v4_portable-v3_t0123abcd", "site": "melbourne"},
     }
     assert headers["Authorization"] == "Bearer tok"
 

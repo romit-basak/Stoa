@@ -84,3 +84,27 @@ The transfer test needs features only at NYC DOT's 114 count locations, so the b
 Memory doesn't follow segment count: Melbourne's 111,465 segments peak at 3.3 GB in the features stage, because its dense centre reaches more segments within 1,600 m. So the stage's preflight is a plain limit, `network_metrics.max_segments` (800,000). A site over it stops at once and needs a feature mask or a larger machine.
 
 All segment checks pass. The NYC counts are never read by the training frame (`check_site` rejects every site except the one the hourly table is built for, Melbourne).
+
+## Boston and Manhattan, 5 December 2026
+
+These are the Explore demo's prebuilt cities (`boston` and `manhattan` in `configs/data.yaml`), both served with the portable model only. They are an unvalidated transfer, and every result says so (core rule 10). Manhattan is an Explore site only: the NYC DOT counts are never read here.
+
+The two builds ran from a clean copy of main on a laptop (Apple M4, 16 GB), with every step `stoa_site_build` runs. They left out Boston's building heights, which the real build adds for shade.
+
+| | Boston (whole city) | Manhattan |
+|---|---|---|
+| Box | -71.191, 42.227 to -70.986, 42.400 | -74.020, 40.698 to -73.907, 40.882 |
+| Segments | 241,282 | 231,175 |
+| Length in the main network | 98.9% | 99.3% |
+| Downloads (OSM, DEM, land cover, weather, calendars) | 47 s | 94 s |
+| Extract | 63 s | 137 s |
+| Graph | 20 s | 40 s |
+| Features (angular choice at 1,600 m) | 201 s (97 s) | 302 s (155 s) |
+| Shade | 148 s | 189 s |
+| Tables, gazetteer, checks | 43 s | 39 s |
+| Total | 8.7 min | 13.3 min |
+| Peak memory | 3.3 GB | 4.6 GB |
+
+All segment checks pass. Both cities have about 2.2 times Melbourne's segments. Their services get 12 GiB (`sites.<site>.serve_resources`, which `ops/gcp/deploy_api.sh` reads), since a Melbourne closure already peaks near 3.9 GB.
+
+To deploy one: run `stoa_site_build` with `site` set, then `python -m src.serving.publish --site <site>`. The publish starts `deploy-api.yml` with that site, which deploys `stoa-api-<site>` with `STOA_SITE` set.

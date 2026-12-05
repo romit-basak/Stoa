@@ -34,6 +34,33 @@ sites:
     # Bi-annual counts start May 2007.
     weather_start: "2007-01-01"
 
+  boston:
+    # City of Boston, mainland (Brighton to East Boston, Hyde Park to Charlestown). The box also
+    # takes in edges of Brookline, Cambridge, Somerville, Chelsea and Quincy. Explore demo site.
+    bbox: [-71.191, 42.227, -70.986, 42.400]
+    center: [-71.0589, 42.3601]
+    timezone: America/New_York
+    utm_epsg: 26919
+    dem: {source: usgs_3dep, res_m: 10.0}
+    extra_ingest: [boston_buildings]
+    # No local counts: the portable model only, an unvalidated transfer (core rule 10).
+    serve_variants: [portable]
+    # About 241,000 segments, 2.2 times Melbourne's (laptop build, 5 December 2026).
+    serve_resources: {cpu: 4, memory: 12Gi}
+    segment_sources: "OpenStreetMap (ODbL), USGS 3DEP, ESA WorldCover (CC BY 4.0) and City of Boston buildings (PDDL)"
+  manhattan:
+    # Manhattan, Battery to Inwood. The box also takes in edges of Queens, the Bronx and Hoboken.
+    # Explore demo site; NYC DOT counts stay evaluation only and are never read here.
+    bbox: [-74.020, 40.698, -73.907, 40.882]
+    center: [-73.9855, 40.7580]
+    timezone: America/New_York
+    utm_epsg: 32618
+    dem: {source: usgs_3dep, res_m: 10.0}
+    serve_variants: [portable]
+    # About 231,000 segments (laptop build, 5 December 2026).
+    serve_resources: {cpu: 4, memory: 12Gi}
+    segment_sources: "OpenStreetMap (ODbL), USGS 3DEP and ESA WorldCover (CC BY 4.0)"
+
 # Sites built from a box drawn on the map (src/sites). Their records are generated, never
 # hand-edited: <STOA_SITE_DIR or data/sites>/<site_id>/site.yaml, merged into this file and
 # configs/features.yaml by the config loaders.
@@ -187,6 +214,8 @@ osm:
     # BBBike has no Boston extract; CambridgeMa (lat 42.18-42.59, lon -71.30 to -70.82) covers NEU.
     neu_boston: https://download.bbbike.org/osm/bbbike/CambridgeMa/CambridgeMa.osm.pbf
     nyc: https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf
+    boston: https://download.bbbike.org/osm/bbbike/CambridgeMa/CambridgeMa.osm.pbf
+    manhattan: https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf
   # Shared cache of BBBike city extracts for drawn boxes, under data/raw/osm/.
   bbbike_cache: bbbike_cache
   # Sites drawn as a box (src/sites) set their extract to `overpass`: one query for the box
@@ -245,6 +274,8 @@ worldcover:
     melbourne: [S39E144]
     neu_boston: [N42W072]
     nyc: [N39W075]
+    boston: [N42W072]
+    manhattan: [N39W075]
 
 dem:
   # Geoscience Australia 5 m LiDAR-derived DEM (bare earth, CC BY 4.0). WCS needs native EPSG:4283 + resx/resy.
@@ -365,6 +396,8 @@ calendars:
     melbourne: {country: AU, subdiv: VIC, language: en_AU}
     neu_boston: {country: US, subdiv: MA, language: en_US}
     nyc: {country: US, subdiv: NY, language: en_US}
+    boston: {country: US, subdiv: MA, language: en_US}
+    manhattan: {country: US, subdiv: NY, language: en_US}
   years: [2007, 2027]
   # School and university terms per site, for the school_term, uni_teaching and uni_exams flags
   # the API serves (src/api/features.py). Training reads Melbourne's two files directly

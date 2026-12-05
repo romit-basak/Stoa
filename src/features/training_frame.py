@@ -192,44 +192,78 @@ def shade_columns(
     return out
 
 
-def event_columns(
-    ts_local: pd.Series,
-    segment: pd.Series,
-    site: str,
-    data_cfg: dict[str, Any],
-    fcfg: dict[str, Any],
-) -> pd.DataFrame:
-    """The event columns for rows given by their local time stamp and segment.
+@dataclass(frozen=True)
+class EventInputs:
+    """What event_columns reads that doesn't depend on the rows: the venues' event hours
+    and days, the venue distance table indexed by segment, and the distance cap."""
 
-    From the venue distances and the event log (src/features/events.py); never near an event
-    at a site without them.
-    """
+    hours: pd.DataFrame
+    days: pd.DataFrame
+    dist: pd.DataFrame  # segment_id (index), venue, dist_m
+    cap: float
+
+
+def event_inputs(
+    site: str, data_cfg: dict[str, Any], fcfg: dict[str, Any]
+) -> EventInputs | None:
+    """event_columns' inputs from the event log and venue distances, or None at a site
+    without them. Reading and expanding the log is most of event_columns' time, so a caller
+    that builds rows many times (the API) reads them once and passes them in."""
     from src.features import events as ev
 
     feats = REPO_ROOT / fcfg["processed_dir"] / "features" / site
     ecfg = fcfg.get("events", {})
     cap = float(ecfg.get("max_distance_m", 3000))
     dist_path = feats / "osm_segment_venue_dist.parquet"
-    if site in ecfg.get("sites", []) and dist_path.exists():
-        from src.bias.slices import load_bias_config
+    if site not in ecfg.get("sites", []) or not dist_path.exists():
+        return None
+    from src.bias.slices import load_bias_config
 
-        log_ = ev.load_log()
-        afl_path = REPO_ROOT / data_cfg["raw_dir"] / "events" / "afl_attendance.csv"
-        afl = (
-            pd.read_csv(afl_path)
-            if afl_path.exists()
-            else pd.DataFrame(columns=["date", "local_time", "venue"])
-        )
-        timed = ev.timed_events(log_, afl, load_bias_config()["afl_venues"], ecfg)
+    log_ = ev.load_log()
+    afl_path = REPO_ROOT / data_cfg["raw_dir"] / "events" / "afl_attendance.csv"
+    afl = (
+        pd.read_csv(afl_path)
+        if afl_path.exists()
+        else pd.DataFrame(columns=["date", "local_time", "venue"])
+    )
+    timed = ev.timed_events(log_, afl, load_bias_config()["afl_venues"], ecfg)
+    dist = pd.read_parquet(dist_path).set_index("segment_id").sort_index()
+    return EventInputs(
+        ev.venue_hours(timed, ecfg), ev.event_days(log_, timed), dist, cap
+    )
+
+
+def event_columns(
+    ts_local: pd.Series,
+    segment: pd.Series,
+    site: str,
+    data_cfg: dict[str, Any],
+    fcfg: dict[str, Any],
+    inputs: EventInputs | None = None,
+) -> pd.DataFrame:
+    """The event columns for rows given by their local time stamp and segment.
+
+    From the venue distances and the event log (src/features/events.py); never near an event
+    at a site without them. `inputs` may be passed in pre-read (event_inputs, for the same
+    site and configs); otherwise they are read here.
+    """
+    from src.features import events as ev
+
+    if inputs is None:
+        inputs = event_inputs(site, data_cfg, fcfg)
+    if inputs is not None:
         hour_local = ts_local.dt.tz_localize(None).dt.floor("h")
-        return ev.hourly_event_features(
-            hour_local,
-            segment,
-            ev.venue_hours(timed, ecfg),
-            ev.event_days(log_, timed),
-            pd.read_parquet(dist_path),
-            cap,
+        # Only the rows' segments: the same values, without scanning the whole table.
+        wanted = pd.Index(segment.dropna().unique())
+        dist = (
+            inputs.dist.loc[inputs.dist.index.intersection(wanted)]
+            .rename_axis("segment_id")
+            .reset_index()
         )
+        return ev.hourly_event_features(
+            hour_local, segment, inputs.hours, inputs.days, dist, inputs.cap
+        )
+    cap = float(fcfg.get("events", {}).get("max_distance_m", 3000))
     out = pd.DataFrame(index=ts_local.index)
     for p in ev.PHASES:
         out[f"event_{p}"] = False

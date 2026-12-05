@@ -27,6 +27,7 @@ portable model only, and its predictions are an unvalidated transfer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,32 @@ class SiteTables:
     # Date ranges (inclusive) a calendar describes, for calendars given that way.
     calendar_covers: dict[str, tuple[str, str]] = field(default_factory=dict)
     variants: tuple[str, ...] = VARIANTS
+
+    # Read once per instance, on first use. Not dataclass fields, so the scenario engine's
+    # edited copies (src/scenarios/closures.py), which point fcfg at their own venue
+    # distances, read theirs instead of inheriting these.
+    @cached_property
+    def events(self) -> tf.EventInputs | None:
+        """training_frame.event_inputs for this site: the event log expanded to venue hours
+        and days, and the venue distances. Rebuilding them took most of a request's time."""
+        return tf.event_inputs(self.site, self.data_cfg, self.fcfg)
+
+    @cached_property
+    def _columns(self) -> dict[str, tuple[list[str], list[str]]]:
+        # training_frame's column lists re-read the configs on every call.
+        return {
+            v: (
+                tf.row_features(v) + tf.derived_features(v),
+                tf.segment_features(v),
+            )
+            for v in VARIANTS
+        }
+
+    def columns(self, variant: str) -> tuple[list[str], list[str]]:
+        """(row and derived feature columns, segment feature columns) for a variant."""
+        if variant not in self._columns:
+            raise ValueError(f"unknown variant {variant!r}: one of {VARIANTS}")
+        return self._columns[variant]
 
     @classmethod
     def load(cls, site: str | None = None) -> SiteTables:
@@ -303,13 +330,17 @@ def features_for_rows(
         )
     with stage("features.events"):
         events = tf.event_columns(
-            rows["ts_local"], seg, tables.site, tables.data_cfg, tables.fcfg
+            rows["ts_local"],
+            seg,
+            tables.site,
+            tables.data_cfg,
+            tables.fcfg,
+            inputs=tables.events,
         )
     with stage("features.segments"):
         table = pd.concat([time, wx, steep, shade, events], axis=1)
-        row_cols = tf.row_features(variant) + tf.derived_features(variant)
+        row_cols, seg_cols = tables.columns(variant)
         out = table[row_cols].astype("float32")
-        seg_cols = tf.segment_features(variant)
         segs = tables.segments.reindex(seg.to_numpy())[seg_cols]
         if "recent_station_dist_m" in segs.columns:
             # As training_frame.design_matrix: before the Metro Tunnel opened, its stations

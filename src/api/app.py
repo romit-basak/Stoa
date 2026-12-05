@@ -39,14 +39,16 @@ range, not a count anyone measured.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
@@ -117,6 +119,66 @@ class PredictResponse(BaseModel):
     )
 
 
+def _round1(v: float) -> float | None:
+    v = float(v)
+    return round(v, 1) if math.isfinite(v) else None
+
+
+def predict_body(
+    site: str,
+    variant: str,
+    label: str,
+    rows: pd.DataFrame,
+    out: pd.DataFrame,
+    sources: dict[str, Any],
+) -> bytes:
+    """PredictResponse as JSON, written directly.
+
+    The same fields and values as building the PredictResponse and Prediction models (what
+    the OpenAPI schema shows), without one pydantic object per row: for 16,800 rows those
+    took a fifth of the request. Each hour's string is formatted once, not once per row.
+    """
+    codes, uniq = pd.factorize(rows["ts_local"])
+    hour = uniq.strftime("%Y-%m-%dT%H:%M").to_numpy()[codes]
+    preds = [
+        {
+            "segment_id": s,
+            "hour": h,
+            "predicted_count": _round1(p),
+            "lower": _round1(lo),
+            "upper": _round1(hi),
+            "model_version": label,
+        }
+        for s, h, p, lo, hi in zip(
+            rows["segment_id"].tolist(),
+            hour.tolist(),
+            out["predicted"].tolist(),
+            out["lower"].tolist(),
+            out["upper"].tolist(),
+        )
+    ]
+    body = {
+        "site": site,
+        "variant": variant,
+        "model_version": label,
+        "predictions": preds,
+        "sources": sources,
+        "note": PredictResponse.model_fields["note"].default,
+    }
+    return json.dumps(
+        body, ensure_ascii=False, separators=(",", ":"), default=_plain
+    ).encode()
+
+
+def _plain(o: Any) -> Any:
+    """numpy scalars and other non-JSON values in `sources`, as pydantic would write them."""
+    if hasattr(o, "item"):
+        return o.item()
+    if isinstance(o, (set, frozenset, tuple)):
+        return list(o)
+    return str(o)
+
+
 def load_models() -> dict[str, model_mod.LoadedModel | str]:
     """Each variant's model, or the reason it didn't load."""
     out: dict[str, model_mod.LoadedModel | str] = {}
@@ -170,6 +232,8 @@ def create_app(
             ],
         )
         state["models"] = models if models is not None else load_models()
+        # Read the event log and column lists now rather than on the first request.
+        _ = state["tables"].events
         yield
 
     app = FastAPI(
@@ -270,7 +334,7 @@ def create_app(
         }
 
     @app.post("/predict", response_model=PredictResponse)
-    def predict(req: PredictRequest) -> PredictResponse:
+    def predict(req: PredictRequest) -> Response:
         tables: SiteTables = state["tables"]
         if req.site not in (None, tables.site):
             raise HTTPException(422, f"this API serves {tables.site}, not {req.site}")
@@ -309,31 +373,8 @@ def create_app(
                 hours=len(hours),
             )
         with timing.stage("assemble"):
-            hour = rows["ts_local"].dt.strftime("%Y-%m-%dT%H:%M")
-            preds = [
-                Prediction(
-                    segment_id=s,
-                    hour=h,
-                    predicted_count=round(float(p), 1),
-                    lower=round(float(lo), 1),
-                    upper=round(float(hi), 1),
-                    model_version=m.label,
-                )
-                for s, h, p, lo, hi in zip(
-                    rows["segment_id"],
-                    hour,
-                    out["predicted"],
-                    out["lower"],
-                    out["upper"],
-                )
-            ]
-            return PredictResponse(
-                site=tables.site,
-                variant=req.variant,
-                model_version=m.label,
-                predictions=preds,
-                sources=sources,
-            )
+            body = predict_body(tables.site, req.variant, m.label, rows, out, sources)
+        return Response(body, media_type="application/json")
 
     def storefront_tables_() -> storefronts.StorefrontTables:
         """The site's visibility links, loaded on first use (503 if the build has none)."""

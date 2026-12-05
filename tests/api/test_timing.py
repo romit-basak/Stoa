@@ -84,3 +84,63 @@ def test_predict_reports_its_stages(tables):  # noqa: F811 (fixture)
         assert name in got, name
     assert got["total"] >= got["features"]
     assert pd.notna(got["other"])
+
+
+def test_predict_body_matches_the_pydantic_response():
+    """The hand-written JSON has the fields and values PredictResponse would give."""
+    import json
+
+    import numpy as np
+
+    from src.api.app import Prediction, PredictResponse, predict_body
+
+    ts = pd.Series(
+        pd.to_datetime(["2026-11-24 08:00", "2026-11-24 09:00"] * 2).tz_localize(
+            "Australia/Melbourne"
+        )
+    )
+    rows = pd.DataFrame({"segment_id": ["a", "a", "b", "b"], "ts_local": ts})
+    out = pd.DataFrame(
+        {
+            "predicted": np.array([12.34, 0.05, 7.25, np.nan], dtype="float32"),
+            "lower": np.array([6.0, 0.0, 3.15, 1.0], dtype="float32"),
+            "upper": np.array([30.0, 1.0, 15.5, 2.0], dtype="float32"),
+        }
+    )
+    sources = {"weather": "test", "calendar_years_not_covered": [np.int32(2031)]}
+    got = json.loads(predict_body("melbourne", "rich", "m v1", rows, out, sources))
+    want = PredictResponse(
+        site="melbourne",
+        variant="rich",
+        model_version="m v1",
+        predictions=[
+            Prediction(
+                segment_id=s,
+                hour=t.strftime("%Y-%m-%dT%H:%M"),
+                predicted_count=round(float(p), 1),
+                lower=round(float(lo), 1),
+                upper=round(float(hi), 1),
+                model_version="m v1",
+            )
+            for s, t, p, lo, hi in zip(
+                rows["segment_id"], ts, out["predicted"], out["lower"], out["upper"]
+            )
+        ],
+        sources={"weather": "test", "calendar_years_not_covered": [2031]},
+    )
+    assert got == json.loads(want.model_dump_json())
+    assert (
+        got["predictions"][3]["predicted_count"] is None
+    )  # NaN, as pydantic writes it
+
+
+def test_site_tables_read_event_inputs_once_and_copies_read_their_own(tables):  # noqa: F811
+    import dataclasses
+
+    assert tables.events is tables.events  # cached on the instance
+    copy_ = dataclasses.replace(tables)
+    assert "events" not in copy_.__dict__  # an edited copy doesn't inherit them
+    rich_rows, rich_segs = tables.columns("rich")
+    assert rich_rows and rich_segs
+    with pytest.raises(ValueError):
+        tables.columns("nope")

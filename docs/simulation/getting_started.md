@@ -1,6 +1,6 @@
 # Simulation: getting started
 
-How to build the simulation on the data we already have: route-sampling walkers first, then JuPedSim for one outdoor area. The design and the reasons behind it are in [modelling_plan.md](../models/modelling_plan.md), "Simulation". This page was the build plan, written before any of `src/simulation/` existed. The walkers, the microsimulation and forecast mode are now built. What they found is in [observed_egress.md](observed_egress.md), [validation_areas.md](validation_areas.md) and [forecast.md](forecast.md).
+How to build the simulation on the data we already have: route-sampling walkers first, then JuPedSim for one outdoor area. The design and the reasons behind it are in [modelling_plan.md](../models/modelling_plan.md), "Simulation". This page was the build plan, written before any of `src/simulation/` existed. The walkers, the microsimulation and forecast mode are now built. What they found is in [observed_egress.md](observed_egress.md), [validation_areas.md](validation_areas.md) and [forecast.md](forecast.md). Live JuPedSim runs at one point on any site's forecast, for the Explore map, are in [chokepoint.md](chokepoint.md).
 
 ## The two layers
 

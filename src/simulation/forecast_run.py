@@ -275,15 +275,37 @@ def plan_from_spec(spec, today: dt.date, tz: str, locate, ids, tree) -> fc.Event
         "car": [(p.value.confirmed.label, node(p)) for p in spec.parking],
         "rideshare": [(p.value.confirmed.label, node(p)) for p in spec.rideshare],
     }
+    entries, exits = gate_nodes_by_role(spec, node)
     return fc.EventPlan(
         crowd=float(crowd),
-        gate_nodes=list(dict.fromkeys(node(g) for g in spec.gates)),
+        gate_nodes=entries,
         shares=dict(spec.arrival_modes.value),
         gates_open=pd.Timestamp(times["gates_open"], tz=tz),
         start=pd.Timestamp(times["start"], tz=tz),
         end=pd.Timestamp(times["end"], tz=tz),
         places={k: v for k, v in places.items() if v},
+        exit_nodes=None if exits == entries else exits,
     )
+
+
+def gate_role(gate) -> str:
+    """A confirmed gate's role: entry, exit or both (the default)."""
+    c = gate.value.confirmed
+    return (getattr(c, "role", None) if c is not None else None) or "both"
+
+
+def gate_nodes_by_role(spec, node) -> tuple[list[Any], list[Any]]:
+    """The graph nodes of the gates used on arrival and on departure.
+
+    Raises ValueError when no gate is open for one of them."""
+    roles = [(gate_role(g), node(g)) for g in spec.gates]
+    entries = list(dict.fromkeys(n for r, n in roles if r in ("entry", "both")))
+    exits = list(dict.fromkeys(n for r, n in roles if r in ("exit", "both")))
+    if not entries:
+        raise ValueError("no gate is open for arrivals: mark a gate entry or both")
+    if not exits:
+        raise ValueError("no gate is open for leaving: mark a gate exit or both")
+    return entries, exits
 
 
 def model_background(model, tables, weather: pd.DataFrame, variant: str, cap_m: float):
@@ -395,7 +417,9 @@ def main() -> None:
     dest.mkdir(parents=True, exist_ok=True)
     out.blocks.to_parquet(dest / "blocks.parquet", index=False)
     out.hourly.to_parquet(dest / "hourly.parquet", index=False)
-    out.routes.to_parquet(dest / "routes.parquet", index=False)
+    out.routes.drop(columns=["nodes", "gate_node", "starts"]).to_parquet(
+        dest / "routes.parquet", index=False
+    )
     out.access.to_csv(dest / "access.csv", index=False)
     meta = {
         "spec": json.loads(spec.model_dump_json(exclude={"text"})),

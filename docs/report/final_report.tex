@@ -165,12 +165,12 @@ This section reports each of the eleven acceptance criteria from the scoping doc
 6 & Microsimulation validated against controlled experiments, reported separately & Done on two Jülich series. At its settings JuPedSim passes 0.29 to 0.43 of the observed bottleneck flow; nothing adopted & \met{} (reported) & \src{docs/simulation/microsim_validation.md} \\\hline
 7 & Segmentation recall $\geq$0.7 on known informal paths & 0.45 (seed mean); graph stays OSM-only & \missed{} & \src{docs/models/segmentation.md} \\\hline
 8 & Intake: $\geq$90\% field accuracy; zero grounding violations reach the user & 97.9\% field accuracy, 90.8\% placement; 0 grounding violations reach the user after intake's value check (2 caught) & \met{} & \src{docs/agents/eval_set_plan.md} \\\hline
-9 & p95 $\leq$2\,s for precomputed scenarios; pipeline runs from the scheduler; bad canary rolled back in a staged test & p95 0.56 to 1.24\,s at 2 threads on a laptop, not measured on Cloud Run. Automatic rollback is built; no staged bad-canary test is recorded & \partpass{} & \src{docs/api/resource_use.md}, \src{docs/api/deployment.md} \\\hline
+9 & p95 $\leq$2\,s for precomputed scenarios; pipeline runs from the scheduler; bad canary rolled back in a staged test & p95 0.56 to 1.24\,s at 2 threads on a laptop, not measured on Cloud Run. Staged bad-canary test passed: a failing candidate never took traffic, and one that failed live was rolled back in 19\,s & \partpass{} & \src{docs/api/resource_use.md}, \src{docs/api/deployment.md} \\\hline
 10 & Any number regenerable from git commit, DVC version and MLflow run & Runs record all three. The current release's data version lives only on the training VM & \partpass{} & \src{docs/models/holdout_precincts.md} \\\hline
 11 & NEU campus, event with crowd simulation and store-siting demos run end to end in the web app & The API serves the Melbourne pieces; the dashboard does not yet show them & \open{} & \src{src/dashboard/}, \src{docs/api/storefronts.md} \\\hline
 \end{xltabular}
 
-\todo{Update rows 9 and 11 before submission: row 9 if a staged bad-canary test is run; row 11 when the demos are in the dashboard.}
+\todo{Update rows 9 and 11 before submission: row 9 once latency is measured on Cloud Run; row 11 when the demos are in the dashboard.}
 
 \subsection{Demand layer: the flow model}
 \label{sec:demand}
@@ -196,6 +196,8 @@ Mean & & 0.872 & 14.8\% & & 0.885 & 13.5\% \\\hline
 The model beats Space Syntax by 13 to 16\% and betweenness by about 20\% in every run, so it clears the 10\% gate the team set on 16 November. The original 15\% target is missed: the rich model's mean over three seeds is 14.8\%, and one seed of three passes. Resampling the 49 spatial groups puts each seed's gain at roughly 5 to 25\% (95\% range), so the 15\% line sits inside the noise. The team lowered the gate rather than gate on a single seed; the write-up of that decision is in \src{docs/models/accuracy_target.md}.
 
 Most of the remaining error is in each sensor's overall level, not its daily and weekly pattern. Calibrating on four weeks of a sensor's own counts cuts the rich model's log MAE from 0.865 to 0.603, and its rank correlation across sensors rises from 0.53 to 0.95. This is the shape-and-scale split the project planned: the general model learns the pattern, local counts set the volume.
+
+A random forest with Poisson splitting was also tried. On an earlier data version it scored outside the selection tolerance in both variants, so it stays an opt-in candidate that \texttt{stoa\_train} doesn't train (README, ``Models, and how the best one is chosen'').
 
 The registered champions are rich v4 (trained 30 November 2026) and portable v3 (22 November). On the location folds they score 0.881 and 0.879, 13.8\% and 14.0\% below Space Syntax.
 
@@ -277,6 +279,27 @@ Quiet sensors are the worst slice. Their overall volume isn't missed by a larger
 \label{sec:movement}
 
 The movement layer answers a different question from the flow model: given a crowd of known size, where does it walk, which shortcuts does it take, and how does it move. It rests on physical rules (network distance, route choice, a walking model), not on Melbourne's volumes, so the NYC result says nothing about it either way. It is tested on its own evidence: event crowds at two Melbourne venues, campus trajectories, and controlled experiments. These first tests don't yet support a transfer claim for this layer either. They show what to fix.
+
+\subsubsection{Concert egress at Melbourne Park}
+
+The first test of the simulation chain used concerts at Rod Laver Arena. The observed series are the counts at five sensors in 5-minute blocks, from 2.5 to 5 hours after the advertised start. Walkers leave the arena towards four stations on noisy shortest paths. The number on each route is fitted to the hourly counts at four sensors, less each sensor's usual count for that hour, so that only the concert crowd is fitted. Sensor 136 is held out as the test.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|r|r|r|r|r|}
+\hline\hrow
+\textbf{Night} & \textbf{Observed} & \textbf{Simulated} & \textbf{Observed peak} & \textbf{Simulated peak} & \textbf{Correlation} \\\hline
+26 Oct & 994 & 960 & 22:50 & 22:25 & 0.13 \\\hline
+27 Oct & 1,477 & 1,442 & 23:00 & 23:00 & 0.85 \\\hline
+28 Oct & 1,448 & 1,412 & 22:25 & 22:25 & 0.77 \\\hline
+29 Oct & 1,271 & 1,224 & 22:25 & 22:25 & 0.81 \\\hline
+2 Nov & 1,028 & 846 & 23:15 & 23:00 & 0.45 \\\hline
+13 Nov & 2,601 & 2,530 & 23:10 & 23:00 & 0.83 \\\hline
+14 Nov & 1,321 & 495 & 23:10 & 23:10 & 0.99 \\\hline
+\end{tabular}
+\caption{Sensor 161 on concert nights: people leaving in the scored hours, observed and simulated, the peak 5-minute block, and the correlation of the 5-minute series. On 14 November most of the crowd is subtracted as background, because unlisted events filled the baseline Saturdays. Source: \src{docs/simulation/observed_egress.md}.}
+\end{table}
+
+These results are not a validation. Sensor 161 is in the fit, so matching its totals is expected, and the minute profile that times the walkers comes from the same archive. The test sensor, 136, gets no routes on any night: shortest paths on distance alone don't follow the river path the crowd takes after 161. The peak block matches on 27, 28 and 29 October; on 26 October and 2 November it comes 15 to 25 minutes early, because the minute profile is pooled across nights. Run through JuPedSim around sensor 161 on 27 October, the crowd matched the walkers block for block: at most 0.13 people per m\textsuperscript{2} were in the corridor, far below the densities where walking slows. A better route cost and per-night calibration are left as future work. The forecast-mode tests below build on this chain.
 
 \subsubsection{Forecast mode at Marvel Stadium and the MCG}
 
@@ -392,7 +415,7 @@ All & 126 & 124 & 97.8\% & 90.8\% \\\hline
 
 Field accuracy is 97.8\%, above the 90\% target. Questions for missing fields have recall 98.4\% and precision 96.6\%. The most common failure was arrival shares written as percentages instead of fractions, which the schema check refused; three cases were refused twice and would show the planner the plain form.
 
-The first run had 2 grounding violations. In one, ``about 30\% by train and the rest by tram'' came back with a tram share of 0.7, a subtraction the model must not do. In the other, a start given in UTC was converted to Melbourne time instead of being refused. Both quoted real text, so they passed the evidence check; only the evaluation's own value check caught them. That check now runs in intake (\src{src/agents/value_check.py}): an answer with a number, time, share or date its quote doesn't contain is sent back once, and if the value is still unsupported, the field is left empty and the planner is asked for it. Re-scored on the same model answers, no grounding violation reaches the user, and the check caught the same 2 values, with field accuracy at 97.9\%. Run live once more, both retries dropped the computed value. The parser behind the check can miss values it can't read, so zero here means zero that this parser can detect; a value that is in its quote but misread counts as a field error instead.
+The first run had 2 grounding violations. In one, ``about 30\% by train and the rest by tram'' came back with a tram share of 0.7, a subtraction the model must not do. In the other, a start given in UTC was converted to Melbourne time instead of being refused. Both quoted real text, so they passed the evidence check; only the evaluation's own value check caught them. That check now runs in intake (\src{src/agents/value_check.py}): an answer with a number, time, share or date its quote doesn't contain is sent back once, and if the value is still unsupported, the field is left empty and the planner is asked for it. Re-scored on the same model answers, no grounding violation reaches the user, and the check caught the same 2 values, with field accuracy at 97.9\%. Run live once more, both retries dropped the computed value. The parser behind the check can miss values it can't read, so zero here means zero that this parser can detect; a value that is in its quote but misread counts as a field error instead. The narration of results has its own grounding check (\src{src/agents/grounding.py}): a summary may use only the results' numbers and places, must keep every caveat, and is replaced by a template when it fails. It is tested with a stand-in model only and isn't yet shown to planners, so this criterion covers intake.
 
 \subsection{System}
 
@@ -418,7 +441,7 @@ Precomputed requests meet the 2\,s target at 2 threads, with a p95 of 0.56 to 1.
 
 \subsubsection{Deployment, canary and rollback}
 
-Each Cloud Run revision bakes in one model release. A promotion in \texttt{stoa\_train} publishes the release to the bucket, and a GitHub workflow builds the image, deploys a revision with no traffic, smoke-tests it, moves traffic, and smoke-tests the live URL; if that check fails, traffic moves back to the previous revision. A bucket lock keeps two deploys from overlapping. Retraining promotes a new model only when it beats the current champion on the same footing. No staged test with a deliberately bad revision is recorded, so the automatic rollback has not been demonstrated. \todo{Run or cite a staged bad-canary test, or keep this sentence.}
+Each Cloud Run revision bakes in one model release. A promotion in \texttt{stoa\_train} publishes the release to the bucket, and a GitHub workflow builds the image, deploys a revision with no traffic, smoke-tests it, moves traffic, and smoke-tests the live URL; if that check fails, traffic moves back to the previous revision. A bucket lock keeps two deploys from overlapping. Retraining promotes a new model only when it beats the current champion on the same footing. A staged test on 4 December checked both ways a candidate can fail, on a throwaway service with the same script, using faults injected into an uncommitted copy of the code. A candidate whose \texttt{/predict} failed for one variant failed its smoke test on the tag URL and never took traffic. A candidate built to pass on the tag URL and fail under live traffic took traffic, failed the live check, and the script moved traffic back by itself: it served live traffic for 19 seconds, the time the live smoke test takes to fail after its retries (\src{docs/api/deployment.md}, ``Staged bad-canary test'').
 
 \subsubsection{Sanity scenarios}
 

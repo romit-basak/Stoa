@@ -248,9 +248,6 @@ def create_app(
     )
     cors_raw = os.environ.get("STOA_CORS_ORIGINS", default_origins).strip()
     allow_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
-    # The map's animation and chokepoint payloads run to MBs of JSON; gzip cuts them
-    # about ten-fold. Only for clients that ask for it (Accept-Encoding).
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
@@ -260,8 +257,9 @@ def create_app(
     )
     # A 16,800-row /predict is 2.4 MB of JSON and about 0.25 MB gzipped; level 5 takes
     # tens of milliseconds and saves a few hundred on the wire (docs/api/resource_use.md).
-    # Only for clients that ask for it (Accept-Encoding: gzip).
-    app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=5)
+    # The map's animation and chokepoint payloads shrink about ten-fold too. Only for
+    # clients that ask for it (Accept-Encoding: gzip).
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
     # Outermost, so its total covers the other middleware too (src/api/timing.py).
     app.add_middleware(timing.ServerTiming)
 

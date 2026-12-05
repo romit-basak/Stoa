@@ -10,6 +10,7 @@ way gcloud parses them.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -53,7 +54,9 @@ case "${a[0]} ${a[1]} ${a[2]}" in
     exit 0 ;;
   "run services add-iam-policy-binding")
     echo "gcloud $*" >> "$S/calls"
-    for x in "$@"; do [ -f "$S/iam_fail" ] && [ "$x" = "serviceAccount:$(cat "$S/iam_fail")" ] && exit 1; done
+    for x in "$@"; do
+      [ -f "$S/iam_fail" ] && [ "$x" = "serviceAccount:$(cat "$S/iam_fail")" ] && exit 1
+    done
     exit 0 ;;
 esac
 case "${a[0]} ${a[1]}" in
@@ -67,7 +70,9 @@ case "${a[0]} ${a[1]}" in
   "builds submit")
     echo "gcloud $*" >> "$S/calls"
     prev=""; for x in "$@"; do
-      [ "$prev" = --config ] && { if [ "$x" = /dev/stdin ]; then cat > "$S/cloudbuild.yaml"; else cp "$x" "$S/cloudbuild.yaml"; fi; }
+      if [ "$prev" = --config ]; then
+        if [ "$x" = /dev/stdin ]; then cat; else cat "$x"; fi > "$S/cloudbuild.yaml"
+      fi
       prev=$x
     done
     exit 0 ;;
@@ -80,7 +85,7 @@ esac
 def env_of(args: list[str]) -> dict[str, str]:
     """The env vars of one `run deploy`, merged as gcloud's UpdateAction does."""
     env: dict[str, str] = {}
-    for flag, value in zip(args, args[1:]):
+    for flag, value in itertools.pairwise(args):
         if flag != "--set-env-vars":
             continue
         sep = ","
@@ -253,7 +258,9 @@ def test_sandbox_sets_its_service_env_and_flags_and_passes_options_on(tmp_path):
     assert got["STOA_API_SERVICE"] == "stoa-api-sandbox"
     assert got["STOA_SITE"] == "melbourne"
     assert got["STOA_API_CPU"] == "4" and got["STOA_API_MEMORY"] == "8Gi"
-    assert got["STOA_API_EXTRA_ENV"] == "STOA_SANDBOX=1,STOA_SANDBOX_BUCKET=stoa-dvc-data"
+    assert (
+        got["STOA_API_EXTRA_ENV"] == "STOA_SANDBOX=1,STOA_SANDBOX_BUCKET=stoa-dvc-data"
+    )
     assert got["STOA_API_EXTRA_FLAGS"] == (
         "--no-cpu-throttling --service-account stoa-sandbox@stoa-511822.iam.gserviceaccount.com"
     )
@@ -274,7 +281,9 @@ def test_sandbox_through_the_real_deploy_api(tmp_path):
     d = wired(tmp_path)
     shutil.copy(OPS / "deploy_sandbox.sh", d.repo / "ops" / "gcp")
     d.env["STOA_API_EXTRA_ENV"] = "STOA_MICROSIM_URL=https://given"
-    r = run(["bash", str(d.repo / "ops" / "gcp" / "deploy_sandbox.sh"), "--force"], d.env)
+    r = run(
+        ["bash", str(d.repo / "ops" / "gcp" / "deploy_sandbox.sh"), "--force"], d.env
+    )
     assert r.returncode == 0, r.stderr
     args = deploys(tmp_path)[-1]
     assert args[args.index("run") + 2] == "stoa-api-sandbox"
@@ -301,7 +310,10 @@ class Microsim:
             (self.repo / d / "x.txt").write_text("x")
         shutil.copy(OPS / "deploy_microsim.sh", gcp)
         (gcp / "microsim.Dockerfile").write_text("FROM scratch\n")
-        _stub(gcp / "smoke_microsim.sh", f'echo "smoke $*" >> "$STUB/calls"; exit {smoke}\n')
+        _stub(
+            gcp / "smoke_microsim.sh",
+            f'echo "smoke $*" >> "$STUB/calls"; exit {smoke}\n',
+        )
         git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run([*git[:3], "init", "-q"], check=True)
         subprocess.run([*git, "add", "-A"], check=True)
@@ -355,7 +367,9 @@ def test_microsim_first_deploy_is_private_and_sized_for_one_run(tmp_path):
     commit = args[args.index("--labels") + 1].removeprefix("stoa-commit=")
     assert args[args.index("--image") + 1].endswith(f"/stoa/stoa-microsim:{commit}")
     grants = [c for c in m.calls if "add-iam-policy-binding" in c]
-    assert any("serviceAccount:123-compute@developer.gserviceaccount.com" in c for c in grants)
+    assert any(
+        "serviceAccount:123-compute@developer.gserviceaccount.com" in c for c in grants
+    )
     assert any("serviceAccount:stoa-sandbox@stoa-511822" in c for c in grants)
     assert all("roles/run.invoker" in c for c in grants)
     assert "smoke https://stoa-microsim.run.app" in m.calls
@@ -367,7 +381,9 @@ def test_microsim_first_deploy_is_private_and_sized_for_one_run(tmp_path):
 def test_microsim_update_serves_the_new_revision_or_rolls_back(tmp_path):
     m = Microsim(tmp_path, live=True)
     assert m.run().returncode == 0
-    assert any("update-traffic stoa-microsim" in c and "--to-latest" in c for c in m.calls)
+    assert any(
+        "update-traffic stoa-microsim" in c and "--to-latest" in c for c in m.calls
+    )
 
     bad = Microsim(tmp_path / "bad", live=True, smoke=1)
     r = bad.run()
@@ -383,7 +399,9 @@ def test_microsim_public_skips_the_grants_and_a_missing_account_only_warns(tmp_p
     assert not any("add-iam-policy-binding" in c for c in m.calls)
 
     p = Microsim(tmp_path / "p", live=False)
-    (tmp_path / "p" / "iam_fail").write_text("stoa-sandbox@stoa-511822.iam.gserviceaccount.com")
+    (tmp_path / "p" / "iam_fail").write_text(
+        "stoa-sandbox@stoa-511822.iam.gserviceaccount.com"
+    )
     r = p.run()
     assert r.returncode == 0, r.stderr
     assert "couldn't grant roles/run.invoker to stoa-sandbox@" in r.stderr
@@ -399,7 +417,11 @@ def test_microsim_cloud_build_plan_and_missing_dockerfile(tmp_path):
 
     p = Microsim(tmp_path / "plan", live=True)
     r = p.run("--plan")
-    assert r.returncode == 0 and "would deploy" in r.stdout and "serving: ms-old" in r.stdout
+    assert (
+        r.returncode == 0
+        and "would deploy" in r.stdout
+        and "serving: ms-old" in r.stdout
+    )
     assert not deploys(tmp_path / "plan")
 
     n = Microsim(tmp_path / "none", live=False)
@@ -410,7 +432,8 @@ def test_microsim_cloud_build_plan_and_missing_dockerfile(tmp_path):
 
 SMOKE_CURL = r"""
 for x in "$@"; do case "$x" in Authorization:*) echo "$x" > "$STUB/auth" ;; esac; done
-prev=""; for x in "$@"; do [ "$prev" = --data-binary ] && printf '%s' "$x" > "$STUB/body"; prev=$x; done
+prev=""
+for x in "$@"; do [ "$prev" = --data-binary ] && printf '%s' "$x" > "$STUB/body"; prev=$x; done
 case "${@: -1}" in
   */health) cat "$STUB/health.json" ;;
   */run) cat "$STUB/run.json" ;;
@@ -425,7 +448,12 @@ def smoke(tmp: Path, health: dict, out: dict, **env) -> subprocess.CompletedProc
     _stub(bin_dir / "gcloud", PREFIX + GCLOUD)
     (tmp / "health.json").write_text(json.dumps(health))
     (tmp / "run.json").write_text(json.dumps(out))
-    full = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB": str(tmp), **env}
+    full = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "STUB": str(tmp),
+        **env,
+    }
     return run(["bash", str(OPS / "smoke_microsim.sh"), "https://ms.run.app/"], full)
 
 
@@ -506,7 +534,11 @@ def test_cities_stop_with_the_publish_command_when_a_release_is_missing(tmp_path
 
 @pytest.mark.parametrize(
     "site,message",
-    [("atlantis", "isn't a site"), ("melbourne", "stoa-api"), ("neu_boston", "Cloud Run")],
+    [
+        ("atlantis", "isn't a site"),
+        ("melbourne", "stoa-api"),
+        ("neu_boston", "Cloud Run"),
+    ],
 )
 def test_cities_refuse_sites_they_cant_deploy(tmp_path, site, message):
     r, calls = cities(tmp_path, {site: RELEASE}, site)
@@ -563,7 +595,9 @@ def test_dashboard_replay_url_and_no_sandbox(tmp_path):
     r = dashboard(tmp_path, STOA_EXPLORE_REPLAY_URL="https://replays.example/")
     assert r.returncode == 0, r.stderr
     assert "drawn boxes aren't offered" in r.stdout
-    explore = json.loads(json.loads((tmp_path / "envfile").read_text())["STOA_EXPLORE_CONFIG"])
+    explore = json.loads(
+        json.loads((tmp_path / "envfile").read_text())["STOA_EXPLORE_CONFIG"]
+    )
     assert explore["replay_url"] == "https://replays.example/"
     assert "sandbox_url" not in explore and list(explore["sites"]) == ["melbourne"]
 
@@ -571,16 +605,24 @@ def test_dashboard_replay_url_and_no_sandbox(tmp_path):
 # --- demo_day.sh.
 
 
-def svc_json(rev, *, cpu="4", memory="8Gi", latest=None, pinned=True, rmin="0", smin=None):
+def svc_json(
+    rev, *, cpu="4", memory="8Gi", latest=None, pinned=True, rmin="0", smin=None
+):
     traffic = {"revisionName": rev, "percent": 100}
     if not pinned:
         traffic["latestRevision"] = True
     doc = {
-        "metadata": {"annotations": {} if smin is None else {"run.googleapis.com/minScale": smin}},
+        "metadata": {
+            "annotations": {} if smin is None else {"run.googleapis.com/minScale": smin}
+        },
         "spec": {
             "template": {
                 "metadata": {"annotations": {"autoscaling.knative.dev/minScale": rmin}},
-                "spec": {"containers": [{"resources": {"limits": {"cpu": cpu, "memory": memory}}}]},
+                "spec": {
+                    "containers": [
+                        {"resources": {"limits": {"cpu": cpu, "memory": memory}}}
+                    ]
+                },
             }
         },
         "status": {"traffic": [traffic], "latestCreatedRevisionName": latest or rev},
@@ -624,10 +666,18 @@ def test_demo_up_warms_every_service_and_prints_the_hourly_cost(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "stoa-api-manhattan: not deployed, skipped" in r.stdout
     for name in FLEET:
-        assert any(f"services update {name} " in c and "--min 1" in c for c in calls), name
-        assert any(f"services update {name} " in c and "--no-cpu-throttling" in c for c in calls)
+        assert any(f"services update {name} " in c and "--min 1" in c for c in calls), (
+            name
+        )
+        assert any(
+            f"services update {name} " in c and "--no-cpu-throttling" in c
+            for c in calls
+        )
     # Pinned services move to the new revision; latest-following ones get it on their own.
-    assert any("update-traffic stoa-api " in c and "--to-revisions stoa-api-new=100" in c for c in calls)
+    assert any(
+        "update-traffic stoa-api " in c and "--to-revisions stoa-api-new=100" in c
+        for c in calls
+    )
     assert not any("update-traffic stoa-microsim" in c for c in calls)
     # 4 vCPU/8 GiB 0.3168 (x2), 4/12 0.3456, 2/4 0.1584, 1/0.5 0.0684 per hour.
     assert "about $1.2060 an hour ($28.94 a day)" in r.stdout
@@ -659,8 +709,12 @@ def test_demo_down_throttles_all_but_the_sandbox_and_flags_revision_minimums(tmp
     r, calls = demo(tmp_path, "down", fleet)
     assert r.returncode == 0, r.stderr
     assert any("services update stoa-api " in c and "--min 0" in c for c in calls)
-    assert any("services update stoa-api " in c and "--cpu-throttling" in c for c in calls)
-    assert any("services update stoa-api-sandbox " in c and "--min 0" in c for c in calls)
+    assert any(
+        "services update stoa-api " in c and "--cpu-throttling" in c for c in calls
+    )
+    assert any(
+        "services update stoa-api-sandbox " in c and "--min 0" in c for c in calls
+    )
     assert not any("stoa-api-sandbox" in c and "cpu-throttling" in c for c in calls)
     assert "revision keeps 1 instance(s)" in r.stderr
 

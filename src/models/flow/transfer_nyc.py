@@ -2,6 +2,7 @@
 
 Usage: python -m src.models.flow.transfer_nyc --model-uri URI [--weather-dir DIR]
        [--output-dir DIR] [--since YEAR] [--uni-teaching]
+       [--split selection|report|all] [--final]
 
 NYC DOT's bi-annual counts are evaluation only (CLAUDE.md, "Generalization"): nothing here
 fits a model on them. They're period totals, not hourly counts: a weekday 07-09 and 16-19 and
@@ -21,7 +22,10 @@ a Saturday 12-14, on both sides of the street, at 114 locations, twice a year. S
    city-wide scale fitted on k locations' counts, over random draws of the k locations.
 
 Calendar features Melbourne has and NYC doesn't are set as labelled assumptions
-(configs/transfer.yaml). Writes <output_dir>/transfer/nyc/: units.csv (the snapped segments),
+(configs/transfer.yaml). The locations are split into a selection half, which may be scored as
+often as needed (fixes are chosen and calibration fitted on it), and a report half, scored once
+at the end: `--split report` and `--split all` refuse to run without `--final`. Writes
+<output_dir>/transfer/nyc/<split>/: units.csv (the snapped segments),
 totals.csv (observed and predicted totals per location, round and window), calibration.csv
 and summary.json.
 """
@@ -31,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +45,8 @@ import pandas as pd
 import shapely
 import shapely.ops
 import yaml
+from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import pdist
 from scipy.stats import spearmanr
 
 from src.features import counts_hourly as ch
@@ -73,6 +80,77 @@ KEYS = ["loc", "year", "month", "period"]
 def load_transfer_config(path: Path | None = None) -> dict[str, Any]:
     with open(path or REPO_ROOT / "configs" / "transfer.yaml") as f:
         return yaml.safe_load(f)
+
+
+# --------------------------------------------------------------------------------------------
+# Selection and report halves
+# --------------------------------------------------------------------------------------------
+
+HALVES = ("selection", "report")
+
+
+def location_groups(xy: np.ndarray, radius_m: float) -> np.ndarray:
+    """Group id per location: single linkage at radius_m, so any two locations closer than
+    radius_m share a group and end up in the same half."""
+    if len(xy) < 2:
+        return np.zeros(len(xy), dtype=int)
+    tree = linkage(pdist(xy), method="single")
+    return fcluster(tree, t=radius_m, criterion="distance") - 1
+
+
+def split_locations(points: pd.DataFrame, seed: int, radius_m: float) -> pd.DataFrame:
+    """Each location's spatial group and half (selection or report).
+
+    `points` has loc, borough and x, y in metres. Locations within radius_m of each other
+    share a group (`location_groups`), and a group can span boroughs (the East River bridges
+    join Lower Manhattan to Downtown Brooklyn). Groups are shuffled with `seed` and taken
+    largest first; each goes to the half that leaves the boroughs most evenly split (the sum
+    over boroughs of the squared difference between the halves' counts), with ties going to a
+    seeded coin. So every borough is split about evenly and no group straddles the halves.
+    """
+    p = points[["loc", "borough", "x", "y"]].sort_values("loc").reset_index(drop=True)
+    p["group"] = location_groups(p[["x", "y"]].to_numpy(), radius_m)
+    boroughs = sorted(p["borough"].unique())
+    members = (
+        p.groupby(["group", "borough"]).size().unstack(fill_value=0)[boroughs]
+    )  # group x borough counts
+    rng = np.random.default_rng(seed)
+    groups = members.index.to_numpy()[rng.permutation(len(members))]
+    size = members.sum(axis=1)
+    groups = sorted(groups, key=lambda g: -size[g])  # stable: shuffled ties
+    diff = np.zeros(len(boroughs))  # selection minus report, per borough
+    half_of: dict[int, str] = {}
+    for g in groups:
+        m = members.loc[g].to_numpy()
+        cost = {"selection": ((diff + m) ** 2).sum(), "report": ((diff - m) ** 2).sum()}
+        if cost["selection"] == cost["report"]:
+            h = HALVES[int(rng.integers(2))]
+        else:
+            h = min(HALVES, key=lambda k: cost[k])
+        half_of[int(g)] = h
+        diff += m if h == "selection" else -m
+    p["half"] = p["group"].map(half_of)
+    return p[["loc", "borough", "group", "half"]]
+
+
+def locations_in(
+    cfg: dict[str, Any], split: str, final: bool = False
+) -> set[int] | None:
+    """The locations a run may score: one half, or every location (None) for `all`.
+
+    The report half (and `all`, which contains it) is scored once, at the end, so it needs
+    final=True (the `--final` flag); anything else raises.
+    """
+    if split not in (*HALVES, "all"):
+        raise ValueError(f"unknown split {split!r}: one of {HALVES + ('all',)}")
+    if split != "selection" and not final:
+        raise PermissionError(
+            f"the {split!r} split includes the report half, which is scored only once, at "
+            "the end: pass --final to score it"
+        )
+    if split == "all":
+        return None
+    return {int(v) for v in cfg["split"][split]}
 
 
 # --------------------------------------------------------------------------------------------
@@ -439,14 +517,38 @@ def fit_baselines(fcfg: dict[str, Any]) -> tuple[dict[str, Any], pd.DataFrame]:
     return fitted, osm
 
 
-def run(
-    model: Any,
+@dataclass
+class Prepared:
+    """Everything a model needs to predict NYC's count windows, built once per run."""
+
+    cfg: dict[str, Any]
+    site: str
+    since: int
+    uni_teaching: bool
+    split: str
+    units: pd.DataFrame
+    counts: pd.DataFrame
+    rounds_available: int
+    rows: pd.DataFrame
+    times: pd.DataFrame
+    events: pd.DataFrame
+    seg: pd.DataFrame  # segment features (no geometry), in the feature mask
+    shade_table: pd.DataFrame | None
+    shade_meta: dict[str, Any] | None
+
+
+def prepare(
     weather_dir: Path,
     since: int | None = None,
     uni_teaching: bool = False,
     cfg: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    split: str = "selection",
+    final: bool = False,
+) -> Prepared:
+    """Counts, snapped segments and hourly rows for the locations `split` allows
+    (`locations_in`: the report half and `all` need final=True)."""
     cfg = cfg or load_transfer_config()
+    allowed = locations_in(cfg, split, final)
     data_cfg, fcfg = load_config(), load_features_config()
     name = cfg["site"]
     site = data_cfg["sites"][name]
@@ -455,16 +557,18 @@ def run(
     feats = REPO_ROOT / fcfg["processed_dir"] / "features" / name
 
     points = gpd.read_file(raw / cfg["counts"])
-    counts = parse_counts(points)
-    counts_all = counts
-    counts = counts[counts["year"] >= since].reset_index(drop=True)
+    if allowed is not None:
+        points = points[points["loc"].astype(int).isin(allowed)].reset_index(drop=True)
+    counts_all = parse_counts(points)
+    counts = counts_all[counts_all["year"] >= since].reset_index(drop=True)
 
     seg = gpd.read_parquet(feats / "osm_segment_features.parquet")
     seg = seg[seg["in_feature_mask"]].reset_index(drop=True)
     crs = f"EPSG:{site['utm_epsg']}"
     units = snap(points.to_crs(crs), seg.to_crs(crs), cfg["snap"])
     log.info(
-        "snapped %d locations: %s",
+        "%s split: snapped %d locations: %s",
+        split,
         units["loc"].nunique(),
         units.groupby("kind")["loc"].nunique().to_dict(),
     )
@@ -476,10 +580,6 @@ def run(
     times = row_features(
         rows, holidays, weather, tuple(site["center"]), cfg, fcfg, uni_teaching
     )
-    rows_t = pd.concat([rows, times[["hour_of_week"]]], axis=1)
-    columns = list(model.metadata.get_input_schema().input_names())
-    seg_cols = [c for c in columns if c in seg.columns]
-    seg_tab = seg.set_index("segment_id")[seg_cols].astype("float32")
     shade_path = feats / "osm_segment_shade.parquet"
     shade_table = pd.read_parquet(shade_path) if shade_path.exists() else None
     shade_meta = (
@@ -494,17 +594,46 @@ def run(
         data_cfg,
         fcfg,
     )
-    x = design(
-        rows_t.drop(columns=["hour_of_week"]),
-        units,
-        times,
-        seg_tab,
-        shade_table,
-        shade_meta,
-        columns,
-        events,
+    return Prepared(
+        cfg=cfg,
+        site=name,
+        since=since,
+        uni_teaching=uni_teaching,
+        split=split,
+        units=units,
+        counts=counts,
+        rounds_available=int(counts_all[["year", "month"]].drop_duplicates().shape[0]),
+        rows=rows,
+        times=times,
+        events=events,
+        seg=pd.DataFrame(seg.drop(columns="geometry")),
+        shade_table=shade_table,
+        shade_meta=shade_meta,
     )
-    pred = model.predict(x[columns].astype("float32"))
+
+
+def prepared_design(
+    prep: Prepared, columns: list[str], seg_tab: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """One row per (hour row, unit segment) with every model column. `seg_tab` (segment
+    features indexed by segment_id) defaults to the site's own features for `columns`."""
+    if seg_tab is None:
+        seg_cols = [c for c in columns if c in prep.seg.columns]
+        seg_tab = prep.seg.set_index("segment_id")[seg_cols].astype("float32")
+    return design(
+        prep.rows,
+        prep.units,
+        prep.times,
+        seg_tab,
+        prep.shade_table,
+        prep.shade_meta,
+        columns,
+        prep.events,
+    )
+
+
+def add_model_predictions(x: pd.DataFrame, pred: Any) -> None:
+    """The model's mean (and interval, if it has one) as columns of x."""
     if isinstance(pred, pd.DataFrame):
         for c in ("predicted", "lower", "upper"):
             x[c] = pred[c].to_numpy()
@@ -513,37 +642,52 @@ def run(
         x["predicted"] = np.asarray(pred, dtype="float32").ravel()
         x["lower"] = x["upper"] = np.nan
 
-    fitted, _ = fit_baselines(fcfg)
-    unit_osm = seg_tab.copy()
+
+def add_baselines(x: pd.DataFrame, prep: Prepared) -> list[str]:
+    """Both network baselines' predictions as columns of x; returns their names."""
+    fitted, _ = fit_baselines(load_features_config())
+    seg_cols = sorted({c for b in fitted.values() for c in b.columns})
+    unit_osm = prep.seg.set_index("segment_id")[seg_cols].astype("float32")
+    ex = pd.DataFrame(
+        {
+            "location_id": x["segment_id"].to_numpy(),
+            "hour_of_week": x["hour_of_week"].to_numpy(),
+        }
+    )
     for rung, b in fitted.items():
-        ex = pd.DataFrame(
-            {
-                "location_id": x["segment_id"].to_numpy(),
-                "hour_of_week": x["hour_of_week"].to_numpy(),
-            }
-        )
         x[f"baseline_{rung}"] = b.predict(ex, unit_osm, np.arange(len(ex)))
+    return [f"baseline_{r}" for r in fitted]
 
-    pred_cols = ["predicted", "lower", "upper"] + [f"baseline_{r}" for r in fitted]
-    totals = window_totals(x, pred_cols).merge(counts, on=KEYS)
-    kinds = units.groupby("loc")["kind"].first()
+
+def totals_for(x: pd.DataFrame, prep: Prepared, pred_cols: list[str]) -> pd.DataFrame:
+    """Observed and predicted window totals per location, with the location's unit kind."""
+    totals = window_totals(x, pred_cols).merge(prep.counts, on=KEYS)
+    kinds = prep.units.groupby("loc")["kind"].first()
     totals["kind"] = totals["loc"].map(kinds)
+    return totals
 
+
+def summarise(
+    totals: pd.DataFrame,
+    prep: Prepared,
+    predictors: list[tuple[str, str]],
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """summary.json's content and the calibration curve, for (column, name) predictors."""
+    cfg = prep.cfg
     rng_seed = cfg["calibration"]["seed"]
     summary: dict[str, Any] = {
-        "site": name,
-        "since_year": since,
+        "site": prep.site,
+        "split": prep.split,
+        "since_year": prep.since,
         "rounds": sorted(
             f"{y}-{m:02d}"
-            for y, m in counts[["year", "month"]]
+            for y, m in prep.counts[["year", "month"]]
             .drop_duplicates()
             .itertuples(index=False)
         ),
-        "rounds_available": int(
-            counts_all[["year", "month"]].drop_duplicates().shape[0]
-        ),
-        "locations_snapped": units.groupby("kind")["loc"].nunique().to_dict(),
-        "uni_teaching": "teaching" if uni_teaching else "unknown",
+        "rounds_available": prep.rounds_available,
+        "locations_snapped": prep.units.groupby("kind")["loc"].nunique().to_dict(),
+        "uni_teaching": "teaching" if prep.uni_teaching else "unknown",
         "school_term": bool(cfg["school_term"]),
         "subsets": {},
     }
@@ -553,11 +697,7 @@ def run(
         "all": totals,
     }.items():
         res: dict[str, Any] = {}
-        for col, name in [
-            ("predicted", "model"),
-            ("baseline_space_syntax", "space_syntax"),
-            ("baseline_betweenness", "betweenness"),
-        ]:
+        for col, name in predictors:
             s = scores(t, col)
             rng = np.random.default_rng(rng_seed)
             curve = [
@@ -567,17 +707,47 @@ def run(
             ]
             for c in curve:
                 cal_rows.append({"subset": subset, "predictor": name, **c})
-            head = next(c for c in curve if c["k"] == cfg["calibration"]["headline_k"])
+            head = next(
+                (c for c in curve if c["k"] == cfg["calibration"]["headline_k"]), None
+            )
             s["log_mae_calibrated_k"] = cfg["calibration"]["headline_k"]
-            s["log_mae_calibrated"] = head["median"]
+            s["log_mae_calibrated"] = head["median"] if head else float("nan")
             res[name] = s
-        res["model"]["interval_coverage_summed"] = interval_coverage(t)
+        if "lower" in t.columns and "model" in res:
+            res["model"]["interval_coverage_summed"] = interval_coverage(t)
         summary["subsets"][subset] = res
+    return summary, pd.DataFrame(cal_rows)
+
+
+def run(
+    model: Any,
+    weather_dir: Path,
+    since: int | None = None,
+    uni_teaching: bool = False,
+    cfg: dict[str, Any] | None = None,
+    split: str = "selection",
+    final: bool = False,
+) -> dict[str, Any]:
+    prep = prepare(weather_dir, since, uni_teaching, cfg, split, final)
+    columns = list(model.metadata.get_input_schema().input_names())
+    x = prepared_design(prep, columns)
+    add_model_predictions(x, model.predict(x[columns].astype("float32")))
+    pred_cols = ["predicted", "lower", "upper"] + add_baselines(x, prep)
+    totals = totals_for(x, prep, pred_cols)
+    summary, calibration = summarise(
+        totals,
+        prep,
+        [
+            ("predicted", "model"),
+            ("baseline_space_syntax", "space_syntax"),
+            ("baseline_betweenness", "betweenness"),
+        ],
+    )
     return {
         "summary": summary,
-        "units": units,
+        "units": prep.units,
         "totals": totals,
-        "calibration": pd.DataFrame(cal_rows),
+        "calibration": calibration,
     }
 
 
@@ -608,17 +778,34 @@ def main() -> None:
         action="store_true",
         help="set the university-teaching flag on (sensitivity check)",
     )
+    ap.add_argument(
+        "--split",
+        choices=[*HALVES, "all"],
+        default="selection",
+        help="locations scored (configs/transfer.yaml, split): the selection half by "
+        "default; the report half and all locations need --final",
+    )
+    ap.add_argument(
+        "--final",
+        action="store_true",
+        help="allow scoring the report half: done once, at the end",
+    )
     args = ap.parse_args()
 
     data_cfg = load_config()
+    cfg = load_transfer_config()
+    locations_in(cfg, args.split, args.final)  # refuse before loading anything
     weather_dir = args.weather_dir or REPO_ROOT / data_cfg["raw_dir"] / "weather"
     model = load_model(args.model_uri)
-    out = run(model, weather_dir, args.since, args.uni_teaching)
+    out = run(
+        model, weather_dir, args.since, args.uni_teaching, cfg, args.split, args.final
+    )
     fcfg = flow_data.flow_config()
     dest = (
         flow_data.output_dir(fcfg, args.output_dir)
         / "transfer"
         / out["summary"]["site"]
+        / args.split
     )
     if args.uni_teaching:
         dest = dest / "uni_teaching"

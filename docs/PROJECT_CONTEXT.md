@@ -184,7 +184,7 @@ All features are per path segment (and per hour where time-varying). The model n
 - **Gradient boosting is the Tier 1 learned model.** The spatio-temporal GNN is Tier 2 and is adopted only if it beats the gradient-boosted model on held-out sensors. Data is dozens to low hundreds of sensors, not thousands.
 - **Baseline ladder** (each rung shows what the next adds): (1) shortest-path betweenness, (2) Space Syntax metrics + calibration, (3) hand-weighted costs, (4) learned model with all features.
 - **Why learning is needed at all:** static metrics can't express time variation, interactions (heat at noon in summer; rain with no shelter), or events.
-- **Shape vs. scale:** the general model learns relative patterns (which segments and hours are busier than others); per-site calibration sets the absolute scale from local counts. Calibration is the core of the generalization strategy, not an add-on (see 7.1).
+- **Shape vs. scale:** the general model learns relative patterns (which segments and hours are busier than others); per-site calibration sets the absolute scale from local counts. Calibration is the core of the generalization strategy, not an add-on (see 7.1). In practice it works per sensor in Melbourne, but a city-wide scale from a few counts didn't work in New York (7.1, "How to present it").
 
 ### 6.2 Path segmentation
 - Fine-tune a pretrained segmentation model on campus aerial imagery, using OSM footways as rough labels; detected informal paths are added to the graph.
@@ -287,11 +287,24 @@ Boston is demonstration only, so held-out Melbourne sensors alone can't tell us 
 5. **Ice: rule or omit.** Either apply an explicit, hand-set rule (e.g., a penalty on unsheltered, sloped segments below freezing with recent precipitation) labeled in the UI as an assumption, or leave ice out of Boston predictions. Never present it as learned. Team decision pending.
 6. **Name the campus gap.** For this semester, campus predictions don't capture class-change surges; class schedules would need their own data source. The UI and any write-up say so plainly.
 
-**How to present it:** don't claim the model generalizes globally. The claim is:
+**How to present it:** don't claim the model generalizes globally. The project has two layers, and each is claimed on its own evidence.
+
+*Demand* (the flow model: how many people use each street, each hour):
 - the model learns pedestrian patterns in Melbourne;
-- the within-Melbourne transfer test shows how well it handles unfamiliar kinds of areas;
-- the cross-city test shows what happens in a new city;
-- calibration with a small number of local counts closes much of the remaining gap (the calibration curve).
+- the within-Melbourne transfer test shows how well it handles unfamiliar kinds of areas, and one or two local sensors close much of the gap there (`docs/models/holdout_precincts.md`);
+- the cross-city test shows what happens in a new city. In New York the model ranks streets better than network structure alone but compresses their range, and a city-wide scale from a few counts doesn't help, because the error depends on the neighbourhood (`docs/models/nyc_transfer.md`, `docs/models/nyc_fixes.md`). How many people use a street depends on what's around it and on the city, so this layer is Melbourne-bound until it is trained on more cities.
+
+*Movement* (given a crowd: where it walks, which shortcuts it takes, how it moves and what it sees; forecast mode, walkers, microsimulation, viewshed):
+- it rests on physical rules (network distance, route choice, a walking model, line of sight), not on Melbourne's volumes;
+- it is tested on its own: event crowds at Marvel Stadium and the MCG, campus trajectories (Stanford Drone, validation only) and controlled experiments (Jülich). The results are in `docs/simulation/`;
+- the NYC result says nothing about this layer either way;
+- the first results (December 2026) don't yet support a transfer claim for this layer either. They say what to fix:
+  - Forecast mode passed narrowly at Marvel. With Marvel's settings frozen it passed at the MCG only against a weak background, and its walkers missed the river path that carries most of the MCG's crowd ([forecast.md](simulation/forecast.md)).
+  - A learned version did better within a venue but worse than the rules at a venue it hadn't seen ([learned_forecast.md](simulation/learned_forecast.md)).
+  - On a campus, people kept to busy paths more than the route rule's routes did ([route_choice_sdd.md](simulation/route_choice_sdd.md)).
+  - At the microsimulation's settings, JuPedSim moved dense crowds 2 to 3 times too slowly through a bottleneck. At the low densities seen at Melbourne's egress areas, that hardly matters ([microsim_validation.md](simulation/microsim_validation.md)).
+
+The success criterion in section 13 for NYC calibration ("error on log totals halved after calibrating on 5 locations") was missed: 5 locations cut it by about 5%.
 
 ### 7.2 Marathon case studies (Tier 2)
 
@@ -446,7 +459,7 @@ Caveats shown to the user: the post-event surge is the hardest to predict; this 
 
 **Decisions:** open-source microsimulator (after the licence check); graph and feature-table formats; weather source (proposed: ERA5 via Open-Meteo, already pulled); expo date and timeline; ice handling for Boston (labeled hand-set rule vs. omit); exact boundaries of the within-Melbourne transfer precincts.
 
-**Decided (success criteria, reviewed by the team, Oct 2026):** flow model ≥15% lower MAE on log counts than Space Syntax + calibration on held-out sensors (**lowered to ≥10% by team decision, 16 Nov 2026**: no fair attempt reached 15%; see `docs/models/accuracy_target.md`); 80% intervals cover 75–85%; NYC rank correlation ≥0.6 uncalibrated, and error on log totals halved after calibrating on 5 locations; segmentation recall ≥0.7 on known informal paths; intake agent ≥90% field-level accuracy with zero grounding violations reaching the user; p95 latency ≤2 s for precomputed scenarios. Full list in the scoping document, section 11.
+**Decided (success criteria, reviewed by the team, Oct 2026):** flow model ≥15% lower MAE on log counts than Space Syntax + calibration on held-out sensors (**lowered to ≥10% by team decision, 16 Nov 2026**: no fair attempt reached 15%; see `docs/models/accuracy_target.md`); 80% intervals cover 75–85%; NYC rank correlation ≥0.6 uncalibrated, and error on log totals halved after calibrating on 5 locations (**both missed**, 0.37 and about 5%: see 7.1 and `docs/models/nyc_transfer.md`); segmentation recall ≥0.7 on known informal paths; intake agent ≥90% field-level accuracy with zero grounding violations reaching the user; p95 latency ≤2 s for precomputed scenarios. Full list in the scoping document, section 11.
 
 **Verify:** JuPedSim / Vadere licences; what Geopath and similar outdoor-advertising measurement already cover; Emporium Melbourne's exact opening date (news); controlled pedestrian-experiment data (Jülich archive); Melbourne Marathon route vs. sensors and race years in coverage; whether a usability test needs ethics review (if published); Metro Tunnel station entrance locations and opening dates (for the graph); newest NEU buildings' heights in the Boston buildings data; MBTA gated entries; NEU Dewey access; Cloud Composer pricing; competitor feature claims (do microsimulation tools support outdoor/climate features?) before stating them in a pitch.
 

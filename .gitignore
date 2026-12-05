@@ -37,3 +37,6 @@ build/
 dump/
 # Local Docker Compose additions (e.g. mounting a gcloud login for the bucket). Machine-specific.
 docker-compose.override.yml
+
+# Local MLflow stores for side studies and evaluations (the NYC fixes study, src/agents/eval_intake.py).
+mlruns/

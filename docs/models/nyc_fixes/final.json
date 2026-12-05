@@ -1,0 +1,84 @@
+{
+  "A": {
+    "candidate": "monotone_a",
+    "report": {
+      "locations": 49,
+      "spearman": 0.42955782312925167,
+      "log_mae": 0.7149855979361962,
+      "median_log_ratio": -0.1020423292204029
+    },
+    "report_city_scale_from_selection": 0.8605812956906885,
+    "report_tier_scales_from_selection": 0.7597367790750259,
+    "scales": {
+      "city": -0.692157317494048,
+      "tiers": {
+        "0": -0.5386894502296764,
+        "1": -1.2061754282343788,
+        "2": -0.3304144565917766
+      }
+    },
+    "all_streets": {
+      "locations": 97,
+      "spearman": 0.3177949014657409,
+      "log_mae": 0.8440679622861283,
+      "median_log_ratio": -0.4266872936516606,
+      "log_mae_cal5_citywide": 0.8115360082794776
+    }
+  },
+  "B": {
+    "candidate": "baseline",
+    "report": {
+      "locations": 49,
+      "spearman": 0.5181972789115645,
+      "log_mae": 0.7328035846728295,
+      "median_log_ratio": 0.009484282182103954
+    },
+    "report_city_scale_from_selection": 0.8881139377572085,
+    "report_tier_scales_from_selection": 0.8459546874315819,
+    "scales": {
+      "city": -0.6500839058525291,
+      "tiers": {
+        "0": -0.5088815041560805,
+        "1": -0.9243529983979133,
+        "2": -0.518286979320933
+      }
+    },
+    "report_final": 0.8881139377572085
+  },
+  "post_hoc:diag_ghsl_monotone": {
+    "candidate": "diag_ghsl_monotone",
+    "report": {
+      "locations": 49,
+      "spearman": 0.5306462585034013,
+      "log_mae": 0.701730278997886,
+      "median_log_ratio": -0.10451516971964203
+    },
+    "report_city_scale_from_selection": 0.8217521863688104,
+    "report_tier_scales_from_selection": 0.8616188019683645,
+    "scales": {
+      "city": -0.6877037063476886,
+      "tiers": {
+        "0": -0.3323847241132666,
+        "1": -0.8993488668934964,
+        "2": -0.830886471979352
+      }
+    }
+  },
+  "registered_v2": {
+    "report": {
+      "locations": 49,
+      "spearman": 0.4889795918367346,
+      "log_mae": 0.7460533209269561,
+      "median_log_ratio": -0.05185642471700902
+    },
+    "report_city_scale_from_selection": 0.8865124300240083,
+    "report_tier_scales_from_selection": 0.8616862033829447,
+    "all_streets": {
+      "locations": 97,
+      "spearman": 0.3625955536853916,
+      "log_mae": 0.8646741814480241,
+      "median_log_ratio": -0.45516447552876826,
+      "log_mae_cal5_citywide": 0.8228472498862113
+    }
+  }
+}

@@ -342,7 +342,7 @@ def dispatch(release: str, site: str) -> bool:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
             },
-            json={"ref": BRANCH, "inputs": {"release": release}},
+            json={"ref": BRANCH, "inputs": {"release": release, "site": site}},
             timeout=30,
         )
         r.raise_for_status()
@@ -351,7 +351,7 @@ def dispatch(release: str, site: str) -> bool:
             "couldn't trigger deploy-api.yml (%s); its schedule will deploy it", e
         )
         return False
-    log.info("triggered deploy-api.yml for %s", release)
+    log.info("triggered deploy-api.yml for %s (%s)", release, site)
     return True
 
 

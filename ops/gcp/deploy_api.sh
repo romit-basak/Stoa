@@ -40,8 +40,19 @@ SERVICE=${STOA_API_SERVICE:-stoa-api}
 SITE=${STOA_SITE:-melbourne}
 BUCKET=${STOA_SERVING_BUCKET:-stoa-dvc-data}
 IMAGE=${STOA_API_IMAGE:-$REGION-docker.pkg.dev/$PROJECT/stoa/$SERVICE}
-CPU=${STOA_API_CPU:-4}
-MEMORY=${STOA_API_MEMORY:-8Gi}
+# A site can ask for more in configs/data.yaml (sites.<site>.serve_resources); the
+# STOA_API_CPU and STOA_API_MEMORY variables still win.
+site_res() {
+  python3 - "$(cd "$(dirname "$0")/../.." && pwd)/configs/data.yaml" "$SITE" "$1" <<'PY' 2>/dev/null || true
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))
+print(cfg.get("sites", {}).get(sys.argv[2], {}).get("serve_resources", {}).get(sys.argv[3], ""))
+PY
+}
+CPU=${STOA_API_CPU:-$(site_res cpu)}
+CPU=${CPU:-4}
+MEMORY=${STOA_API_MEMORY:-$(site_res memory)}
+MEMORY=${MEMORY:-8Gi}
 MIN_INSTANCES=${STOA_API_MIN_INSTANCES:-0}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -163,7 +174,8 @@ out tag "$tag"
 say "building $tag"
 gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1
 docker build --platform linux/amd64 -f "$work/ctx/ops/gcp/api.Dockerfile" \
-  --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" -t "$tag" "$work/ctx"
+  --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" \
+  --build-arg STOA_SITE="$SITE" -t "$tag" "$work/ctx"
 docker push "$tag"
 
 # --- 3. Deploy without traffic, smoke-test the candidate.
@@ -189,12 +201,13 @@ say "deploying a revision ${previous:+without traffic (serving: $previous)}"
 # - min 0 keeps idle cost at zero unless STOA_API_MIN_INSTANCES says otherwise; max 2 caps
 #   the bill on a public URL.
 # --set-env-vars replaces every env var set on the service earlier (as --clear-env-vars did),
-# so each revision runs what its image says plus the thread counts, which follow --cpu.
+# so each revision runs what its image says plus the site and the thread counts (which follow
+# --cpu). Without STOA_SITE every service would serve the training site.
 g run deploy "$SERVICE" --region "$REGION" --image "$tag" \
   --cpu "$CPU" --memory "$MEMORY" --min-instances "$MIN_INSTANCES" --max-instances 2 \
   --concurrency 4 --timeout 900 --session-affinity --cpu-boost --port 8080 \
   --allow-unauthenticated \
-  --set-env-vars "OMP_NUM_THREADS=$CPU,NUMBA_NUM_THREADS=$CPU" \
+  --set-env-vars "STOA_SITE=$SITE,OMP_NUM_THREADS=$CPU,NUMBA_NUM_THREADS=$CPU" \
   --labels "stoa-release=$release,stoa-commit=$commit" \
   ${no_traffic[@]+"${no_traffic[@]}"} --quiet
 revision=$(describe --format='value(status.latestCreatedRevisionName)')

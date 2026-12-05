@@ -182,7 +182,7 @@ def test_a_refused_run_is_passed_on_as_422(monkeypatch):
 
     seen = {}
 
-    def post(url, json, timeout):
+    def post(url, json, timeout, headers=None):
         seen.update(url=url, timeout=timeout)
         return Answer(422, {"detail": "at most 2000 agents"})
 

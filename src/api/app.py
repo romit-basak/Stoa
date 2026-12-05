@@ -46,7 +46,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes, prediction_log, storefronts
+from src.api import agent_routes, chokepoint_routes, prediction_log, storefronts
 from src.api import model as model_mod
 from src.api.features import (
     BadHours,
@@ -423,6 +423,7 @@ def create_app(
         return state["agent"]
 
     app.include_router(agent_routes.router(agent_deps))
+    app.include_router(chokepoint_routes.router(agent_deps))
     return app
 
 

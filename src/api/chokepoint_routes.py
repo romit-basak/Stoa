@@ -24,6 +24,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.agents.forecast_walkers import ForecastRoutes
 from src.simulation import chokepoint as ck
 
 ENV_URL = "STOA_MICROSIM_URL"
@@ -45,30 +46,8 @@ def width_caveat(half_width_m: float) -> str:
     )
 
 
-@dataclass
-class ForecastRoutes:
-    """A forecast bundle's routes, as the chokepoint needs them.
-
-    `routes` has one row per route: `route`, `phase` ("arrival" or "departure"),
-    `length_m`, `segments` (segment IDs in walking order: access point to gate for
-    arrivals, gate to access point for departures) and `starts` (expected walkers starting
-    the route in each block). `blocks` are the blocks' local start times, no offset.
-    """
-
-    routes: pd.DataFrame
-    blocks: pd.DatetimeIndex
-    speed_mps: float
-
-
 def forecast_routes_for(bundle: Any) -> ForecastRoutes | None:
-    """The bundle's routes, or None when it isn't a forecast bundle that has them.
-
-    TODO(workstream B): the forecast bundle doesn't keep its routes yet. Once
-    src/simulation/forecast.py keeps `segments` and per-block `starts` on Forecast.routes,
-    the bundle (or the session, keyed by bundle_id) should expose them here as a
-    ForecastRoutes, with each route's segments in walking order. Until then this reads a
-    `forecast_routes` attribute and finds none on today's bundles.
-    """
+    """The bundle's routes, or None when it isn't a forecast bundle that kept them."""
     if getattr(bundle, "kind", None) != "forecast":
         return None
     found = getattr(bundle, "forecast_routes", None)

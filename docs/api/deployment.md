@@ -255,9 +255,13 @@ All of them scale to zero (min 0, max 2) until `demo_day.sh up` says otherwise.
 
 ### One-time IAM (project owner)
 
+The block pastes into zsh as it is: its comments have no apostrophes, which zsh would read as an opening quote when `interactivecomments` is off. It grants the deploy permission to the account gcloud is logged in as; set `DEPLOYER` to someone else's address if they will run `deploy_sandbox.sh`.
+
+A new account can take a minute to reach Cloud Storage. If the bucket binding answers that the account does not exist, wait and run that one command again.
+
 ```bash
 P=stoa-511822
-# The sandbox's runtime account: read and write gs://stoa-dvc-data/sandbox/, nothing else.
+# The sandbox runtime account: read and write gs://stoa-dvc-data/sandbox/, nothing else.
 gcloud iam service-accounts create stoa-sandbox --display-name "Stoa sandbox API" --project $P
 SBX=stoa-sandbox@$P.iam.gserviceaccount.com
 cat > sandbox-condition.yaml <<'YAML'
@@ -272,10 +276,16 @@ gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
   --member "serviceAccount:$SBX" --role roles/storage.objectUser \
   --condition-from-file=sandbox-condition.yaml
 # Whoever runs deploy_sandbox.sh deploys as that account.
+DEPLOYER=$(gcloud config get-value account)
 gcloud iam service-accounts add-iam-policy-binding $SBX --project $P \
-  --member "user:<deployer>" --role roles/iam.serviceAccountUser
-# deploy_microsim.sh grants these itself; by hand they are:
-for sa in 993920967496-compute@developer.gserviceaccount.com $SBX; do
+  --member "user:$DEPLOYER" --role roles/iam.serviceAccountUser
+```
+
+`deploy_microsim.sh` grants `roles/run.invoker` on `stoa-microsim` to the default compute account and to `stoa-sandbox` itself, once the service exists. By hand, after the first microsim deploy, that is:
+
+```bash
+P=stoa-511822
+for sa in 993920967496-compute@developer.gserviceaccount.com stoa-sandbox@$P.iam.gserviceaccount.com; do
   gcloud run services add-iam-policy-binding stoa-microsim --region us-east1 --project $P \
     --member "serviceAccount:$sa" --role roles/run.invoker
 done
@@ -338,7 +348,7 @@ To repeat it (an Editor account needs a token, because the new service can't be 
 ```bash
 export STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token)
 STOA_API_SERVICE=stoa-api-canary ops/gcp/deploy_api.sh --force   # baseline
-# inject a fault in src/api/app.py's predict(), don't commit it, then:
+# inject a fault in predict() in src/api/app.py, do not commit it, then:
 STOA_API_SERVICE=stoa-api-canary ops/gcp/deploy_api.sh --force   # expect exit 1, old revision serving
 gcloud run services describe stoa-api-canary --region us-east1 --format='yaml(status.traffic)'
 gcloud run services delete stoa-api-canary --region us-east1 --quiet

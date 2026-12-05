@@ -165,19 +165,29 @@ class SiteTables:
         return tf.event_inputs(self.site, self.data_cfg, self.fcfg)
 
     @cached_property
-    def _shade_by_segment(self) -> pd.DataFrame | None:
+    def _shade_by_segment(
+        self,
+    ) -> tuple[pd.DataFrame, dict[str, tuple[int, int]]] | None:
+        """The shade table sorted by segment, and each segment's (start, stop) rows in it."""
         if self.shade is None:
             return None
-        return self.shade.set_index("segment_id").sort_index()
+        table = self.shade.sort_values("segment_id", kind="stable").reset_index(
+            drop=True
+        )
+        seg = table["segment_id"].to_numpy(dtype=object)
+        starts = np.flatnonzero(np.r_[True, seg[1:] != seg[:-1]])
+        stops = np.r_[starts[1:], len(seg)]
+        return table, dict(zip(seg[starts], zip(starts.tolist(), stops.tolist())))
 
     def shade_rows(self, segment: pd.Series) -> pd.DataFrame | None:
         """The shade table's rows for these segments: what shade_columns keeps of the whole
-        table (1.7 million rows for Melbourne), found by index instead of a scan."""
-        table = self._shade_by_segment
-        if table is None:
+        table (1.7 million rows for Melbourne), found by position instead of a scan."""
+        if self._shade_by_segment is None:
             return None
-        wanted = table.index.intersection(pd.Index(segment.dropna().unique()))
-        return table.loc[wanted].rename_axis("segment_id").reset_index()
+        table, spans = self._shade_by_segment
+        parts = [np.arange(*spans[s]) for s in segment.dropna().unique() if s in spans]
+        pos = np.concatenate(parts) if parts else np.empty(0, dtype=np.int64)
+        return table.iloc[pos].reset_index(drop=True)
 
     @cached_property
     def _columns(self) -> dict[str, tuple[list[str], list[str]]]:

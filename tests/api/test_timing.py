@@ -187,3 +187,26 @@ def test_large_responses_are_gzipped_for_clients_that_ask(tables):  # noqa: F811
     assert "content-encoding" not in plain.headers
     assert zipped.json() == plain.json()
     assert "server-timing" in zipped.headers
+
+
+def test_shade_rows_are_the_rows_a_filter_would_keep(tables):  # noqa: F811
+    import dataclasses
+
+    shade = pd.DataFrame(
+        {
+            "segment_id": ["b", "a", "b", "c", "a", "b"],
+            "sun_bin": [0, 0, 1, 0, 1, 2],
+            "shade_portable": np.arange(6, dtype="float32"),
+            "shade_rich": np.arange(6, dtype="float32") / 10,
+        }
+    )
+    t = dataclasses.replace(tables, shade=shade)
+    got = t.shade_rows(pd.Series(["b", "z", "a", "b"]))
+    want = shade[shade["segment_id"].isin(["a", "b"])]
+    key = ["segment_id", "sun_bin"]
+    pd.testing.assert_frame_equal(
+        got.sort_values(key).reset_index(drop=True),
+        want.sort_values(key).reset_index(drop=True),
+    )
+    assert t.shade_rows(pd.Series(["z"])).empty
+    assert tables.shade_rows(pd.Series(["a"])) is None  # no shade table

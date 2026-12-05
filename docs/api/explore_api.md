@@ -199,7 +199,7 @@ It returns the scenario (agent_api.md), with each field's source. Then call `POS
 
 **Route fields:**
 - **`routes[].starts`** is the expected number of walkers starting that route in each block. Each route runs from its access point (a stop, a station or a ring node) to the gate for arrivals, and from the gate for departures.
-- **Totals add up:** the `starts` over all routes and blocks sum to the crowd. The `segments[].walkers` summed over a segment's blocks equal that segment's walker total in the bundle.
+- **Totals add up:** the `starts` of one phase's routes, over all blocks, sum to the crowd. Arrivals and departures each carry the whole crowd, so all `starts` together come to twice the crowd. The `segments[].walkers` summed over a segment's blocks equal that segment's walker total in the bundle.
 - **`people_per_dot`** is chosen so at most about 3,000 dots are on screen at once.
 
 **How the page draws it:**

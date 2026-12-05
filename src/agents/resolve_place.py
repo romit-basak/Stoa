@@ -46,6 +46,7 @@ KINDS = {
     # user places them on the map.
 }
 SEARCH_ALL = {None, "landmark"}  # no kind given, or one that could be any kind of place
+TRANSIT_TWIN = {"station": "stop", "stop": "station"}
 GATE_WORDS = {"gate", "gates", "entrance", "entrances", "entry", "door", "exit"}
 KIND_WORDS = {
     "gate": GATE_WORDS,
@@ -157,6 +158,27 @@ def resolve(
     anchor_name: str = "the anchor",
 ) -> list[Candidate]:
     """Ranked candidates for `query`; `anchor` is the confirmed anchor's geometry, if any."""
+    found = _ranked(query, gaz, cfg, grid_north_deg, anchor, anchor_name)
+    if not found and query.kind in TRANSIT_TWIN:
+        # Planners call a light-rail stop a station ("Northeastern station"), and the
+        # other way round, so a lookup that finds nothing tries the other kind.
+        kind_words = KIND_WORDS[query.kind]
+        mention = " ".join(w for w in words(query.mention) if w not in kind_words)
+        twin = query.model_copy(
+            update={"kind": TRANSIT_TWIN[query.kind], "mention": mention}
+        )
+        found = _ranked(twin, gaz, cfg, grid_north_deg, anchor, anchor_name)
+    return found
+
+
+def _ranked(
+    query: PlaceQuery,
+    gaz: gpd.GeoDataFrame,
+    cfg: dict[str, Any],
+    grid_north_deg: float,
+    anchor: Any,
+    anchor_name: str,
+) -> list[Candidate]:
     pcfg = cfg["places"]
     if query.kind in SEARCH_ALL:
         cands = gaz

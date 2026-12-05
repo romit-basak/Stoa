@@ -144,3 +144,22 @@ def test_kinds_the_gazetteer_lacks_go_to_the_map_and_no_kind_searches_all():
     c = top(PlaceQuery(mention="Gate 3"), gaz)
     assert [x.name for x in c] == ["Gate 3"]
     assert top(PlaceQuery(mention="Gate 3", kind="entrance"), gaz)[0].name == "Gate 3"
+
+
+def test_a_station_lookup_that_finds_nothing_tries_stops_and_the_other_way_round():
+    gaz = gazetteer(
+        [
+            ("node/1", "stop", "Northeastern", [], at(0, 200)),
+            ("node/2", "station", "Ruggles", [], at(90, 400)),
+            ("node/3", "stop", "Ruggles - Berth A1", [], at(90, 420)),
+            ("node/4", "station", "Symphony", [], at(180, 300)),
+        ]
+    )
+    station = top(PlaceQuery(mention="Northeastern station", kind="station"), gaz)
+    assert [x.place_id for x in station] == ["node/1"]
+    stop = top(PlaceQuery(mention="Symphony stop", kind="stop"), gaz)
+    assert [x.place_id for x in stop] == ["node/4"]
+    # What's found under the asked kind is never mixed with the other.
+    found = top(PlaceQuery(mention="Ruggles station", kind="station"), gaz)
+    assert [x.place_id for x in found] == ["node/2"]
+    assert top(PlaceQuery(mention="Ruggles stop", kind="stop"), gaz)[0].kind == "stop"

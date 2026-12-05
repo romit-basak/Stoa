@@ -104,6 +104,7 @@ sites:
   neu_boston:
     aliases:
       Massachusetts Avenue: [Mass Ave]
+      Museum of Fine Arts: [MFA]  # the Green Line stop, once halts count as tram stops
 
 places:
   max_candidates: 5
@@ -131,6 +132,18 @@ llm:
   temperature: 0
   timeout_s: 60   # real Gemini calls took 17-67 s (Arshmehar's runs, 1 December 2026)
   max_input_chars: 2000
+
+# The narration of a run's results (src/agents/narrate.py) and its grounding check
+# (src/agents/grounding.py).
+narration:
+  # Segments the template lists per result, busiest (or most changed) first; it says the rest
+  # are on the map.
+  max_segments: 8
+  # Words the model's summary must never use (core rules 7 and 8): crowd-safety readings, and
+  # "customers" for passersby. Matched as whole words; the caveats are code's and exempt.
+  # Proposed; the team to confirm.
+  banned: [safe, safely, safety, unsafe, guarantee, guaranteed, guarantees, certified,
+    customer, customers]
 
 # Closures in a scenario (src/agents/runtime.py, src/scenarios/closures.py).
 closures:

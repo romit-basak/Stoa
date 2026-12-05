@@ -710,8 +710,16 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
     if a.segment_ids:
         ids = [x for x in a.segment_ids if x not in closed]
     else:
+        # On a drawn box the walkers also route over the build's margin, which the box's
+        # tables leave out (src/api/sandbox.py): report only segments inside the box.
+        pool = result.hourly
+        if is_drawn_box(rt):
+            inside = pool[pool["segment_id"].map(rt.has_segment)]
+            pool = inside if len(inside) else pool
         ids = top_segments(
-            result.hourly, int(fw.walkers_config().get("report_segments", 10)), closed
+            pool,
+            int(fw.walkers_config().get("report_segments", 10)),
+            closed,
         )
     hours = sorted(
         result.hourly.loc[result.hourly["segment_id"].isin(ids), "hour"].unique()
@@ -754,6 +762,13 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
         ),
     )
     return bundle.model_dump(mode="json")
+
+
+def is_drawn_box(rt: Any) -> bool:
+    """Whether the runtime serves a site drawn as a box (its generated record has `box`)."""
+    tables = getattr(rt, "tables", None)
+    cfg = getattr(tables, "data_cfg", None) or {}
+    return bool(cfg.get("sites", {}).get(getattr(rt, "site", None), {}).get("box"))
 
 
 def usable_adjustments(

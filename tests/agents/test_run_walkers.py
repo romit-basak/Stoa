@@ -304,3 +304,15 @@ def test_only_segments_with_features_become_usable_ids(on, monkeypatch):
         s, "edit_graph", {"scenario_id": sid, "action": "close", "segment_ids": ["x"]}
     )
     assert not r.ok and "unknown IDs" in r.error
+
+
+def test_is_drawn_box_reads_the_site_record():
+    from types import SimpleNamespace
+
+    def rt(record):
+        cfg = {"sites": {"s": record}}
+        return SimpleNamespace(site="s", tables=SimpleNamespace(data_cfg=cfg))
+
+    assert tools.is_drawn_box(rt({"box": [0, 0, 0.01, 0.01]}))
+    assert not tools.is_drawn_box(rt({"bbox": [0, 0, 1, 1]}))
+    assert not tools.is_drawn_box(SimpleNamespace(site="s"))  # a fake runtime

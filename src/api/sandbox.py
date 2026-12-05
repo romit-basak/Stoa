@@ -439,7 +439,9 @@ def box_tables(site_id: str):
 
 
 def box_site_routes(cfg: dict[str, Any]):
-    """GET /site for a box: the drawn box (not the build extent) and the box caveats."""
+    """Routes a box serves in place of a site's own: GET /site with the drawn box (not the
+    build extent) and the box caveats, and a walker forecast's animation with segment
+    shading inside the box only (its routes may start in the margin, so they're kept)."""
 
     def make(get_deps) -> APIRouter:
         from src.api import agent_routes
@@ -461,6 +463,34 @@ def box_site_routes(cfg: dict[str, Any]):
                 "segments": doc.get("segments"),
                 "build_s": doc.get("build_s"),
             }
+            return body
+
+        @r.get("/agent/sessions/{sid}/bundles/{bid}/animation")
+        def animation(sid: str, bid: str) -> dict[str, Any]:
+            from src.scenarios.new_ids import is_new_id
+
+            deps = get_deps()
+            a = deps.sessions.get(sid)
+            b = a.session.bundles.get(bid)
+            if b is None:
+                raise HTTPException(404, f"no result {bid}")
+            if b.kind not in ("prediction", "forecast"):
+                raise HTTPException(422, "only runs and walker forecasts are animated")
+            frame = a.session.frames.get(bid)
+            if frame is None:
+                raise HTTPException(
+                    410, "this result's animation data is no longer kept: run it again"
+                )
+            if b.kind == "prediction":
+                return agent_routes.run_animation(b, frame)
+            body = agent_routes.forecast_animation(b, frame)
+            served = deps.runtime.tables.segments.index
+            body["segments"] = [
+                s
+                for s in body["segments"]
+                if s["segment_id"] in served or is_new_id(s["segment_id"])
+            ]
+            body["caveats"].append(cfg["animation_caveat"])
             return body
 
         return r

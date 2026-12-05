@@ -18,3 +18,5 @@ restart_message: "The build stopped when the service restarted. Draw the box aga
 caveats:
   - "Only paths inside the drawn box are shown and predicted. The build adds 1.7 km around it so the network measures of paths in the box are complete; paths in that margin are cut off at its edge, so they aren't served."
   - "The model learned from Melbourne's counts. It isn't claimed to hold everywhere: in a new city it gives a relative pattern, and only local counts can set the absolute numbers."
+# Added to a walker forecast's animation on a box.
+animation_caveat: "Segment shading covers the paths inside the drawn box. Routes are drawn whole, so some start in the margin around it."

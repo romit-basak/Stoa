@@ -424,3 +424,51 @@ def test_the_normal_app_has_no_sandbox_routes(monkeypatch):
     assert {"/predict", "/site", "/health", "/agent/sessions"} <= paths
     c = TestClient(app)  # no lifespan: nothing is loaded
     assert c.post("/sites", json={"bbox": NEU}).status_code == 404
+
+
+def test_a_forecast_animation_shades_the_box_only(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    with sandbox_client(monkeypatch) as c:
+        sid = c.post("/sites", json={"bbox": NEU}).json()["site_id"]
+        wait_ready(c, sid)
+        ses = c.post(f"/sites/{sid}/agent/sessions", json={}).json()["session_id"]
+        deps = c.app.state.site_apps.get(sid).state.stoa["agent"]
+        session = deps.sessions.get(ses).session
+        times = pd.date_range("2026-12-07 18:00", periods=2, freq="5min")
+        session.bundles["res-9"] = SimpleNamespace(
+            kind="forecast", bundle_id="res-9", hours=[], caveats=["walkers"]
+        )
+        route = [[NEU[2] + 0.005, 42.34], [NEU[0] + 0.001, 42.34]]
+        session.frames["res-9"] = SimpleNamespace(
+            routes=pd.DataFrame(
+                {
+                    "route_id": [0],
+                    "phase": ["arrival"],
+                    "destination": ["walk ring 3"],
+                    "gate": [0],
+                    "length_m": [900.0],
+                    "coordinates": [route],
+                    "starts": [np.array([3.0, 2.0])],
+                    "walkers": [5.0],
+                }
+            ),
+            blocks=pd.DataFrame(
+                {
+                    "segment_id": ["1-0", "9-0"],
+                    "block": [times[0], times[1]],
+                    "to_venue": [3.0, 2.0],
+                    "from_venue": [0.0, 0.0],
+                }
+            ),
+            block_times=list(times),
+            block_minutes=5,
+            speed_mps=1.3,
+            access=pd.DataFrame({"name": ["walk ring 3"], "mode": ["walk"]}),
+        )
+        r = c.get(f"/sites/{sid}/agent/sessions/{ses}/bundles/res-9/animation")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert [s["segment_id"] for s in body["segments"]] == ["1-0"]
+        assert len(body["routes"]) == 1  # drawn whole, from the margin
+        assert "inside the drawn box" in body["caveats"][-1]

@@ -54,3 +54,63 @@ metro_tunnel_test:
     - {mention: "the streets around the new State Library and Town Hall stations", kind: street}
     - {mention: "Swanston Street by the university", kind: street}
   direction_evidence: busier
+
+sdd_route_choice:
+  # Does the walkers' route rule (walkers.sample_routes and route_shape) match the paths people
+  # took on Stanford's campus? Stanford Drone Dataset, CC BY-NC-SA 3.0: validation only. Nothing
+  # here is fitted to it, and nothing it produces ships (CLAUDE.md core rule 5). Method in
+  # docs/simulation/route_choice_sdd.md.
+  tracks: data/raw/stanford_drone/tracks.parquet
+  output_dir: data/analysis/sdd           # per-trip results (untracked)
+  docs_dir: docs/simulation/route_choice_sdd   # summary tables and figures for the doc
+  # The route rule's settings are read from configs/simulation.yaml, this area's walkers, so
+  # the check uses exactly what the walkers use (route_draws 20, route_noise 0.6,
+  # length_beta 3.0). Nothing is tuned here.
+  route_settings: {config: configs/simulation.yaml, area: melbourne_park}
+  trip_label: Pedestrian
+  # How tracks are split between the half that builds the walkable space and the half that is
+  # tested. The videos of one scene were not filmed from one spot: their track maps line up
+  # only after shifts, often of hundreds of pixels, and only 32 of 60 videos have a partner
+  # that lines up (docs/simulation/route_choice_sdd.md, "Changes from the plan"). So each
+  # video is split in time: its frames fall in blocks of block_frames, the blocks alternate
+  # between halves A and B, and a track belongs to the block of its first frame in view.
+  # No track is in both halves. Each half builds the walkable space once and is tested once
+  # on the other half's trips (two folds).
+  split: time_blocks
+  block_frames: 1800      # one minute at 30 frames per second
+  # The video split, kept as a check of how badly it covers: videos grouped into views whose
+  # track maps line up without shifting (per-track presence on a 16 px grid, log(1 + n),
+  # blurred by one cell and standardised; the correlation at zero shift at least min_corr and
+  # at least min_corr_ratio of the best over all shifts; a video joins a view only if it lines
+  # up with every video in it). Within a view, videos in number order alternate between halves.
+  views: {cell_px: 16, blur_cells: 1.0, min_corr: 0.4, min_corr_ratio: 0.9}
+  cell_px: 8
+  # A cell is walkable when this many tracks (any class) of the build half visit it. One, so
+  # that a path walked once in the other half counts; two cut coverage of the test half's
+  # pedestrian positions by 10 to 50 points in the busy videos checked, and the positions
+  # lost are the off-path walks this checks.
+  min_tracks: 1
+  dilate_cells: 1
+  # Trips: pedestrian tracks whose straight-line displacement is at least this share of the
+  # frame diagonal (the frame is the largest x and y seen in the video).
+  min_displacement_frac: 0.25
+  smooth_frames: 15       # centred moving average of the box centre (half a second)
+  step_frames: 5          # keep every 5th smoothed position before rasterising
+  # A trip is outside the walkable space, and dropped, when its first or last point is more
+  # than max_snap_cells from a walkable cell, or more than max_outside_walkable of its cells
+  # are not walkable. Origin and destination snap to the nearest walkable cell.
+  max_snap_cells: 3
+  max_outside_walkable: 0.2
+  # Metrics.
+  overlap_radius_cells: 3
+  # Main paths: the busiest half of visited cells by build-half track count, dilated like the
+  # walkable space. Counts tie, so the cut keeps either the cells at the cut count or not,
+  # whichever is nearer half. The literal version (the busiest half of all walkable cells,
+  # the dilation ring included) is reported too; there the ring, with a count of zero, makes
+  # up much of the cells, so walking along a path's edge counts as leaving it.
+  main_path_share: 0.5
+  shortcut_min_share: 0.2 # a trip takes a shortcut when this share of its length is off them
+  pit_bins: 10
+  seeds: [7, 11, 23]      # route draws and the PIT's tie-breaking; results are the mean
+  bootstrap: {n: 2000, seed: 7, level: 0.9}
+  workers: 4

@@ -49,7 +49,7 @@ What-ifs (close a path, add an entrance) edit the graph, re-route and refit. The
 |---|---|
 | Peak timing, peak height and the delay between sensors along the route | Per-minute counts on concert nights. Fit departure spread and walking speed on some nights; test on the others |
 | Speed against density, flow through bottlenecks | Jülich controlled experiments (availability and licence still to confirm) |
-| Route choice | Stanford Drone trajectories: validation only, nothing fitted to it ships (CC BY-NC-SA 3.0, core rule 5) |
+| Route choice | Stanford Drone trajectories: validation only, nothing fitted to it ships (CC BY-NC-SA 3.0, core rule 5). Results: [route_choice_sdd.md](route_choice_sdd.md) |
 
 Report these separately from the flow model's accuracy. The sensors only show when and how many people pass fixed points, not where everyone is at once.
 

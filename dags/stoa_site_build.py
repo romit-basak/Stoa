@@ -32,7 +32,7 @@ SITE = "{{ params.site }}"
         "site": Param(
             "neu_boston",
             type="string",
-            enum=["neu_boston", "nyc"],
+            enum=["neu_boston", "nyc", "boston", "manhattan"],
             description="Site to build (configs/data.yaml, sites).",
         )
     },

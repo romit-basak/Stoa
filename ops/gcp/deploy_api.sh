@@ -42,8 +42,8 @@
 # 1 for a demo or grading window, so sessions and the warm cache survive idle time).
 # Variants for --no-promote measurements: STOA_API_THREADS (OMP_NUM_THREADS and
 # NUMBA_NUM_THREADS, default the CPU count), STOA_API_EXTRA_ENV (more KEY=VALUE pairs,
-# comma-separated, e.g. STOA_PROFILE=1), STOA_API_EXECUTION_ENV (gen1 or gen2; default unset,
-# Cloud Run's choice).
+# comma-separated, e.g. STOA_PROFILE=1), STOA_API_EXECUTION_ENV (gen1 or gen2; default gen1,
+# as the service ran before the profile, so a test revision's setting never carries over).
 #
 # Under GitHub Actions each value is also written to $GITHUB_OUTPUT as soon as it is known, so
 # the workflow's email and summary steps see how far a failed run got.
@@ -54,12 +54,23 @@ SERVICE=${STOA_API_SERVICE:-stoa-api}
 SITE=${STOA_SITE:-melbourne}
 BUCKET=${STOA_SERVING_BUCKET:-stoa-dvc-data}
 IMAGE=${STOA_API_IMAGE:-$REGION-docker.pkg.dev/$PROJECT/stoa/$SERVICE}
-CPU=${STOA_API_CPU:-4}
-MEMORY=${STOA_API_MEMORY:-8Gi}
+# A site can ask for more in configs/data.yaml (sites.<site>.serve_resources); the
+# STOA_API_CPU and STOA_API_MEMORY variables still win.
+site_res() {
+  python3 - "$(cd "$(dirname "$0")/../.." && pwd)/configs/data.yaml" "$SITE" "$1" <<'PY' 2>/dev/null || true
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1]))
+print(cfg.get("sites", {}).get(sys.argv[2], {}).get("serve_resources", {}).get(sys.argv[3], ""))
+PY
+}
+CPU=${STOA_API_CPU:-$(site_res cpu)}
+CPU=${CPU:-4}
+MEMORY=${STOA_API_MEMORY:-$(site_res memory)}
+MEMORY=${MEMORY:-8Gi}
 MIN_INSTANCES=${STOA_API_MIN_INSTANCES:-0}
 THREADS=${STOA_API_THREADS:-$CPU}
 EXTRA_ENV=${STOA_API_EXTRA_ENV:-}
-EXECUTION_ENV=${STOA_API_EXECUTION_ENV:-}
+EXECUTION_ENV=${STOA_API_EXECUTION_ENV:-gen1}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
@@ -206,7 +217,8 @@ else
 steps:
 - name: gcr.io/cloud-builders/docker
   args: [build, --platform, linux/amd64, -f, ops/gcp/api.Dockerfile,
-         --build-arg, STOA_RELEASE=$release, --build-arg, STOA_COMMIT=$commit, -t, $tag, .]
+         --build-arg, STOA_RELEASE=$release, --build-arg, STOA_COMMIT=$commit,
+         --build-arg, STOA_SITE=$SITE, -t, $tag, .]
 images: [$tag]
 options: {machineType: E2_HIGHCPU_8}
 timeout: 3600s
@@ -215,7 +227,8 @@ YAML
   else
     gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1
     docker build --platform linux/amd64 -f "$work/ctx/ops/gcp/api.Dockerfile" \
-      --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" -t "$tag" "$work/ctx"
+      --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" \
+      --build-arg STOA_SITE="$SITE" -t "$tag" "$work/ctx"
     docker push "$tag"
   fi
 fi
@@ -243,12 +256,13 @@ say "deploying a revision ${previous:+without traffic (serving: $previous)}"
 # - min 0 keeps idle cost at zero unless STOA_API_MIN_INSTANCES says otherwise; max 2 caps
 #   the bill on a public URL.
 # --set-env-vars replaces every env var set on the service earlier (as --clear-env-vars did),
-# so each revision runs what its image says plus the thread counts, which follow --cpu.
+# so each revision runs what its image says plus the site and the thread counts (which follow
+# --cpu). Without STOA_SITE every service would serve the training site.
 g run deploy "$SERVICE" --region "$REGION" --image "$tag" \
   --cpu "$CPU" --memory "$MEMORY" --min-instances "$MIN_INSTANCES" --max-instances 2 \
   --concurrency 4 --timeout 900 --session-affinity --cpu-boost --port 8080 \
   --allow-unauthenticated \
-  --set-env-vars "OMP_NUM_THREADS=$THREADS,NUMBA_NUM_THREADS=$THREADS${EXTRA_ENV:+,$EXTRA_ENV}" \
+  --set-env-vars "STOA_SITE=$SITE,OMP_NUM_THREADS=$THREADS,NUMBA_NUM_THREADS=$THREADS${EXTRA_ENV:+,$EXTRA_ENV}" \
   --labels "stoa-release=$release,stoa-commit=$commit" \
   ${EXECUTION_ENV:+--execution-environment "$EXECUTION_ENV"} \
   ${no_traffic[@]+"${no_traffic[@]}"} --quiet

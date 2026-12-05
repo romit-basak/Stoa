@@ -244,7 +244,7 @@ def test_the_service_is_sized_for_the_agent_routes(tmp_path):
         "--timeout 900",
         "--concurrency 4",
         "--session-affinity",
-        "--set-env-vars OMP_NUM_THREADS=4,NUMBA_NUM_THREADS=4",
+        "--set-env-vars STOA_SITE=melbourne,OMP_NUM_THREADS=4,NUMBA_NUM_THREADS=4",
     ):
         assert flag in deploy, flag
     assert "--clear-env-vars" not in deploy

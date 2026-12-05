@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from src.api import event_inputs as ei
 from src.api.timing import stage
 from src.features import counts_hourly as ch
 from src.features import training_frame as tf
@@ -159,10 +160,10 @@ class SiteTables:
     # edited copies (src/scenarios/closures.py), which point fcfg at their own venue
     # distances, read theirs instead of inheriting these.
     @cached_property
-    def events(self) -> tf.EventInputs | None:
-        """training_frame.event_inputs for this site: the event log expanded to venue hours
+    def events(self) -> ei.EventInputs | None:
+        """event_inputs.event_inputs for this site: the event log expanded to venue hours
         and days, and the venue distances. Rebuilding them took most of a request's time."""
-        return tf.event_inputs(self.site, self.data_cfg, self.fcfg)
+        return ei.event_inputs(self.site, self.data_cfg, self.fcfg)
 
     @cached_property
     def _shade_by_segment(
@@ -360,7 +361,7 @@ def features_for_rows(
             table=tables.shade_rows(seg),
         )
     with stage("features.events"):
-        events = tf.event_columns(
+        events = ei.event_columns(
             rows["ts_local"],
             seg,
             tables.site,

@@ -79,6 +79,55 @@ g() { gcloud --project "$PROJECT" "$@"; }
 describe() { g run services describe "$SERVICE" --region "$REGION" "$@"; }
 json_get() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get(sys.argv[1]) or "")' "$1"; }
 
+# Explore wiring (docs/api/deployment.md, "Explore services"). explore_wiring fills explore_env
+# with one more --set-env-vars flag (gcloud merges repeated ones), in gcloud's ^@^ form since
+# the values hold commas:
+# - STOA_MICROSIM_URL and STOA_MICROSIM_AUDIENCE: stoa-microsim's URL, which the chokepoint
+#   route calls with an ID token for it (src/api/service_auth.py);
+# - STOA_CORS_ORIGINS: the dashboard's URLs and the local Explore page's origins.
+# Each is looked up from the deployed service (STOA_MICROSIM_SERVICE, STOA_DASHBOARD_SERVICE)
+# unless STOA_API_MICROSIM_URL or STOA_API_CORS_ORIGINS gives it. One that isn't found stays
+# unset: the chokepoint route then answers 503, and the API's default origins apply. A key
+# already in STOA_API_EXTRA_ENV is left to it, since gcloud refuses a key set twice.
+# STOA_EXPLORE_WIRING=0 adds nothing (for a trial service).
+explore_wiring() {
+  explore_env=()
+  [ "${STOA_EXPLORE_WIRING:-1}" != 0 ] || return 0
+  local microsim=${STOA_API_MICROSIM_URL:-} cors=${STOA_API_CORS_ORIGINS:-} dash="" pair
+  local pairs=()
+  if [ -z "$microsim" ]; then
+    microsim=$(g run services describe "${STOA_MICROSIM_SERVICE:-stoa-microsim}" \
+      --region "$REGION" --format='value(status.url)' 2>/dev/null || true)
+  fi
+  if [ -z "$cors" ]; then
+    # Both of the dashboard's addresses (the hashed *.a.run.app one and the project-number one).
+    dash=$(g run services describe "${STOA_DASHBOARD_SERVICE:-stoa-dashboard}" \
+      --region "$REGION" --format=json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    urls = [s.get("status", {}).get("url")]
+    urls += json.loads(s.get("metadata", {}).get("annotations", {}).get("run.googleapis.com/urls", "[]"))
+except (ValueError, AttributeError):
+    sys.exit()
+print(",".join(dict.fromkeys(u.rstrip("/") for u in urls if isinstance(u, str) and u)))' || true)
+    [ -z "$dash" ] || cors="$dash,http://localhost:8501,http://127.0.0.1:8501"
+  fi
+  microsim=${microsim%/}
+  [[ ",${STOA_API_EXTRA_ENV:-}," == *",STOA_MICROSIM_URL="* ]] || pairs+=(${microsim:+"STOA_MICROSIM_URL=$microsim"})
+  [[ ",${STOA_API_EXTRA_ENV:-}," == *",STOA_MICROSIM_AUDIENCE="* ]] || pairs+=(${microsim:+"STOA_MICROSIM_AUDIENCE=$microsim"})
+  [[ ",${STOA_API_EXTRA_ENV:-}," == *",STOA_CORS_ORIGINS="* ]] || pairs+=(${cors:+"STOA_CORS_ORIGINS=$cors"})
+  if [ ${#pairs[@]} -eq 0 ]; then
+    say "explore wiring: no microsim or dashboard service found, nothing added"
+    return 0
+  fi
+  for pair in "${pairs[@]}"; do
+    [[ "$pair" != *@* ]] || die "explore wiring: '$pair' holds an @, which the env flag can't carry"
+  done
+  explore_env=(--set-env-vars "^@^$(IFS=@; echo "${pairs[*]}")")
+  say "explore wiring: ${pairs[*]}"
+}
+
 # --- 0. Preflight: what a fresh machine needs, said plainly instead of failing half way.
 for tool in gcloud docker git python3 curl; do
   command -v "$tool" >/dev/null || die "$tool isn't installed (docs/api/deployment.md lists what to install)"
@@ -191,6 +240,11 @@ print(max(t, key=lambda x: x["percent"])["revisionName"])')
 fi
 out previous "$previous"
 say "deploying a revision ${previous:+without traffic (serving: $previous)}"
+# The Explore wiring (explore_wiring, above) and any more deploy flags, space-separated in
+# STOA_API_EXTRA_FLAGS (the sandbox's --no-cpu-throttling and --service-account come this way,
+# from deploy_sandbox.sh).
+explore_wiring
+read -r -a extra_flags <<<"${STOA_API_EXTRA_FLAGS:-}"
 # Sized for the agent routes, from the measurements in docs/api/resource_use.md:
 # - 4 vCPU / 8 GiB: a closure or entrance recompute is parallel numba code (2-6 minutes on
 #   1-2 vCPU) and peaks at 3-4 GB; the tables and models alone take ~600 MiB;
@@ -206,6 +260,7 @@ say "deploying a revision ${previous:+without traffic (serving: $previous)}"
 g run deploy "$SERVICE" --region "$REGION" --image "$tag" \
   --cpu "$CPU" --memory "$MEMORY" --min-instances "$MIN_INSTANCES" --max-instances 2 \
   --concurrency 4 --timeout 900 --session-affinity --cpu-boost --port 8080 \
+  ${explore_env[@]+"${explore_env[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} \
   --allow-unauthenticated \
   --set-env-vars "STOA_SITE=$SITE,OMP_NUM_THREADS=$CPU,NUMBA_NUM_THREADS=$CPU" \
   --labels "stoa-release=$release,stoa-commit=$commit" \

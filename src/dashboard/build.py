@@ -707,6 +707,11 @@ def build_dashboard(
     html_path = out_dir / "index.html"
     json_path.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
     html_path.write_text(render_html(bundle), encoding="utf-8")
+    # The Explore page is static; ship it with the bundle so any host of out_dir serves it.
+    for name in ("explore.html", "explore.js", "explore.css"):
+        src = Path(__file__).with_name(name)
+        if src.exists():
+            shutil.copy2(src, out_dir / name)
 
     outputs: dict[str, Path] = {"html": html_path, "json": json_path}
     if copied_videos:

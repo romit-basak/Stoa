@@ -97,6 +97,42 @@ Only bundles can be served (`src/models/flow/bundle.py`: the mean model plus the
 
 On 21 November 2026, with v2 of both variants loaded, 96 segment-hours took 0.43 s.
 
+## Sandbox mode
+
+With `STOA_SANDBOX=1` the API serves no site of its own. Visitors draw a box of at most 1 km² on the Explore map, the service builds a site from it, and then serves that site under `/sites/{site_id}/` (`src/api/sandbox.py`; the routes are in [explore_api.md](explore_api.md), "Drawn boxes (sandbox only)").
+
+- `POST /sites {"bbox": [...]}` checks the box with no network call (422 for one that's too big, crosses the antimeridian or is near a pole) and answers 202. The build (`src/sites/build.py`) runs in a pool of two threads, so a third build answers 409. A box built before answers `ready` at once.
+- `GET /sites/{site_id}` reports the status, the current stage, each finished stage's seconds and details (the OSM source, for one) and the metering. Progress is kept in memory and in the site's `build.json`, so a restarted instance still reports finished boxes, and reports a build it cut short as failed.
+- Every route of a site's API works under `/sites/{site_id}/` once the box is ready. Each box gets its own app from `create_app`, with its own tables, weather and sessions and the shared portable model. The apps are made on first use and the three most recently used are kept in memory (`configs/sandbox.yaml`).
+- The build covers the box plus 1.7 km, so the network measures of paths in the box are complete. Paths in that margin are cut off at its edge, so a box serves only the segments with `in_feature_mask` true: the map, `/predict`, `/run` and the animations cover the drawn box only. `GET /site` returns the drawn box, the unvalidated-site caveat and the box caveats.
+- Weather comes from the Open-Meteo forecast at the box's centre, as on a prebuilt site; the archive holds only the recent days the build fetched.
+- With `STOA_SANDBOX_BUCKET` set, a finished box's tables are uploaded to `gs://<bucket>/sandbox/<site_id>/`, and a box that isn't on local disk is downloaded from there when it's asked for.
+
+Run it locally with the release's portable model:
+
+```bash
+STOA_SANDBOX=1 STOA_AGENT_LLM=off STOA_SITE_DIR=$PWD/data/sites \
+STOA_MODEL_URI_RICH="" STOA_MODEL_URI_PORTABLE=<release>/serving/portable \
+  .venv/bin/uvicorn src.api.app:app --port 8000
+```
+
+Measured on 5 December 2026 on an Apple M4 laptop, with a 0.89 km² box near Northeastern (2,012 segments in the box, 27,537 in the build):
+
+| Step | Seconds |
+|---|---|
+| `POST /sites` | 0.03 |
+| Build, from the POST to `ready` (OSM 16.0 from the BBBike Cambridge extract, features 24.2) | 49.8 |
+| The same box after a restart (`ready` at once) | 0.11 |
+| First `GET /sites/{id}/site` (loads the box) | 0.18 |
+| `GET /map/segments` for the whole box (526 kB, 62 kB gzipped) | 0.17 |
+| Session, then the event form (1,000 guests, two gates, 60% walk and 40% bus) | 0.04, 0.05 |
+| `POST /walkers` | 28.9 |
+| Walker animation (4,088 routes, 906 segments in the box) | 1.8 |
+| `/run` for the whole box, 0 to 24 h | 0.86 |
+| Run animation | 0.54 |
+
+The process held about 800 MB after these steps.
+
 ## Known limitations
 
 - **Upcoming events.** The event features know AFL games from past results and other events from the hand-kept log, so a future game that isn't in the log looks like no event. That doesn't matter in the off-season; adding the season's fixtures matters from March.

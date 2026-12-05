@@ -186,7 +186,7 @@ explore:
   # most small_site_max_segments served segments (a drawn box of about 1 km2 has a few
   # hundred to a few thousand).
   small_site_max_segments: 5000
-  small_site_run_segments: 2000
+  small_site_run_segments: 5000
   # The animation's dots: each stands for enough walkers that at most this many are on
   # screen at once.
   max_dots: 3000

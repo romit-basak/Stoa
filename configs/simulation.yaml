@@ -410,3 +410,94 @@ forecast_validation:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}
     balanced: {train: 0.45, tram: 0.3, walk: 0.25}
     walk_heavy: {train: 0.3, tram: 0.3, walk: 0.4}
+
+# Learned forecast of an event crowd's extra traffic (src/simulation/event_excess.py,
+# docs/simulation/learned_forecast.md). Set 4 December 2026, before any score was computed.
+event_excess:
+  # Venues to learn from, each with its forecast_validation profile (AFL name, gates) and the
+  # forecast mode's frozen unit profile (forecast_validate --shares frozen), the prior.
+  venues:
+    marvel:
+      profile: marvel
+      prior: data/simulation/forecast_validation/marvel/frozen_measured_1000m/unit_profile.parquet
+    mcg:
+      profile: mcg
+      prior: data/simulation/forecast_validation/mcg/frozen_distance_1000m/unit_profile.parquet
+  first_season: 2009
+  radius_m: 1000              # sensors within this walking distance of the venue
+  game_hours: 3               # end = start + 3 h (no AFL end times are published)
+  hours_before: 3             # rows from 3 h before the start
+  hours_after: 2              # to 2 h after the end
+  score_hours_before: 2       # scored as forecast_validate: 2 h before the start
+  score_hours_after: 1        # to 1 h after the end
+  # A game whose window overlaps a game at the other venue shares streets and stations with
+  # it: left out (the count is logged).
+  exclude_clashes: true
+  # Usual count: median of the same sensor and hour on the nearest `dates` same-weekday dates
+  # within `weeks` weeks with no AFL game at either venue and no listed event.
+  baseline: {weeks: 5, dates: 4, min_dates: 2}
+  per_attendees: 10000
+  split_date: "2025-01-01"   # within-venue split
+  # Portable segment features (src/features/schema.py marks them portable).
+  segment_features: [met_betweenness_lw_800, ang_integration_800, ang_choice_norm_800,
+                     met_reach_len_400, rail_station_dist_m, tram_stop_dist_m]
+  # Small trees: two venues, about 30 sensors. Huber loss, as the extra traffic is
+  # heavy-tailed (LightGBM refuses monotone constraints with L1, so not L1; changed before
+  # any model was fitted). alpha is where the loss turns linear, per 10,000 attendees.
+  lightgbm:
+    objective: huber
+    alpha: 20.0
+    n_estimators: 400
+    learning_rate: 0.03
+    num_leaves: 15
+    min_child_samples: 100
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.8
+    n_jobs: 3
+  seeds: [7, 11, 23]
+  cv_folds: 5                 # folds by season on the training venue, to pick the variant
+  # Pass rule: in each venue-holdout direction (train on one venue, score the other), the
+  # learned variant chosen by the training venue's own cross-validation (learned or hybrid,
+  # mean over seeds) has a lower log MAE on the held-out venue's scoring window than the
+  # forecast mode unscaled (flow model with event features off plus the walkers), as the
+  # mean over seeds. Both directions must pass.
+  pass_rule:
+    against: forecast_mode_unscaled
+
+  # Minute layer (src/simulation/event_shape.py): when, within the hour.
+  minute:
+    block_minutes: 5
+    arrive_window_min: [-180, 90]   # blocks from 3 h before the start to 90 min after
+    depart_window_min: [-30, 90]    # from 30 min before the end to 90 min after
+    gates_open_minutes: 120         # the forecast mode's frozen setting, for its arrival curve
+    min_baseline_days: 2
+    # Events without a listed end, a curfew or a duration: start plus these hours. An
+    # assumption (none of these venues publishes end times for concerts).
+    assumed_hours: {concert: 3.0, cricket: 3.5}
+    venues:
+      rod_laver_arena:
+        nights: ["2026-10-25", "2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29",
+                 "2026-11-02", "2026-11-13", "2026-11-14"]
+        sensors: [161, 136]
+        # Melbourne Park has unlisted events most weeks: a low quantile, as the walkers use.
+        baseline_quantile: 0.25
+        skip_venues: [rod_laver_arena, john_cain_arena, margaret_court_arena]
+      marvel:
+        nights: ["2026-11-14", "2026-11-27", "2026-11-28"]
+        sensors: [135, 58, 9, 10, 77, 164]
+        baseline_quantile: 0.5
+        skip_venues: [marvel, the_district, harbour_esplanade]
+        curfew: "23:00"
+      mcg:
+        nights: ["2026-11-21"]
+        sensors: [161, 136]
+        baseline_quantile: 0.25
+        skip_venues: [mcg, rod_laver_arena, john_cain_arena, margaret_court_arena, aami_park]
+    # Saved walkers and JuPedSim runs (src/simulation/walkers.py, microsim.py) to compare
+    # departures with, at the lead sensor.
+    simulated:
+      - {night: "2026-10-27", sensor: 161, venue: rod_laver_arena, dir: data/simulation/melbourne_park}
+      - {night: "2026-11-14", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}
+      - {night: "2026-11-27", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}
+      - {night: "2026-11-28", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}

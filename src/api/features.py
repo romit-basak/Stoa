@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from src.api.timing import stage
 from src.features import counts_hourly as ch
 from src.features import training_frame as tf
 from src.features.common import load_features_config
@@ -266,12 +267,12 @@ def build_features(
     unknown = [s for s in dict.fromkeys(segment_ids) if s not in tables.segments.index]
     if unknown:
         raise UnknownSegments(unknown)
-    rows = grid(list(segment_ids), localize(hours, tables.timezone))
-    return (
-        rows,
-        features_for_rows(tables, rows, weather, variant),
-        sources(tables, rows, weather),
-    )
+    with stage("features"):
+        rows = grid(list(segment_ids), localize(hours, tables.timezone))
+        x = features_for_rows(tables, rows, weather, variant)
+        with stage("features.sources"):
+            src = sources(tables, rows, weather)
+    return rows, x, src
 
 
 def features_for_rows(
@@ -280,37 +281,43 @@ def features_for_rows(
     """Features for rows with segment_id, ts_local and ts_utc (the parity test calls this
     with training rows)."""
     cfg = tables.fcfg["counts_hourly"]
-    time = ch.time_features(
-        rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
-    )
-    time = mask_uncovered(time, tables.calendar_covers)
-    wx = ch.weather_for_counts(rows["ts_utc"], weather, cfg["weather_interval_vars"])
+    with stage("features.time"):
+        time = ch.time_features(
+            rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
+        )
+        time = mask_uncovered(time, tables.calendar_covers)
+    with stage("features.weather"):
+        wx = ch.weather_for_counts(
+            rows["ts_utc"], weather, cfg["weather_interval_vars"]
+        )
     seg = rows["segment_id"]
-    steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
-    steep.index = rows.index
-    shade = tf.shade_columns(
-        seg,
-        time["sun_elevation_deg"],
-        time["sun_azimuth_deg"],
-        tables.feats,
-        table=tables.shade,
-    )
-    events = tf.event_columns(
-        rows["ts_local"], seg, tables.site, tables.data_cfg, tables.fcfg
-    )
-    table = pd.concat([time, wx, steep, shade, events], axis=1)
-
-    row_cols = tf.row_features(variant) + tf.derived_features(variant)
-    out = table[row_cols].astype("float32")
-    seg_cols = tf.segment_features(variant)
-    segs = tables.segments.reindex(seg.to_numpy())[seg_cols]
-    if "recent_station_dist_m" in segs.columns:
-        # As training_frame.design_matrix: before the Metro Tunnel opened, its stations
-        # weren't there.
-        before = ~time["post_metro_tunnel"].to_numpy(dtype=bool)
-        segs.loc[before, "recent_station_dist_m"] = tables.station_cap_m
-    segs.index = rows.index
-    return pd.concat([out, segs.astype("float32")], axis=1)
+    with stage("features.shade"):
+        steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
+        steep.index = rows.index
+        shade = tf.shade_columns(
+            seg,
+            time["sun_elevation_deg"],
+            time["sun_azimuth_deg"],
+            tables.feats,
+            table=tables.shade,
+        )
+    with stage("features.events"):
+        events = tf.event_columns(
+            rows["ts_local"], seg, tables.site, tables.data_cfg, tables.fcfg
+        )
+    with stage("features.segments"):
+        table = pd.concat([time, wx, steep, shade, events], axis=1)
+        row_cols = tf.row_features(variant) + tf.derived_features(variant)
+        out = table[row_cols].astype("float32")
+        seg_cols = tf.segment_features(variant)
+        segs = tables.segments.reindex(seg.to_numpy())[seg_cols]
+        if "recent_station_dist_m" in segs.columns:
+            # As training_frame.design_matrix: before the Metro Tunnel opened, its stations
+            # weren't there.
+            before = ~time["post_metro_tunnel"].to_numpy(dtype=bool)
+            segs.loc[before, "recent_station_dist_m"] = tables.station_cap_m
+        segs.index = rows.index
+        return pd.concat([out, segs.astype("float32")], axis=1)
 
 
 def sources(

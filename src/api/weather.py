@@ -24,6 +24,7 @@ import pandas as pd
 import requests
 
 from src.api.features import BadHours
+from src.api.timing import stage
 from src.features import counts_hourly as ch
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -79,7 +80,8 @@ class ForecastWeather:
     def table(self) -> pd.DataFrame:
         if self._table is None or time.monotonic() - self._at > self.ttl_s:
             try:
-                table = to_frame(self.fetch(self.params))
+                with stage("weather.fetch"):
+                    table = to_frame(self.fetch(self.params))
             except Exception as e:  # any fetch or parse failure is a 503
                 raise WeatherUnavailable(f"weather forecast unavailable: {e}") from e
             missing = [v for v in self.variables if v not in table.columns]
@@ -92,6 +94,10 @@ class ForecastWeather:
     def for_hours(self, ts_utc: pd.Series) -> pd.DataFrame:
         """The table, after checking every hour asked for gets a value for every variable,
         joined as training joins it (interval variables from the next hour's row)."""
+        with stage("weather"):
+            return self._for_hours(ts_utc)
+
+    def _for_hours(self, ts_utc: pd.Series) -> pd.DataFrame:
         table = self.table()
         joined = ch.weather_for_counts(
             ts_utc, table[self.variables], self.interval_vars
@@ -153,8 +159,9 @@ def covering(
             return forecast.for_hours(ts_utc)
         except (BadHours, WeatherUnavailable) as e:
             reason = str(e)
-    table = archive()
-    got = ch.weather_for_counts(ts_utc, table, interval_vars)
+    with stage("weather"):
+        table = archive()
+        got = ch.weather_for_counts(ts_utc, table, interval_vars)
     if got.isna().any(axis=1).any():
         raise BadHours(
             f"{reason}; and the weather archive ends {table.index.max():%Y-%m-%d %H:%M} "

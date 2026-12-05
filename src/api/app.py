@@ -24,6 +24,11 @@ Settings (environment):
 - STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
+- STOA_PROFILE=1: `?profile=1` on any request returns a sampling profile instead of its body
+  (src/api/timing.py). Off unless set; meant for revisions deployed without traffic.
+
+Every response carries a Server-Timing header with the time each stage took (weather,
+features, model, assemble and the rest; src/api/timing.py, docs/api/resource_use.md).
 
 Logs are JSON lines on stdout, and every prediction logs one `prediction_summary` record
 (src/api/prediction_log.py, docs/api/deployment.md "Logs and monitoring").
@@ -45,7 +50,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes, prediction_log, storefronts
+from src.api import agent_routes, prediction_log, storefronts, timing
 from src.api import model as model_mod
 from src.api.features import (
     BadHours,
@@ -183,7 +188,10 @@ def create_app(
         allow_origins=allow_origins,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Server-Timing"],
     )
+    # Outermost, so its total covers the other middleware too (src/api/timing.py).
+    app.add_middleware(timing.ServerTiming)
 
     def ready() -> dict[str, model_mod.LoadedModel]:
         return {
@@ -290,36 +298,42 @@ def create_app(
         except WeatherUnavailable as e:
             raise HTTPException(503, str(e)) from e
         out = m.predict(x)
-        prediction_log.log_prediction(
-            out,
-            endpoint="/predict",
-            variant=req.variant,
-            model_version=m.label,
-            site=tables.site,
-            segments=int(rows["segment_id"].nunique()),
-            hours=len(hours),
-        )
-        hour = rows["ts_local"].dt.strftime("%Y-%m-%dT%H:%M")
-        preds = [
-            Prediction(
-                segment_id=s,
-                hour=h,
-                predicted_count=round(float(p), 1),
-                lower=round(float(lo), 1),
-                upper=round(float(hi), 1),
+        with timing.stage("log"):
+            prediction_log.log_prediction(
+                out,
+                endpoint="/predict",
+                variant=req.variant,
                 model_version=m.label,
+                site=tables.site,
+                segments=int(rows["segment_id"].nunique()),
+                hours=len(hours),
             )
-            for s, h, p, lo, hi in zip(
-                rows["segment_id"], hour, out["predicted"], out["lower"], out["upper"]
+        with timing.stage("assemble"):
+            hour = rows["ts_local"].dt.strftime("%Y-%m-%dT%H:%M")
+            preds = [
+                Prediction(
+                    segment_id=s,
+                    hour=h,
+                    predicted_count=round(float(p), 1),
+                    lower=round(float(lo), 1),
+                    upper=round(float(hi), 1),
+                    model_version=m.label,
+                )
+                for s, h, p, lo, hi in zip(
+                    rows["segment_id"],
+                    hour,
+                    out["predicted"],
+                    out["lower"],
+                    out["upper"],
+                )
+            ]
+            return PredictResponse(
+                site=tables.site,
+                variant=req.variant,
+                model_version=m.label,
+                predictions=preds,
+                sources=sources,
             )
-        ]
-        return PredictResponse(
-            site=tables.site,
-            variant=req.variant,
-            model_version=m.label,
-            predictions=preds,
-            sources=sources,
-        )
 
     def storefront_tables_() -> storefronts.StorefrontTables:
         """The site's visibility links, loaded on first use (503 if the build has none)."""

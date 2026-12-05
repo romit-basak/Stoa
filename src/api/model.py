@@ -19,6 +19,7 @@ from typing import Any
 
 import pandas as pd
 
+from src.api.timing import stage
 from src.features import training_frame as tf
 
 
@@ -40,7 +41,8 @@ class LoadedModel:
         return self.uri
 
     def predict(self, features: pd.DataFrame) -> pd.DataFrame:
-        return self.predictor.predict(features[self.columns])
+        with stage("model"):
+            return self.predictor.predict(features[self.columns])
 
 
 def expected_columns(variant: str) -> list[str]:

@@ -342,6 +342,20 @@ def box_settings(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     return (cfg or load_config())["box_sites"]
 
 
+def validate_box(bbox, cfg: dict[str, Any] | None = None) -> tuple[str, float]:
+    """(site_id, area_km2) for a box that can be built, with no network call, so a route can
+    answer at once; BoxRejected otherwise."""
+    spec = box_settings(cfg)
+    bbox = check_bbox(bbox)
+    area = geodesic_area_km2(bbox)
+    if area > spec["max_area_km2"]:
+        raise BoxRejected(
+            f"This box is {area:.2f} km²; the limit is {spec['max_area_km2']:g} km². "
+            "Draw a smaller one."
+        )
+    return box_id(bbox), round(area, 4)
+
+
 def derive(
     bbox, lookup=reverse_geocode, cfg: dict[str, Any] | None = None
 ) -> SiteRecord:
@@ -351,12 +365,7 @@ def derive(
     cfg = cfg or load_config()
     spec = box_settings(cfg)
     bbox = check_bbox(bbox)
-    area = geodesic_area_km2(bbox)
-    if area > spec["max_area_km2"]:
-        raise BoxRejected(
-            f"This box is {area:.2f} km²; the limit is {spec['max_area_km2']:g} km². "
-            "Draw a smaller one."
-        )
+    _, area = validate_box(bbox, cfg)
     lon = (bbox[0] + bbox[2]) / 2
     lat = (bbox[1] + bbox[3]) / 2
     crs = utm_epsg(lon, lat)
@@ -390,7 +399,7 @@ def derive(
         build_bbox=build_bbox,
         detail_bbox=detail_bbox,
         center=[round(lon, 6), round(lat, 6)],
-        area_km2=round(area, 4),
+        area_km2=area,
         crs=crs,
         timezone=timezone_at(lon, lat),
         label=label,

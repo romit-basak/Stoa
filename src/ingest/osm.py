@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 
@@ -202,38 +203,100 @@ def held_extract(cfg: dict[str, Any], bbox) -> Path | None:
 
 
 def cut_extract(src: Path, bbox, dest: Path) -> int:
-    """Copy from src the ways and nodes with a node in bbox, and the relations with a member
-    among them, plus every node and way they reference. Returns the objects selected."""
+    """Copy from src the tagged nodes and the ways with a node in bbox, and the relations
+    with a member among them, plus every node and way they reference. Returns the objects
+    selected. Untagged nodes never reach Python (only their locations), which keeps a pass
+    over a city extract short."""
     lon_min, lat_min, lon_max, lat_max = bbox
+
+    def inside(loc) -> bool:
+        return (
+            loc.valid()
+            and lon_min <= loc.lon <= lon_max
+            and lat_min <= loc.lat <= lat_max
+        )
+
     nodes: set[int] = set()
     ways: set[int] = set()
     tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.unlink(missing_ok=True)
     n = 0
+    objects = (
+        osmium.FileProcessor(str(src))
+        .with_locations()
+        # Untagged ways stay: multipolygon relations (most building relations) are found
+        # through their member ways, which usually carry no tags.
+        .with_filter(osmium.filter.EmptyTagFilter().enable_for(osmium.osm.NODE))
+    )
     with osmium.BackReferenceWriter(
-        str(tmp), ref_src=str(src), overwrite=True, remove_tags=False
+        osmium.io.File(str(tmp), "pbf"),
+        ref_src=str(src),
+        overwrite=True,
+        remove_tags=False,
     ) as writer:
-        for obj in osmium.FileProcessor(str(src)).with_locations():
+        for obj in objects:
             if obj.is_node():
-                loc = obj.location
-                if lon_min <= loc.lon <= lon_max and lat_min <= loc.lat <= lat_max:
+                keep = inside(obj.location)
+                if keep:
                     nodes.add(obj.id)
-                    if obj.tags:
-                        writer.add(obj)
-                        n += 1
             elif obj.is_way():
-                if any(nd.ref in nodes for nd in obj.nodes):
+                keep = any(inside(nd.location) for nd in obj.nodes)
+                if keep:
                     ways.add(obj.id)
-                    writer.add(obj)
-                    n += 1
-            elif any(
-                (m.type == "w" and m.ref in ways) or (m.type == "n" and m.ref in nodes)
-                for m in obj.members
-            ):
+            else:
+                keep = any(
+                    (m.type == "w" and m.ref in ways)
+                    or (m.type == "n" and m.ref in nodes)
+                    for m in obj.members
+                )
+            if keep:
                 writer.add(obj)
                 n += 1
     tmp.replace(dest)
     return n
+
+
+def fetch_box(site: str, cfg: dict[str, Any], dest: Path) -> None:
+    """A drawn box's extract: cut from a held extract that covers it, or fetched from
+    Overpass, whichever `osm.overpass.prefer_held_extract` puts first; the other is the
+    fallback."""
+    from src.features.osm_tables import config_routes, simulation_settings
+
+    out = raw_dir(cfg, SOURCE)
+    s, spec = cfg["sites"][site], cfg["osm"]["overpass"]
+    bbox, detail = s["bbox"], s.get("osm_detail_bbox")
+    held = held_extract(cfg, bbox)
+
+    def cut() -> None:
+        t = time.perf_counter()
+        n = cut_extract(held, bbox, dest)
+        log.info(
+            "cut %d objects from %s in %.0f s", n, held.name, time.perf_counter() - t
+        )
+        record(out, dest, f"file:{held.name}", bbox=bbox, license="ODbL-1.0")
+
+    if held is not None and spec.get("prefer_held_extract", True):
+        cut()
+        return
+    try:
+        endpoint, query = fetch_overpass(
+            bbox, dest, spec, config_routes(simulation_settings()), detail
+        )
+    except OverpassFailed:
+        if held is None:
+            raise
+        log.warning("Overpass failed: cutting %s from %s", dest.name, held.name)
+        cut()
+        return
+    record(
+        out,
+        dest,
+        endpoint,
+        bbox=bbox,
+        detail_bbox=detail,
+        query_sha256=hashlib.sha256(query.encode()).hexdigest(),
+        license="ODbL-1.0",
+    )
 
 
 def run(site: str, refresh: bool = False, cfg: dict[str, Any] | None = None) -> Path:
@@ -247,36 +310,7 @@ def run(site: str, refresh: bool = False, cfg: dict[str, Any] | None = None) -> 
         log.info("keeping pinned extract %s (use --refresh to replace it)", dest.name)
         return dest
     if source == "overpass":
-        from src.features.osm_tables import config_routes, simulation_settings
-
-        s = cfg["sites"][site]
-        bbox, detail = s["bbox"], s.get("osm_detail_bbox")
-        try:
-            endpoint, query = fetch_overpass(
-                bbox,
-                dest,
-                cfg["osm"]["overpass"],
-                config_routes(simulation_settings()),
-                detail,
-            )
-        except OverpassFailed:
-            held = held_extract(cfg, bbox)
-            if held is None:
-                raise
-            log.warning("Overpass failed: cutting %s from %s", dest.name, held.name)
-            n = cut_extract(held, bbox, dest)
-            log.info("cut %d objects from %s", n, held.name)
-            record(out, dest, f"file:{held.name}", bbox=bbox, license="ODbL-1.0")
-            return dest
-        record(
-            out,
-            dest,
-            endpoint,
-            bbox=bbox,
-            detail_bbox=detail,
-            query_sha256=hashlib.sha256(query.encode()).hexdigest(),
-            license="ODbL-1.0",
-        )
+        fetch_box(site, cfg, dest)
         return dest
     head = requests.head(source, headers={"User-Agent": USER_AGENT}, timeout=60)
     download(source, dest, timeout=1800)

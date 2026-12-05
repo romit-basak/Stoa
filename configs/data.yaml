@@ -199,10 +199,14 @@ osm:
       - https://overpass.kumi.systems/api/interpreter
     timeout_s: 90
     maxsize_bytes: 1073741824
-    # Each endpoint gets one more try after a busy answer (429, 5xx), then the next one; when
-    # all fail, a held extract covering the box is cut instead (osm_extracts or fallback/).
+    # Each endpoint gets one more try after a busy answer (429, 5xx), then the next one.
     retries: 1
     backoff_s: 5
+    # A box inside an extract already held (a configured site's, or one saved under
+    # data/raw/osm/fallback/) is cut from it first: about 15 s for an 85 MB city extract,
+    # against 40 to 110 s from a busy public Overpass server. Overpass is then the fallback,
+    # and the only source for boxes no held extract covers.
+    prefer_held_extract: true
     # Over the whole bbox: the network (metrics need all of it), transit (distances up to
     # built_form.max_distance_m) and green space (distances likewise).
     selectors:

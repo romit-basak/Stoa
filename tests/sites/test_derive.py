@@ -166,3 +166,10 @@ def test_reverse_geocode_is_cached(site_dir, monkeypatch):
     assert len(calls) == 1
     cached = list((site_dir / "_cache" / "nominatim").glob("*.json"))
     assert len(cached) == 1 and json.loads(cached[0].read_text())["address"]
+
+
+def test_validate_box_needs_no_network(site_dir):
+    site_id, area = d.validate_box(NEU)
+    assert site_id == d.box_id(NEU) and 0.9 < area < 1.0
+    with pytest.raises(d.BoxRejected, match="km²"):
+        d.validate_box([2.30, 48.85, 2.33, 48.87])

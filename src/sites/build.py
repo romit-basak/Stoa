@@ -235,6 +235,19 @@ def read_build(site_id: str) -> dict[str, Any] | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def list_sites() -> list[dict[str, Any]]:
+    """Boxes built or building, most recent first (GET /sites): site_id, status, bbox, label."""
+    rows = []
+    for path in site_dir().glob("*/build.json"):
+        doc = json.loads(path.read_text())
+        rows.append((path.stat().st_mtime, doc))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return [
+        {k: doc.get(k) for k in ("site_id", "status", "bbox", "label")}
+        for _, doc in rows
+    ]
+
+
 def status(
     record: SiteRecord,
     state: str,
@@ -289,7 +302,9 @@ def build_site(
 
     steps = {**STEPS, **(steps or {})}
     record.status = "building"
+    record.segments = record.segments_total = record.build_s = None
     record.write()
+    _write_build(record, "building", [], None)
     stages: list[dict[str, Any]] = []
     t0 = time.perf_counter()
     # The other pulls don't depend on OSM, so they run while it downloads; each stage still
@@ -342,6 +357,12 @@ def _finish(record, state, stages, elapsed, error, progress) -> None:
     record.status = state
     record.build_s = round(elapsed, 1)
     record.write()
+    _write_build(record, state, stages, error)
+    if progress:
+        progress(status(record, state, None, stages, elapsed, error))
+
+
+def _write_build(record: SiteRecord, state: str, stages, error) -> None:
     doc = {
         "site_id": record.site_id,
         "status": state,
@@ -356,9 +377,9 @@ def _finish(record, state, stages, elapsed, error, progress) -> None:
         "error": error,
     }
     path = build_json_path(record.site_id)
-    path.write_text(json.dumps(doc, indent=2) + "\n")
-    if progress:
-        progress(status(record, state, None, stages, elapsed, error))
+    tmp = path.with_suffix(".json.part")
+    tmp.write_text(json.dumps(doc, indent=2) + "\n")
+    tmp.replace(path)
 
 
 def parse_bbox(text: str) -> list[float]:

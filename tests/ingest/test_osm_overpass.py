@@ -120,3 +120,66 @@ def test_every_endpoint_failing_is_a_clear_error(tmp_path):
     with pytest.raises(osm.OverpassFailed, match="any Overpass server.*HTTP 429"):
         osm.fetch_overpass(BBOX, tmp_path / "b.osm.pbf", SPEC, [], fetch=fetch)
     assert not (tmp_path / "b.osm.pbf").exists()
+
+
+# --------------------------------------------------------------------------------------------
+# Cutting a box from a held extract
+# --------------------------------------------------------------------------------------------
+
+MULTI = XML.replace(
+    '  <relation id="20">',
+    """  <way id="12">
+    <nd ref="4"/><nd ref="5"/><nd ref="6"/><nd ref="4"/>
+  </way>
+  <relation id="19">
+    <member type="way" ref="12" role="outer"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="building" v="yes"/>
+  </relation>
+  <relation id="20">""",
+)
+
+
+def test_cut_keeps_whole_ways_and_their_relations(tmp_path):
+    xml = tmp_path / "region.osm"
+    xml.write_text(MULTI)
+    region = tmp_path / "region.osm.pbf"
+    osm.xml_to_pbf(xml, region)
+    box = tmp_path / "box.osm.pbf"
+    # Only node 1 and the stop are inside: the path is kept whole, the building isn't.
+    osm.cut_extract(region, (2.0005, 48.0005, 2.0015, 48.0015), box)
+    got = {(o.type_str(), o.id) for o in osmium.FileProcessor(str(box))}
+    assert ("w", 10) in got and {("n", 1), ("n", 2), ("n", 3)} <= got
+    assert ("n", 7) in got and ("r", 20) in got
+    assert ("w", 11) not in got and ("r", 19) not in got
+
+    # Around the building: the untagged outer way brings its relation along.
+    osm.cut_extract(region, (2.0045, 48.0045, 2.006, 48.006), box)
+    got = {(o.type_str(), o.id) for o in osmium.FileProcessor(str(box))}
+    assert {("w", 11), ("w", 12), ("r", 19)} <= got
+    assert ("w", 10) not in got
+
+
+def test_held_extract_must_cover_the_box(tmp_path, monkeypatch):
+    out = tmp_path / "osm"
+    (out / "fallback").mkdir(parents=True)
+    for name in ("a.osm.pbf", "fallback/city.osm.pbf"):
+        (out / name).write_bytes(b"")
+    boxes = {"a.osm.pbf": (0, 0, 1, 1), "city.osm.pbf": (2, 48, 3, 49)}
+    monkeypatch.setattr(osm, "raw_dir", lambda cfg, source: out)
+    monkeypatch.setattr(osm, "extract_box", lambda p: boxes[p.name])
+    cfg = {"osm": {"extracts": {"a": "https://x/a.osm.pbf", "box-1": "overpass"}}}
+    assert osm.held_extract(cfg, (0.2, 0.2, 0.3, 0.3)) == out / "a.osm.pbf"
+    assert (
+        osm.held_extract(cfg, (2.3, 48.8, 2.4, 48.9)) == out / "fallback/city.osm.pbf"
+    )
+    assert osm.held_extract(cfg, (0.9, 0.9, 1.1, 1.1)) is None
+    assert osm.covers((0, 0, 1, 1), (0, 0, 1, 1))
+
+
+def test_extract_without_a_header_box(tmp_path):
+    xml = tmp_path / "region.osm"
+    xml.write_text(XML)
+    pbf = tmp_path / "region.osm.pbf"
+    osm.xml_to_pbf(xml, pbf)
+    assert osm.extract_box(pbf) is None

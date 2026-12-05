@@ -695,7 +695,7 @@ Every task in the DAG is a module you can run yourself. Each source is configure
 .venv/bin/python -m src.ingest.weather            # hourly ERA5 via Open-Meteo, 2009–now
 .venv/bin/python -m src.ingest.events             # AFL fixtures (Squiggle)
 .venv/bin/python -m src.ingest.afl_attendance     # AFL crowd figures (AFL Tables)
-.venv/bin/python -m src.ingest.calendars          # public holidays per site + Vic Important Dates
+.venv/bin/python -m src.ingest.calendars          # public holidays per site + Vic Important Dates (--site for one)
 .venv/bin/python -m src.ingest.minute_feed --sync # per-minute counts archived in the bucket since 25 Oct 2026
 .venv/bin/python -m src.ingest.train_counts      # train boardings per station and service (Transport Victoria), ~8.5 GB streamed
 

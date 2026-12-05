@@ -148,3 +148,16 @@ def test_cli_parses_a_bbox():
     assert b.parse_bbox("-71.1,42.3,-71.0,42.4") == [-71.1, 42.3, -71.0, 42.4]
     with pytest.raises(argparse.ArgumentTypeError):
         b.parse_bbox("1,2,3")
+
+
+def test_list_sites_shows_built_boxes(site_dir, lookup):
+    assert b.list_sites() == []
+    record = b.build_site(NEU, lookup=lookup, steps=stubs([]))
+    assert b.list_sites() == [
+        {
+            "site_id": record.site_id,
+            "status": "ready",
+            "bbox": record.bbox,
+            "label": record.label,
+        }
+    ]

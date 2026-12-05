@@ -60,6 +60,50 @@ def test_replay_name_matches_the_page():
     assert json.loads(out) == [rr.replay_name(m, p) for m, p in cases]
 
 
+def test_the_page_reuses_the_last_response_for_a_repeat_the_manifest_lacks():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    js = (rr.REPO_ROOT / "src" / "dashboard" / "explore.js").read_text(encoding="utf-8")
+    fns = [
+        re.search(pattern, js, re.DOTALL).group(0)
+        for pattern in (
+            r"function replayName\(method, path\) \{.*?\n  \}\n",
+            r"async function replayFetch\(method, path\) \{.*?\n  \}\n",
+        )
+    ]
+    script = "\n".join(
+        [
+            "class ApiError extends Error {}",
+            "const detailText = (d) => String(d);",
+            "const S = {replayBase: '/r/', replayCounts: {}, replayLast: {},",
+            "  replayFiles: new Set(['GET_site.json', 'POST_x.json', 'POST_x.2.json'])};",
+            "const asked = [];",
+            "globalThis.fetch = async (url) => { asked.push(url);",
+            "  return {ok: true, json: async () => ({url})}; };",
+            *fns,
+            "(async () => {",
+            "  const got = [];",
+            "  for (const [m, p] of [['GET', '/site'], ['GET', '/site'], ['POST', '/x'],",
+            "      ['POST', '/x'], ['POST', '/x']]) got.push((await replayFetch(m, p)).url);",
+            "  console.log(JSON.stringify({asked, got}));",
+            "})();",
+        ]
+    )
+    out = subprocess.run(
+        [node, "-e", script], capture_output=True, text=True, check=True
+    ).stdout
+    res = json.loads(out)
+    assert res["asked"] == ["/r/GET_site.json", "/r/POST_x.json", "/r/POST_x.2.json"]
+    assert res["got"] == [
+        "/r/GET_site.json",
+        "/r/GET_site.json",
+        "/r/POST_x.json",
+        "/r/POST_x.2.json",
+        "/r/POST_x.2.json",
+    ]
+
+
 class FakeApi:
     def __init__(self, responses):
         self.responses = responses

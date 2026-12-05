@@ -28,6 +28,7 @@
     replayBase: "",
     replayCounts: {},
     replayLast: {},
+    replayFiles: null,
     site: null,
     session: null,
     scenario: null,
@@ -85,9 +86,12 @@
     S.replayCounts[name] = n;
     const file = n > 1 ? name.replace(/\.json$/, `.${n}.json`) : name;
     let data = null;
+    // The manifest lists every recorded file, so a repeat that wasn't recorded reuses the last
+    // response without asking the server for a file it would answer 404.
+    const listed = !S.replayFiles || S.replayFiles.has(file);
     try {
-      const res = await fetch(S.replayBase + file, { cache: "no-store" });
-      if (res.ok) data = await res.json();
+      const res = listed ? await fetch(S.replayBase + file, { cache: "no-store" }) : null;
+      if (res && res.ok) data = await res.json();
     } catch (_) {
       data = null;
     }
@@ -1948,6 +1952,7 @@
         const res = await fetch(`${S.replayBase}manifest.json`, { cache: "no-store" });
         if (res.ok) {
           const m = await res.json();
+          if (Array.isArray(m.files) && m.files.length) S.replayFiles = new Set(m.files);
           if (m.site) {
             const known = (S.config.sites || {})[m.site] || {};
             chooseSite({ key: m.site, label: m.label || known.label || m.site, base: known.url || "replay", kind: m.kind || "prebuilt" });

@@ -1,0 +1,15 @@
+# Replay script for /explore?replay=manhattan-day: an ordinary day around Times Square on the
+# live Manhattan API (portable model, unvalidated). The box holds under 200 segments, the
+# limit for one run.
+site: manhattan
+steps:
+  - GET /site
+  - GET /model
+  - {method: POST, path: /agent/sessions, body: {site: manhattan}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=-73.9866,40.7574,-73.9846,40.7588
+  - method: POST
+    path: /agent/sessions/{session}/run
+    body: {bbox: [-73.9866, 40.7574, -73.9846, 40.7588], date: "2026-12-12", from_hour: 0, to_hour: 24}
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation

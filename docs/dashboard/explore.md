@@ -46,7 +46,21 @@ STOA_EXPLORE_CONFIG='...' PYTHONPATH=$PWD .venv/bin/python -m src.dashboard.reco
   [--out data/dashboard/replays] [--gcs gs://stoa-dvc-data/dashboard/replays]
 ```
 
-File names follow the contract (method, then the path with `/` as `_`; session, bundle and drawn-site ids as `X`, `B` and `S`; the query string dropped). A second call to the same name is saved as `<name>.2.json`, a third as `.3.json`; the page asks for the same numbers and falls back to the last file it read. Error responses are saved as `{"__status": 404, "detail": ...}`, so a replay shows the same messages the live page did.
+Responses are saved as compact JSON. The manifest lists every file, so the page reuses the last response for a repeat that wasn't recorded instead of asking for a missing file. File names follow the contract (method, then the path with `/` as `_`; session, bundle and drawn-site ids as `X`, `B` and `S`; the query string dropped). A second call to the same name is saved as `<name>.2.json`, a third as `.3.json`; the page asks for the same numbers and falls back to the last file it read. Error responses are saved as `{"__status": 404, "detail": ...}`, so a replay shows the same messages the live page did.
+
+### Demo replays
+
+Recorded on 5 December 2026 and uploaded to `gs://stoa-dvc-data/dashboard/replays/<name>/`, which the dashboard syncs to `/replays/` at startup (or on `/_refresh`):
+
+| Name | Script | What it holds |
+|---|---|---|
+| `melbourne-marvel` | `configs/replays/melbourne_marvel.yaml` | Live Melbourne: an AFL game at Marvel Stadium (30,000, 19:25, three map-placed gates), walkers and their animation |
+| `boston-fenway` | `configs/replays/boston_fenway.yaml` | Live Boston: a Red Sox-sized game at Fenway Park (37,000, 19:10, gates A, C and D), walkers and their animation |
+| `fenway-box` | `configs/replays/fenway_box.yaml` | A sandbox box around Fenway Park: the same game with the detected venue and gates C and E, walkers, and the chokepoint at Gate C |
+| `manhattan-day` | `configs/replays/manhattan_day.yaml` | Live Manhattan: an ordinary day around Times Square |
+| `box-shibuya` | `configs/replays/box_shibuya.yaml` | A sandbox box at Shibuya: the build, then an ordinary day over the whole box |
+
+The chokepoint lives in its own replay because the live sites have no microsimulation service, and the box's forecast isn't the live Boston one. To play one, pick the site's controls as when live (venue, pins, then Send walkers); every response comes from the folder.
 
 ## Tests
 

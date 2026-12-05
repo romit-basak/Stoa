@@ -10,7 +10,7 @@ The Explore map can run JuPedSim at one point a planner picks on an event foreca
    - where a mapped path runs through a footprint (an arcade or a passage), a 1.2 m strip along it stays walkable, so no route is cut in two;
    - only the piece nearest the point is kept, and routes outside it are dropped.
 2. Entries and exits. A route enters where it crosses the area's edge, or where it starts if that is inside (a gate, a station). Ends within 6 m of each other are grouped, and each group gets a line across the walkway.
-3. Counting line. It runs through the point, across the route nearest to it, up to 15 m each way within the area.
+3. Counting line. It runs through the point, across the route nearest to it, up to 15 m each way within the area. It stays at least 5 m from either end of that route: at a gate, where routes start and finish, a line through the end would sit inside the exits and spawn points and count no one.
 4. Demand (`demand`):
    - each block's expected starts on a route are spread evenly over the block;
    - they reach the area after walking the distance to it at the forecast's speed (1.3 m/s);

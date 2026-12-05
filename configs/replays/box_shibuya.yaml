@@ -1,0 +1,15 @@
+# Replay script for /explore?replay=box-shibuya: a box of about 0.9 km² drawn at Shibuya,
+# built on a sandbox API, then an ordinary day over the whole box.
+label: Shibuya (drawn area)
+steps:
+  - {method: POST, path: /sites, sandbox: true, body: {bbox: [139.69575, 35.65475, 139.70625, 35.66325]}}
+  - {method: GET, path: "/sites/{site_id}", sandbox: true, wait_ready: true}
+  - GET /site
+  - {method: POST, path: /agent/sessions, body: {}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=139.69575,35.65475,139.70625,35.66325
+  - method: POST
+    path: /agent/sessions/{session}/run
+    body: {bbox: [139.69575, 35.65475, 139.70625, 35.66325], date: "2026-12-12", from_hour: 0, to_hour: 24}
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation

@@ -21,3 +21,14 @@ numba==0.68.0
 llvmlite==0.50.0
 networkx==3.6.1
 rasterio==1.4.4
+# The intake agent calls Gemini on Vertex AI (src/agents/intake.py).
+google-genai==3.6.1
+# Building a drawn box in the sandbox (src/sites): the time zone (MIT; boundary data ODbL)
+# and the OSM reader and writer (pyosmium, BSD-2).
+timezonefinder>=6.5
+osmium>=4.0
+# The sandbox (src/api/sandbox.py) keeps built boxes in gs://stoa-dvc-data/sandbox/, and each
+# box build ends with the segment checks (src/pipeline/validate.py). Both Apache-2.0, pinned
+# as in requirements.txt.
+google-cloud-storage==3.17.1
+great-expectations==1.24.1

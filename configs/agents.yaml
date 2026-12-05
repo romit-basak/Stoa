@@ -170,10 +170,38 @@ closures:
 # (docs/simulation/forecast.md, "Validation", 1 December 2026). `validated` drops the "rough
 # guidance" caveat and is set only when the tool's own configuration passes.
 walkers:
-  enabled: false
+  # On for the Explore demo (7 December 2026). Still not validated in the configuration the
+  # tool runs, so every walker bundle carries the validation summary
+  # (src/agents/forecast_walkers.py, UNVALIDATED_CAVEAT; docs/simulation/forecast.md).
+  enabled: true
   validated: false
   # Segments reported when the call names none: the most walkers in their busiest hour.
   report_segments: 10
+
+# The Explore page's routes (src/api/agent_routes.py; docs/api/explore_api.md).
+explore:
+  # Shown on every result of a site other than the training site (GET /site, rule 10).
+  unvalidated_caveat: "Validated in Melbourne. Here this is a relative pattern from the portable model, not measured counts."
+  # A /run box covers at most 200 segments (the tool's cap), or this many on a site with at
+  # most small_site_max_segments served segments (a drawn box of about 1 km2 has a few
+  # hundred to a few thousand).
+  small_site_max_segments: 5000
+  small_site_run_segments: 5000
+  # The animation's dots: each stands for enough walkers that at most this many are on
+  # screen at once.
+  max_dots: 3000
+  # Routes drawn per access point and phase; walkers on the rest are drawn on the busiest one
+  # (the walk ring alone can give a few thousand routes otherwise).
+  routes_per_access_point: 2
+  # A non-street place's segments, for a local-knowledge statement: those this close to it.
+  place_segment_m: 30
+  # Labelled defaults for the event form when the user leaves a time out.
+  event_form:
+    gates_open_minutes_before: 120
+    gates_open_reason: "the setting the walkers' check against past AFL games used (docs/simulation/forecast.md)"
+    default_hours: 3
+    default_hours_reason: "the default length of an AFL game or a concert (configs/features.yaml events.default_hours)"
+
 # Walking routes for the query_graph tool (src/agents/runtime.py). The walking speed is the
 # forecast mode's (configs/simulation.yaml forecast.speed_mps), not set again here.
 routes:

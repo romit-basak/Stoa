@@ -15,6 +15,10 @@ sites:
       - {name: Anzac, opened: "2025-11-30"}
   neu_boston:
     crs: 26919  # NAD83 / UTM 19N
+  boston:
+    crs: 26919
+  manhattan:
+    crs: 32618  # WGS 84 / UTM 18N
   nyc:
     crs: 32618  # WGS 84 / UTM 18N
     # The transfer test needs features only at the 114 count locations: build within 200 m of
@@ -143,6 +147,10 @@ shade:
       path: boston_buildings/neu_boston_buildings.geojson
       height_field: BLDG_HGT_2010
       scale: 0.3048                       # feet to metres
+    boston:
+      path: boston_buildings/boston_buildings.geojson
+      height_field: BLDG_HGT_2010
+      scale: 0.3048
 
 # Event features (src/features/events.py): from AFL games at the MCG and Marvel and the log
 # in configs/events.yaml, for the sites listed here.
@@ -191,6 +199,12 @@ surroundings:
     nyc:
       worldcover: worldcover/nyc_worldcover_2021.tif
       dem: dem/nyc_usgs_3dep_10m.tif
+    boston:
+      worldcover: worldcover/boston_worldcover_2021.tif
+      dem: dem/boston_usgs_3dep_10m.tif
+    manhattan:
+      worldcover: worldcover/manhattan_worldcover_2021.tif
+      dem: dem/manhattan_usgs_3dep_10m.tif
 
 network_metrics:
   radii_m: [400, 800, 1600]

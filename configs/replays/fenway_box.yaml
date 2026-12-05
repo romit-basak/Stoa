@@ -1,0 +1,31 @@
+# Replay script for /explore?replay=fenway-box: a box drawn around Fenway Park on a sandbox
+# API, the same Red Sox-sized game with the venue and two gates taken from the detected
+# Fenway Park, the walkers, and the chokepoint microsimulation at Gate C. Needs a sandbox with
+# STOA_MICROSIM_URL set.
+label: Fenway Park (drawn area)
+steps:
+  - {method: POST, path: /sites, sandbox: true, body: {bbox: [-71.1030, 42.3425, -71.0915, 42.3510]}}
+  - {method: GET, path: "/sites/{site_id}", sandbox: true, wait_ready: true}
+  - GET /site
+  - {method: POST, path: /agent/sessions, body: {}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=-71.1010,42.3445,-71.0930,42.3490
+  - GET /map/venues
+  - method: POST
+    path: /agent/sessions/{session}/event
+    body:
+      name: Red Sox at Fenway Park
+      date: "2026-12-12"
+      start: "19:10"
+      crowd: 37000
+      venue: {place_id: venue/relation/11188464}
+      gates:
+        - {point: [-71.096485, 42.347124], role: both}
+        - {point: [-71.097849, 42.34712], role: both}
+      arrival_modes: {walk: 0.4, train: 0.45, bus: 0.15}
+  - {method: POST, path: "/agent/sessions/{session}/walkers", body: {}}
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation
+  - method: POST
+    path: /agent/sessions/{session}/bundles/{bundle}/chokepoint
+    body: {point: [-71.096485, 42.347124], radius_m: 150, minutes: 15}

@@ -2,7 +2,8 @@
 
 Usage: python -m src.ingest.dem [--site melbourne|neu_boston]
 
-US sites get a USGS 3DEP 1 m clip from the ImageServer instead.
+US sites get a USGS 3DEP 1 m clip from the ImageServer instead. Sites drawn as a box elsewhere
+(src/sites) get SRTM 1 arc-second tiles, clipped to the site bbox (`srtm`).
 
 FABDEM is deliberately absent (CC BY-NC-SA). Vicmap 1 m / Greater Melbourne LiDAR 2017-18 are
 licensed or CC BY-NC, so they are not pulled either. See docs/data_cards/dem.md.
@@ -11,9 +12,12 @@ licensed or CC BY-NC, so they are not pulled either. See docs/data_cards/dem.md.
 from __future__ import annotations
 
 import argparse
+import gzip
 import math
+import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import rasterio
 from pyproj import Transformer
@@ -69,15 +73,85 @@ def mosaic(paths: list[Path], dest: Path) -> None:
         dst.write(data)
 
 
+def srtm_tiles(bbox) -> list[str]:
+    """Names of the 1 x 1 degree SRTM tiles a bbox touches (lower-left corner, N48E002)."""
+    lon_min, lat_min, lon_max, lat_max = bbox
+    names = []
+    # A box ending exactly on a degree line doesn't need the tile beyond it.
+    for lat in range(math.floor(lat_min), math.ceil(lat_max)):
+        for lon in range(math.floor(lon_min), math.ceil(lon_max)):
+            ns, ew = ("N" if lat >= 0 else "S"), ("E" if lon >= 0 else "W")
+            names.append(f"{ns}{abs(lat):02d}{ew}{abs(lon):03d}")
+    return names
+
+
+def srtm_url(template: str, tile: str) -> str:
+    return template.format(lat=tile[:3], tile=tile)
+
+
+def clip(paths: list[Path], bbox, dest: Path) -> None:
+    """Merge rasters on one grid and keep the part inside bbox (in their CRS) as a GeoTIFF."""
+    sources = [rasterio.open(p) for p in paths]
+    try:
+        data, transform = merge(sources, bounds=tuple(bbox))
+        meta = sources[0].meta | {
+            "driver": "GTiff",
+            "height": data.shape[1],
+            "width": data.shape[2],
+            "transform": transform,
+            "compress": "deflate",
+        }
+    finally:
+        for s in sources:
+            s.close()
+    with rasterio.open(dest, "w", **meta) as dst:
+        dst.write(data)
+
+
+def fetch_srtm(bbox, dest: Path, template: str, fetch=download) -> list[str]:
+    """SRTM 1 arc-second tiles for bbox, merged and clipped to it at dest. Returns the URLs."""
+    urls = []
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for tile in srtm_tiles(bbox):
+            url = srtm_url(template, tile)
+            gz = Path(tmp) / f"{tile}.hgt.gz"
+            fetch(url, gz)
+            # GDAL's SRTM driver reads the grid from the file name, so keep it.
+            hgt = Path(tmp) / f"{tile}.hgt"
+            with gzip.open(gz) as f, open(hgt, "wb") as g:
+                shutil.copyfileobj(f, g)
+            paths.append(hgt)
+            urls.append(url)
+        clip(paths, bbox, dest)
+    return urls
+
+
+def dem_path(cfg: dict[str, Any], site: str) -> Path:
+    """Where src.ingest.dem writes the site's DEM (as the surroundings stage names it)."""
+    s = cfg["sites"][site]
+    source = s.get("dem", {}).get("source")
+    name = {
+        "ga_5m": f"{site}_ga_lidar_5m.tif",
+        "usgs_3dep": f"{site}_usgs_3dep_{s.get('dem', {}).get('res_m', 1.0):g}m.tif",
+        "srtm": f"{site}_srtm_1arcsec.tif",
+    }[source]
+    return raw_dir(cfg, SOURCE) / name
+
+
 def main() -> None:
     setup_logging()
     ap = argparse.ArgumentParser()
     ap.add_argument("--site", default="melbourne")
     args = ap.parse_args()
+    run(args.site)
 
-    cfg = load_config()
+
+def run(site_name: str, cfg: dict[str, Any] | None = None) -> Path:
+    """Fetch the site's DEM (and any comparison tiles). Returns the DEM's path."""
+    cfg = cfg or load_config()
     dem = cfg["dem"]
-    site = cfg["sites"][args.site]
+    site = cfg["sites"][site_name]
     lon_min, lat_min, lon_max, lat_max = site["bbox"]
     out = raw_dir(cfg, SOURCE)
 
@@ -95,7 +169,7 @@ def main() -> None:
             "resy": res,
             "format": "GeoTIFF",
         }
-        dest = out / f"{args.site}_ga_lidar_5m.tif"
+        dest = out / f"{site_name}_ga_lidar_5m.tif"
         download(dem["ga_5m_wcs"], dest, params=params)
         record(out, dest, dem["ga_5m_wcs"], params=params, license="CC-BY-4.0")
     elif source == "usgs_3dep":
@@ -107,7 +181,7 @@ def main() -> None:
         )
         res = site["dem"]["res_m"]
         width, height = math.ceil((xmax - xmin) / res), math.ceil((ymax - ymin) / res)
-        dest = out / f"{args.site}_usgs_3dep_{res:g}m.tif"
+        dest = out / f"{site_name}_usgs_3dep_{res:g}m.tif"
         parts = tiles(xmin, ymin, width, height, res, dem.get("usgs_max_px", 2500))
         params = usgs_params(xmin, ymin, width, height, res, epsg)
         if len(parts) == 1:
@@ -133,13 +207,19 @@ def main() -> None:
             params=params,
             license="public domain (USGS)",
         )
+    elif source == "srtm":
+        dest = out / f"{site_name}_srtm_1arcsec.tif"
+        urls = fetch_srtm(site["bbox"], dest, dem["srtm_skadi"])
+        record(
+            out, dest, urls[0], tiles=urls, bbox=site["bbox"], license="public domain"
+        )
     else:
         raise SystemExit(
-            f"sites.{args.site}.dem.source in configs/data.yaml is {source!r}: "
-            "set it to ga_5m (Australia) or usgs_3dep (US)"
+            f"sites.{site_name}.dem.source in configs/data.yaml is {source!r}: "
+            "set it to ga_5m (Australia), usgs_3dep (US) or srtm"
         )
 
-    for name, url in dem["global_tiles"].get(args.site, {}).items():
+    for name, url in dem["global_tiles"].get(site_name, {}).items():
         dest = (
             out / url.rsplit("/", 1)[-1]
         )  # keep tile names; GDAL's SRTM driver needs them
@@ -150,6 +230,7 @@ def main() -> None:
             else "public domain"
         )
         record(out, dest, url, license=lic)
+    return dest
 
 
 if __name__ == "__main__":

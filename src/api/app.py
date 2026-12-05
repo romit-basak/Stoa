@@ -24,6 +24,14 @@ Settings (environment):
 - STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
+- STOA_SANDBOX=1: sandbox mode (src/api/sandbox.py). The service serves no site of its own;
+  visitors draw boxes (POST /sites), each built in the background and then served under
+  /sites/{site_id}/ with every route above. STOA_SANDBOX_BUCKET keeps built boxes in GCS.
+- STOA_PROFILE=1: `?profile=1` on any request returns a sampling profile instead of its body
+  (src/api/timing.py). Off unless set; meant for revisions deployed without traffic.
+
+Every response carries a Server-Timing header with the time each stage took (weather,
+features, model, assemble and the rest; src/api/timing.py, docs/api/resource_use.md).
 
 Logs are JSON lines on stdout, and every prediction logs one `prediction_summary` record
 (src/api/prediction_log.py, docs/api/deployment.md "Logs and monitoring").
@@ -34,18 +42,22 @@ range, not a count anyone measured.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes, prediction_log, storefronts
+from src.api import agent_routes, chokepoint_routes, prediction_log, storefronts, timing
 from src.api import model as model_mod
 from src.api.features import (
     BadHours,
@@ -112,6 +124,66 @@ class PredictResponse(BaseModel):
     )
 
 
+def _round1(v: float) -> float | None:
+    v = float(v)
+    return round(v, 1) if math.isfinite(v) else None
+
+
+def predict_body(
+    site: str,
+    variant: str,
+    label: str,
+    rows: pd.DataFrame,
+    out: pd.DataFrame,
+    sources: dict[str, Any],
+) -> bytes:
+    """PredictResponse as JSON, written directly.
+
+    The same fields and values as building the PredictResponse and Prediction models (what
+    the OpenAPI schema shows), without one pydantic object per row: for 16,800 rows those
+    took a fifth of the request. Each hour's string is formatted once, not once per row.
+    """
+    codes, uniq = pd.factorize(rows["ts_local"])
+    hour = uniq.strftime("%Y-%m-%dT%H:%M").to_numpy()[codes]
+    preds = [
+        {
+            "segment_id": s,
+            "hour": h,
+            "predicted_count": _round1(p),
+            "lower": _round1(lo),
+            "upper": _round1(hi),
+            "model_version": label,
+        }
+        for s, h, p, lo, hi in zip(
+            rows["segment_id"].tolist(),
+            hour.tolist(),
+            out["predicted"].tolist(),
+            out["lower"].tolist(),
+            out["upper"].tolist(),
+        )
+    ]
+    body = {
+        "site": site,
+        "variant": variant,
+        "model_version": label,
+        "predictions": preds,
+        "sources": sources,
+        "note": PredictResponse.model_fields["note"].default,
+    }
+    return json.dumps(
+        body, ensure_ascii=False, separators=(",", ":"), default=_plain
+    ).encode()
+
+
+def _plain(o: Any) -> Any:
+    """numpy scalars and other non-JSON values in `sources`, as pydantic would write them."""
+    if hasattr(o, "item"):
+        return o.item()
+    if isinstance(o, (set, frozenset, tuple)):
+        return list(o)
+    return str(o)
+
+
 def load_models() -> dict[str, model_mod.LoadedModel | str]:
     """Each variant's model, or the reason it didn't load."""
     out: dict[str, model_mod.LoadedModel | str] = {}
@@ -137,10 +209,13 @@ def example_segment(tables: SiteTables) -> str | None:
     one OSM extract: a pinned ID would break deploys after an extract refresh.
     """
     st = tables.steepness
-    if st is None or st.empty:
-        return None
-    sensors = st.index[st["place_source"] == "sensor"]
-    return str(min(sensors)) if len(sensors) else str(min(st.index))
+    if st is not None and not st.empty:
+        sensors = st.index[st["place_source"] == "sensor"]
+        return str(min(sensors)) if len(sensors) else str(min(st.index))
+    # A site with no count sensors and no steepness survey (any site but the training
+    # site): any served segment will do for a smoke test.
+    segs = getattr(tables, "segments", None)
+    return str(min(segs.index)) if segs is not None and len(segs) else None
 
 
 def create_app(
@@ -149,8 +224,28 @@ def create_app(
     weather: ForecastWeather | None = None,
     agent: agent_routes.AgentDeps | None = None,
     storefront_tables: storefronts.StorefrontTables | None = None,
+    *,
+    mounted: bool = False,
+    extra_routes: Sequence[
+        Callable[[Callable[[], agent_routes.AgentDeps]], APIRouter]
+    ] = (),
 ) -> FastAPI:
+    """The API for one site.
+
+    With STOA_SANDBOX=1 (and not `mounted`) this is the sandbox app instead
+    (src/api/sandbox.py). The sandbox builds each drawn box's own app with `mounted=True`:
+    tables, models and weather are given, there's no lifespan (a mounted app gets none) and
+    no middleware (the sandbox app's applies). `extra_routes` are routers that take the
+    agent dependencies, matched before the agent routes, so they can replace one.
+    """
+    if not mounted and os.environ.get("STOA_SANDBOX") == "1":
+        from src.api import sandbox
+
+        return sandbox.create_sandbox_app(models=models)
+
     state: dict[str, Any] = {"agent": agent, "storefronts": storefront_tables}
+    if mounted:
+        state.update(tables=tables, weather=weather, models=models)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -165,13 +260,18 @@ def create_app(
             ],
         )
         state["models"] = models if models is not None else load_models()
+        # Read the event log and column lists now rather than on the first request.
+        _ = state["tables"].events, state["tables"].shade_rows(pd.Series([], dtype=str))
         yield
 
     app = FastAPI(
         title="Stoa prediction API",
         summary="Hourly pedestrian flow per path segment, from the registered flow model.",
-        lifespan=lifespan,
+        lifespan=None if mounted else lifespan,
     )
+    if mounted:
+        app.state.stoa = state
+        return _routes(app, state, extra_routes)
     default_origins = (
         "https://stoa-dashboard-v7azbc7y7a-ue.a.run.app,"
         "http://localhost:8501,http://127.0.0.1:8501"
@@ -181,9 +281,22 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Server-Timing"],
     )
+    # A 16,800-row /predict is 2.4 MB of JSON and about 0.25 MB gzipped; level 5 takes
+    # tens of milliseconds and saves a few hundred on the wire (docs/api/resource_use.md).
+    # The map's animation and chokepoint payloads shrink about ten-fold too. Only for
+    # clients that ask for it (Accept-Encoding: gzip).
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
+    # Outermost, so its total covers the other middleware too (src/api/timing.py).
+    app.add_middleware(timing.ServerTiming)
+    return _routes(app, state, extra_routes)
+
+
+def _routes(app: FastAPI, state: dict[str, Any], extra_routes=()) -> FastAPI:
+    """Add a site's routes to app; they read the site's tables and models from state."""
 
     def ready() -> dict[str, model_mod.LoadedModel]:
         return {
@@ -262,7 +375,7 @@ def create_app(
         }
 
     @app.post("/predict", response_model=PredictResponse)
-    def predict(req: PredictRequest) -> PredictResponse:
+    def predict(req: PredictRequest) -> Response:
         tables: SiteTables = state["tables"]
         if req.site not in (None, tables.site):
             raise HTTPException(422, f"this API serves {tables.site}, not {req.site}")
@@ -290,36 +403,19 @@ def create_app(
         except WeatherUnavailable as e:
             raise HTTPException(503, str(e)) from e
         out = m.predict(x)
-        prediction_log.log_prediction(
-            out,
-            endpoint="/predict",
-            variant=req.variant,
-            model_version=m.label,
-            site=tables.site,
-            segments=int(rows["segment_id"].nunique()),
-            hours=len(hours),
-        )
-        hour = rows["ts_local"].dt.strftime("%Y-%m-%dT%H:%M")
-        preds = [
-            Prediction(
-                segment_id=s,
-                hour=h,
-                predicted_count=round(float(p), 1),
-                lower=round(float(lo), 1),
-                upper=round(float(hi), 1),
+        with timing.stage("log"):
+            prediction_log.log_prediction(
+                out,
+                endpoint="/predict",
+                variant=req.variant,
                 model_version=m.label,
+                site=tables.site,
+                segments=int(rows["segment_id"].nunique()),
+                hours=len(hours),
             )
-            for s, h, p, lo, hi in zip(
-                rows["segment_id"], hour, out["predicted"], out["lower"], out["upper"]
-            )
-        ]
-        return PredictResponse(
-            site=tables.site,
-            variant=req.variant,
-            model_version=m.label,
-            predictions=preds,
-            sources=sources,
-        )
+        with timing.stage("assemble"):
+            body = predict_body(tables.site, req.variant, m.label, rows, out, sources)
+        return Response(body, media_type="application/json")
 
     def storefront_tables_() -> storefronts.StorefrontTables:
         """The site's visibility links, loaded on first use (503 if the build has none)."""
@@ -405,6 +501,7 @@ def create_app(
             m = ready().get(variant)
             if m is None:
                 raise HTTPException(503, f"the {variant} model isn't loaded")
+            from src.agents import knowledge
             from src.agents.runtime import FlowRuntime
 
             runtime = FlowRuntime(state["tables"], m, variant, state.get("weather"))
@@ -413,10 +510,14 @@ def create_app(
                 map=agent_routes.GraphMapData(runtime),
                 site=state["tables"].site,
                 generate=gemini_generate(),
+                generate_knowledge=knowledge.gemini_generate(),
             )
         return state["agent"]
 
+    for make in extra_routes:
+        app.include_router(make(agent_deps))
     app.include_router(agent_routes.router(agent_deps))
+    app.include_router(chokepoint_routes.router(agent_deps))
     return app
 
 

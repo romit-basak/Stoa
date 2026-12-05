@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
-import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
@@ -42,11 +41,13 @@ from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
+from src.features.network_metrics import KERNEL_LOCK
 from src.ingest.common import REPO_ROOT
 from src.scenarios.new_ids import is_new_id
 
-# One closure-engine recompute at a time per process (FlowRuntime.edited_tables).
-_RECOMPUTE = threading.Lock()
+# One closure-engine recompute at a time per process (FlowRuntime.edited_tables), shared
+# with the site builds' network metrics, whose kernels can't run beside these either.
+_RECOMPUTE = KERNEL_LOCK
 
 
 class FlowRuntime:
@@ -97,7 +98,7 @@ class FlowRuntime:
         if self._gaz is None:
             built = self.tables.feats / "gazetteer.parquet"
             self._gaz = (
-                gpd.read_parquet(built)
+                gazetteer.with_detected(gpd.read_parquet(built), self.site)
                 if built.exists()
                 else gazetteer.build(self.site)
             )
@@ -298,16 +299,29 @@ class FlowRuntime:
         return out[out["segment_id"].isin(segment_ids)].reset_index(drop=True)
 
     def forecast_walkers(
-        self, spec: Any, edits: Sequence[NetworkEdit], today: dt.date
+        self,
+        spec: Any,
+        edits: Sequence[NetworkEdit],
+        today: dt.date,
+        adjustments: Sequence[AdjustmentSpec] = (),
     ) -> Any:
         """The forecast mode's walkers for a confirmed event spec, routed around the closed
-        segments (src/agents/forecast_walkers.py). The site's routing graph and transit
-        layer load on the first call."""
+        segments and, with confirmed adjustments, with their segments' route costs changed
+        where their conditions hold (src/agents/forecast_walkers.py). The site's routing
+        graph and transit layer load on the first call."""
         from src.agents.forecast_walkers import SiteLayers, run_forecast
 
         if getattr(self, "_layers", None) is None:
             self._layers = SiteLayers(self.site)
-        return run_forecast(self._layers, spec, edits, today, self.tables.timezone)
+        return run_forecast(
+            self._layers,
+            spec,
+            edits,
+            today,
+            self.tables.timezone,
+            adjustments=adjustments,
+            context=self.hour_context,
+        )
 
     def near_closure(self, edited: Any) -> set[str]:
         """Segments whose features the edits changed, within conserve_radius_m of an edit (a

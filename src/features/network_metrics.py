@@ -27,6 +27,7 @@ from __future__ import annotations
 import heapq
 import math
 import os
+import threading
 import time
 from typing import Any
 
@@ -39,6 +40,12 @@ from numba import njit, prange
 from src.features.common import log
 
 _TOL = 1e-9
+
+# Held while the parallel kernels here or in src/scenarios/closures.py run. Numba's workqueue
+# threading layer (the one left when neither TBB nor OpenMP loads, as on macOS) aborts the
+# whole process when two threads launch parallel kernels at once: two sandbox box builds, or
+# a build beside a closure recompute. Reentrant, so a holder can call network_metrics.
+KERNEL_LOCK = threading.RLock()
 
 
 @njit(cache=True, inline="always")
@@ -513,6 +520,13 @@ def network_metrics(
     edges: gpd.GeoDataFrame, nodes: pd.DataFrame, cfg: dict[str, Any]
 ) -> tuple[pd.DataFrame, dict[str, float]]:
     """All metrics for every configured radius, plus node degree, and runtimes in seconds."""
+    with KERNEL_LOCK:
+        return _network_metrics(edges, nodes, cfg)
+
+
+def _network_metrics(
+    edges: gpd.GeoDataFrame, nodes: pd.DataFrame, cfg: dict[str, Any]
+) -> tuple[pd.DataFrame, dict[str, float]]:
     workers = cfg.get("workers") or os.cpu_count()
     numba.set_num_threads(min(workers, numba.config.NUMBA_NUM_THREADS))
     out = pd.DataFrame({"segment_id": edges["segment_id"].to_numpy()})

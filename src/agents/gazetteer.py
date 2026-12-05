@@ -1,9 +1,10 @@
 """The site gazetteer: every place a planner might name, for src.agents.places.
 
 Built from the pinned OSM extract, so it changes only when the extract does:
-- venues: the outlines of the `venues` in configs/events.yaml, found the way the event
-  features find them (src.features.events.venue_geometries), read from the build's
-  venues.parquet when it's there (src/features/osm_tables.py);
+- venues: the outlines of the `venues` in configs/events.yaml that lie in the site's box,
+  found the way the event features find them (src.features.events.venue_geometries), read
+  from the build's venues.parquet when it's there (src/features/osm_tables.py). A site with
+  none of them gets the venues detected from OSM tags instead (detected_venues.parquet);
 - entrances: named gates and doors, and station entrances (extract layer `entrances`);
 - stations and stops: rail stations, and tram and bus stops (layer `transit`);
 - plazas: named plazas (layer `plazas`);
@@ -33,7 +34,7 @@ import yaml
 
 from src.agents.event_spec import agents_config
 from src.features.common import Site, load_features_config, log, site_settings
-from src.features.osm_tables import venue_outlines
+from src.features.osm_tables import detected_venues, venue_outlines
 from src.ingest.common import REPO_ROOT, setup_logging
 
 TRANSIT_KIND = {"rail_station": "station", "tram_stop": "stop", "bus_stop": "stop"}
@@ -87,8 +88,20 @@ def street_rows(edges: pd.DataFrame, crs: int) -> gpd.GeoDataFrame:
     )
 
 
+def in_bbox(g: gpd.GeoDataFrame, bbox) -> np.ndarray:
+    """Whether each feature's representative point lies in the WGS84 box."""
+    if g.empty:
+        return np.zeros(0, dtype=bool)
+    pt = g.geometry.representative_point().to_crs(4326)
+    x0, y0, x1, y1 = bbox
+    return (pt.x.between(x0, x1) & pt.y.between(y0, y1)).to_numpy()
+
+
 def venue_rows(venues: dict, site: Site) -> gpd.GeoDataFrame:
+    """The listed venues (configs/events.yaml) found in the extract and inside the site's
+    box: the list is global, and a regional or buffered extract can reach past the box."""
     geoms = venue_outlines(site, venues)
+    geoms = geoms[in_bbox(geoms, site.bbox)]
     keys = geoms["venue"].tolist()
     return gpd.GeoDataFrame(
         {
@@ -100,6 +113,42 @@ def venue_rows(venues: dict, site: Site) -> gpd.GeoDataFrame:
         geometry=geoms.geometry.to_numpy(),
         crs=site.crs,
     )
+
+
+def detected_rows(site: Site) -> gpd.GeoDataFrame:
+    """Venues detected from OSM tags (src/features/osm_tables.py detect_venues) as rows."""
+    d = detected_venues(site)
+    if d is None or d.empty:
+        return gpd.GeoDataFrame(
+            columns=COLUMNS[:-1], geometry=gpd.GeoSeries([], crs=site.crs)
+        )
+    return gpd.GeoDataFrame(
+        {
+            "place_id": d["place_id"].to_numpy(),
+            "kind": "venue",
+            "name": d["name"].to_numpy(),
+            "aliases": [[] for _ in range(len(d))],
+        },
+        geometry=d.geometry.to_numpy(),
+        crs=site.crs,
+    )
+
+
+def with_detected(places: gpd.GeoDataFrame, site: str) -> gpd.GeoDataFrame:
+    """A built gazetteer plus the site's detected venues when it lists no venue (for
+    gazetteers built before venue detection). Detected rows get no street."""
+    if places["kind"].eq("venue").any():
+        return places
+    s = site_settings(site)
+    extra = detected_rows(s)
+    extra = extra[~extra["place_id"].isin(places["place_id"])]
+    if extra.empty:
+        return places
+    extra = extra.to_crs(places.crs)
+    pin = extra.geometry.representative_point().to_crs(4326)
+    extra = extra.assign(street=None, lon=pin.x.round(6), lat=pin.y.round(6))
+    out = pd.concat([places, extra[places.columns]], ignore_index=True)
+    return gpd.GeoDataFrame(out, geometry="geometry", crs=places.crs)
 
 
 def add_aliases(
@@ -146,8 +195,11 @@ def build(site: str) -> gpd.GeoDataFrame:
 
     streets = street_rows(edges, s.crs)
     roads = street_rows(edges[~edges["highway"].isin(NOT_STREETS)], s.crs)
+    venues = venue_rows(events.get("venues", {}), s)
+    if venues.empty:
+        venues = detected_rows(s)
     parts = [
-        venue_rows(events.get("venues", {}), s),
+        venues,
         osm_rows(entrances, "entrance"),
         osm_rows(transit, transit["mode"].map(TRANSIT_KIND)),
         osm_rows(plazas, "plaza"),

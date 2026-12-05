@@ -79,6 +79,11 @@ def viewshed_paths(site: str) -> tuple[list[Path], list[Path]]:
     return [base / area / f for f in files], [base / site / "direction_splits.parquet"]
 
 
+def served_variants(site: str) -> tuple[str, ...]:
+    """The variants a site is served with (`sites.<site>.serve_variants`, else both)."""
+    return tuple(load_config()["sites"][site].get("serve_variants", VARIANTS))
+
+
 def table_paths(site: str) -> list[Path]:
     """The data files the API reads, relative to the repo.
 
@@ -90,8 +95,14 @@ def table_paths(site: str) -> list[Path]:
       including the build's venue outlines and transit lines (src/features/osm_tables.py),
       so the image needs no OSM extract.
 
+    The footpath steepness table is required only for a site served with the rich model.
+
     Optional, published when present:
     - shade, venue distances and AFL attendance;
+    - the venues detected from OSM tags (src/features/osm_tables.py detect_venues);
+    - the building footprints, which the chokepoint microsimulation cuts out of the
+      walkable area;
+    - the steepness table of a site served portable only;
     - the gazetteer (the agent builds it from the layers above when it's missing);
     - the CLUE jobs and business points (`surroundings.sites.<site>`). Without them a
       closure leaves the rich model's job and business counts as they were;
@@ -105,9 +116,13 @@ def table_paths(site: str) -> list[Path]:
     feats = Path(fcfg["processed_dir"]) / "features" / site
     osm = Path(fcfg["interim_dir"]) / "osm" / site
     raw = Path(data_cfg["raw_dir"])
+    # The footpath steepness survey is Melbourne's own and only the rich model reads it, so
+    # a site served portable only (sites.<site>.serve_variants) doesn't need it.
+    steepness = feats / "segment_steepness.parquet"
+    rich = "rich" in served_variants(site)
     required = [
         feats / "osm_segment_features.parquet",
-        feats / "segment_steepness.parquet",
+        *([steepness] if rich else []),
         raw / "calendars" / f"{site}_public_holidays.csv",
         osm / "graph" / "edges.parquet",
         osm / "graph" / "nodes.parquet",
@@ -128,6 +143,9 @@ def table_paths(site: str) -> list[Path]:
         raw / "events" / "afl_attendance.csv",
         osm / "graph" / "segment_lineage.parquet",
         feats / "gazetteer.parquet",
+        osm / "detected_venues.parquet",
+        osm / "buildings.parquet",
+        *([] if rich else [steepness]),
         *(
             raw / surroundings[k]
             for k in ("clue_blocks", "clue_jobs", "businesses")
@@ -324,7 +342,7 @@ def dispatch(release: str, site: str) -> bool:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
             },
-            json={"ref": BRANCH, "inputs": {"release": release}},
+            json={"ref": BRANCH, "inputs": {"release": release, "site": site}},
             timeout=30,
         )
         r.raise_for_status()
@@ -333,7 +351,7 @@ def dispatch(release: str, site: str) -> bool:
             "couldn't trigger deploy-api.yml (%s); its schedule will deploy it", e
         )
         return False
-    log.info("triggered deploy-api.yml for %s", release)
+    log.info("triggered deploy-api.yml for %s (%s)", release, site)
     return True
 
 

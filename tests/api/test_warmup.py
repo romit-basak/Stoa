@@ -37,3 +37,10 @@ def test_a_failed_recompute_fails_the_build(monkeypatch):
     except FileNotFoundError:
         return
     raise AssertionError("a missing table must stop the warm-up")
+
+
+def test_the_served_variant_is_warmed_up():
+    # The training site is served rich; a site served portable only warms the portable.
+    assert warmup.served_variant(None) == "rich"
+    assert warmup.served_variant("melbourne") == "rich"
+    assert warmup.served_variant("neu_boston") == "portable"

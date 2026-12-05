@@ -1,0 +1,15 @@
+# Replay script for /explore?replay=melbourne_day (src/dashboard/record_replay.py).
+# The steps follow the calls the page makes for an ordinary day around Swanston Street.
+site: melbourne
+steps:
+  - GET /site
+  - GET /model
+  - {method: POST, path: /agent/sessions, body: {}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=144.963,-37.815,144.965,-37.8135
+  - method: POST
+    path: /agent/sessions/{session}/run
+    body: {bbox: [144.963, -37.815, 144.965, -37.8135], date: "2026-12-12", from_hour: 0, to_hour: 24}
+    as: before
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation

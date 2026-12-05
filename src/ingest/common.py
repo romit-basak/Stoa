@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,9 +27,59 @@ def setup_logging(level: int = logging.INFO) -> None:
     )
 
 
+# Sites built from a drawn box (src/sites) keep their records here, one folder per site.
+SITE_DIR_ENV = "STOA_SITE_DIR"
+
+
+def site_dir() -> Path:
+    """Folder of generated site records: $STOA_SITE_DIR, else data/sites."""
+    return Path(os.environ.get(SITE_DIR_ENV) or REPO_ROOT / "data" / "sites")
+
+
+def generated_sites() -> list[dict[str, Any]]:
+    """Every generated site record (<site_dir>/<site_id>/site.yaml), sorted by folder name."""
+    root = site_dir()
+    if not root.is_dir():
+        return []
+    records = []
+    for path in sorted(root.glob("*/site.yaml")):
+        with open(path) as f:
+            rec = yaml.safe_load(f) or {}
+        if rec.get("site_id") == path.parent.name:
+            records.append(rec)
+        else:
+            log.warning("ignored %s: its site_id isn't its folder's name", path)
+    return records
+
+
+def merge_generated(cfg: dict[str, Any], section: str) -> dict[str, Any]:
+    """cfg with each generated site's `section` ("data" or "features") merged in.
+
+    A record only adds keys: it never replaces a value the YAML file sets, so a generated
+    site can't change a configured one. With no records, cfg comes back unchanged.
+    """
+    for rec in generated_sites():
+        site = rec["site_id"]
+        if site in cfg.get("sites", {}):
+            log.warning("ignored generated site %s: the name is taken", site)
+            continue
+        _add_missing(cfg, rec.get(section) or {})
+    return cfg
+
+
+def _add_missing(base: dict[str, Any], extra: dict[str, Any]) -> None:
+    for key, value in extra.items():
+        if key not in base:
+            base[key] = value
+        elif isinstance(base[key], dict) and isinstance(value, dict):
+            _add_missing(base[key], value)
+
+
 def load_config(path: Path | None = None) -> dict[str, Any]:
+    """configs/data.yaml, plus the generated sites (only when reading the default file)."""
     with open(path or REPO_ROOT / "configs" / "data.yaml") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    return cfg if path else merge_generated(cfg, "data")
 
 
 def raw_dir(cfg: dict[str, Any], source: str) -> Path:

@@ -73,8 +73,9 @@ class WalkerRuntime(FakeRuntime):
     def background(self, edits, segment_ids, hours):
         return self.predict(edits, segment_ids, hours)
 
-    def forecast_walkers(self, spec, edits, today):
+    def forecast_walkers(self, spec, edits, today, adjustments=()):
         self.calls.append((spec, list(edits), today))
+        self.adjustments = list(adjustments)
         closed = set()
         for e in edits:
             closed = closed | set(e.segment_ids) if e.kind == "close" else closed
@@ -124,10 +125,17 @@ def walkers(s, sid, **kw):
     return tools.call(s, "run_walkers", {"scenario_id": sid, **kw})
 
 
-def test_off_by_default_neither_offered_nor_run():
-    # The tool's configuration hasn't passed the validation, so the shipped config keeps
-    # the tool off.
-    assert fw.walkers_enabled() is False
+def test_shipped_config_is_on_but_not_validated():
+    # On for the demo; the tool's configuration hasn't passed the validation, so it stays
+    # labelled unvalidated and every bundle carries the validation summary.
+    assert fw.walkers_enabled() is True
+    assert fw.walkers_config()["validated"] is False
+    for words in ("Marvel Stadium", "MCG", "river path", "outside Melbourne"):
+        assert words in fw.UNVALIDATED_CAVEAT
+
+
+def test_off_neither_offered_nor_run(monkeypatch):
+    monkeypatch.setattr(fw, "walkers_config", lambda: {"enabled": False})
     names = {d["name"] for d in tools.declarations()}
     assert "run_walkers" not in names and "run_prediction" in names
     s, sid = session_with(spec())
@@ -296,3 +304,15 @@ def test_only_segments_with_features_become_usable_ids(on, monkeypatch):
         s, "edit_graph", {"scenario_id": sid, "action": "close", "segment_ids": ["x"]}
     )
     assert not r.ok and "unknown IDs" in r.error
+
+
+def test_is_drawn_box_reads_the_site_record():
+    from types import SimpleNamespace
+
+    def rt(record):
+        cfg = {"sites": {"s": record}}
+        return SimpleNamespace(site="s", tables=SimpleNamespace(data_cfg=cfg))
+
+    assert tools.is_drawn_box(rt({"box": [0, 0, 0.01, 0.01]}))
+    assert not tools.is_drawn_box(rt({"bbox": [0, 0, 1, 1]}))
+    assert not tools.is_drawn_box(SimpleNamespace(site="s"))  # a fake runtime

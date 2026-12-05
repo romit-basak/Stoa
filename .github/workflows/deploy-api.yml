@@ -70,10 +70,14 @@ on:
         description: "Deploy even if the live API already serves this release and commit"
         type: boolean
         default: false
+      site:
+        description: "Site to deploy (configs/data.yaml sites). melbourne is stoa-api; any other site is stoa-api-<site>"
+        type: string
+        default: "melbourne"
 
 # One deployment at a time, never cancelled half way through a traffic switch.
 concurrency:
-  group: deploy-api
+  group: deploy-api-${{ inputs.site || 'melbourne' }}
   cancel-in-progress: false
 
 permissions:
@@ -82,14 +86,18 @@ permissions:
 env:
   PROJECT: stoa-511822
   REGION: us-east1
-  SERVICE: stoa-api
+  # Scheduled and push runs deploy the training site; a dispatch can name another site,
+  # which gets its own service and image (stoa-api-<site>).
+  SERVICE: ${{ (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && 'stoa-api' || format('stoa-api-{0}', inputs.site) }}
   # The same settings, as ops/gcp/deploy_api.sh reads them.
   STOA_GCP_PROJECT: stoa-511822
   STOA_API_REGION: us-east1
-  STOA_API_SERVICE: stoa-api
-  STOA_SITE: melbourne
+  STOA_API_SERVICE: ${{ (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && 'stoa-api' || format('stoa-api-{0}', inputs.site) }}
+  STOA_SITE: ${{ inputs.site || 'melbourne' }}
+  # Only the training site has storefront tables (configs/viewshed.yaml, serving).
+  STOA_SMOKE_STOREFRONTS: ${{ (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && '1' || '0' }}
   STOA_SERVING_BUCKET: stoa-dvc-data
-  STOA_API_IMAGE: us-east1-docker.pkg.dev/stoa-511822/stoa/stoa-api
+  STOA_API_IMAGE: ${{ format('us-east1-docker.pkg.dev/stoa-511822/stoa/{0}', (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && 'stoa-api' || format('stoa-api-{0}', inputs.site)) }}
 
 jobs:
   deploy:

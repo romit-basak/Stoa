@@ -178,7 +178,22 @@ class Session:
     places: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The edits each run used, so explain can rebuild its features.
     run_edits: dict[str, list[NetworkEdit]] = field(default_factory=dict)
+    # The latest runs' full results, for the map's animation (GET .../animation): a
+    # prediction's per-hour frame, or a forecast's WalkerRun. Only the last few are kept.
+    frames: dict[str, Any] = field(default_factory=dict)
+    max_frames: int = 4
     _next: int = 0
+
+    def keep_frame(self, bundle_id: str, frame: Any) -> None:
+        """Keep a run's full result; drop the oldest beyond max_frames, with the routes its
+        bundle carries for the chokepoint (they are the same table)."""
+        self.frames[bundle_id] = frame
+        while len(self.frames) > self.max_frames:
+            old = next(iter(self.frames))
+            self.frames.pop(old)
+            b = self.bundles.get(old)
+            if b is not None and b.forecast_routes is not None:
+                self.bundles[old] = b.model_copy(update={"forecast_routes": None})
 
     def new_id(self, prefix: str) -> str:
         self._next += 1
@@ -525,6 +540,13 @@ def propose_adjustment(session: Session, a: ProposeAdjustment) -> dict[str, Any]
         spec = AdjustmentSpec.from_extraction(a.adjustment, s.site, session.text)
     except (ValidationError, ValueError) as e:
         raise ToolError(f"the adjustment doesn't fit the spec: {e}") from None
+    return propose_adjustment_spec(session, s, spec)
+
+
+def propose_adjustment_spec(
+    session: Session, s: Scenario, spec: AdjustmentSpec
+) -> dict[str, Any]:
+    """A built adjustment as a pending change (also the UI's form, with no LLM)."""
     change = Change(
         change_id=session.new_id("chg"),
         kind="adjustment",
@@ -546,13 +568,28 @@ def _proposed(session: Session, s: Scenario, change: Change) -> dict[str, Any]:
 
 
 def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
-    if a.to_hour <= a.from_hour:
+    return predict_run(
+        session, a.scenario_id, a.segment_ids, a.date, a.from_hour, a.to_hour
+    )
+
+
+def predict_run(
+    session: Session,
+    scenario_id: str,
+    segment_ids: list[str],
+    date: dt.date,
+    from_hour: int,
+    to_hour: int,
+) -> dict[str, Any]:
+    """run_prediction's work. The UI's /run calls it directly, so a box on a small site can
+    cover more segments than the tool's MAX_SEGMENTS (the route sets its own cap)."""
+    if to_hour <= from_hour:
         raise ToolError("to_hour must be after from_hour")
-    s = _scenario(session, a.scenario_id)
-    start = pd.Timestamp(a.date)
-    hours = [start + pd.Timedelta(hours=h) for h in range(a.from_hour, a.to_hour)]
+    s = _scenario(session, scenario_id)
+    start = pd.Timestamp(date)
+    hours = [start + pd.Timedelta(hours=h) for h in range(from_hour, to_hour)]
     closed = s.closed()
-    open_ids = [x for x in a.segment_ids if x not in closed]
+    open_ids = [x for x in segment_ids if x not in closed]
     use, adj_notes = usable_adjustments(s.adjustments)
     kw = {"adjustments": [x for _, x in use], "event": s.event} if use else {}
     pred = (
@@ -611,7 +648,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
         )
     places += [
         PlaceRef(ref=x, label=rt.segment_label(x), kind="closed_segment")
-        for x in a.segment_ids
+        for x in segment_ids
         if x in closed
     ]
     caveats = [PLANNING_CAVEAT]
@@ -644,6 +681,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     )
     session.bundles[bundle.bundle_id] = bundle
     session.run_edits[bundle.bundle_id] = list(s.edits)
+    session.keep_frame(bundle.bundle_id, pred)
     session.register(bundle.bundle_id, *(p.ref for p in places))
     return bundle.model_dump(mode="json")
 
@@ -662,16 +700,26 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
     except NotReady as e:
         raise ToolError(str(e)) from None
     rt = session.runtime
+    use, adj_notes = usable_adjustments(s.adjustments)
+    kw = {"adjustments": [x for _, x in use]} if use else {}
     try:
-        result = rt.forecast_walkers(spec, s.edits, today())
+        result = rt.forecast_walkers(spec, s.edits, today(), **kw)
     except ValueError as e:  # CapacityMissing, no parking for a car share, no route
         raise ToolError(f"the walkers can't run: {e}") from None
     closed = s.closed()
     if a.segment_ids:
         ids = [x for x in a.segment_ids if x not in closed]
     else:
+        # On a drawn box the walkers also route over the build's margin, which the box's
+        # tables leave out (src/api/sandbox.py): report only segments inside the box.
+        pool = result.hourly
+        if is_drawn_box(rt):
+            inside = pool[pool["segment_id"].map(rt.has_segment)]
+            pool = inside if len(inside) else pool
         ids = top_segments(
-            result.hourly, int(fw.walkers_config().get("report_segments", 10)), closed
+            pool,
+            int(fw.walkers_config().get("report_segments", 10)),
+            closed,
         )
     hours = sorted(
         result.hourly.loc[result.hourly["segment_id"].isin(ids), "hour"].unique()
@@ -691,16 +739,18 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
         closed,
         rt.segment_label,
         validated=bool(fw.walkers_config().get("validated", False)),
-        adjustments=bool(s.adjustments),
+        adjustment_notes=[*adj_notes, *result.adjustment_notes],
     )
     bundle = Bundle(
         bundle_id=session.new_id("res"),
         kind="forecast",
         scenario_id=s.scenario_id,
         model=f"forecast mode walkers; background {rt.model_label}",
+        forecast_routes=fw.forecast_routes(result),
         **parts,
     )
     session.bundles[bundle.bundle_id] = bundle
+    session.keep_frame(bundle.bundle_id, result)
     # Only segments the flow model and closure engine know become usable IDs, so a later
     # edit_graph or run_prediction can't name one they would fail on.
     session.register(
@@ -712,6 +762,13 @@ def run_walkers(session: Session, a: RunWalkers) -> dict[str, Any]:
         ),
     )
     return bundle.model_dump(mode="json")
+
+
+def is_drawn_box(rt: Any) -> bool:
+    """Whether the runtime serves a site drawn as a box (its generated record has `box`)."""
+    tables = getattr(rt, "tables", None)
+    cfg = getattr(tables, "data_cfg", None) or {}
+    return bool(cfg.get("sites", {}).get(getattr(rt, "site", None), {}).get("box"))
 
 
 def usable_adjustments(

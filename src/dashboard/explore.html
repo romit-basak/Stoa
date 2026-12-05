@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Stoa Explore</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css"
+        integrity="sha384-NZLkVuBRMEeB4VeZz27WwTRvlhec30biQ8Xx7zG7JJnkvEKRg5qi6BNbEXo9ydwv" crossorigin="anonymous" />
+  <link rel="stylesheet" href="/explore.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin=""></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"
+          integrity="sha384-JP5UPxIO2Tm2o79Fb0tGYMa44jkWar53aBoCbd8ah0+LcCDoohTIYr+zIXyfGIJN" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="app">
+  <div id="mapWrap">
+    <div id="map" aria-label="Map"></div>
+    <div id="banners" aria-live="polite">
+      <div id="validationBanner" class="banner warn" hidden></div>
+      <div id="replayBanner" class="banner info" hidden></div>
+    </div>
+    <div id="modeBar" class="mode-bar" hidden>
+      <span id="modeText"></span>
+      <span class="mode-actions">
+        <button id="modeDone" class="btn small primary" hidden>Done</button>
+        <button id="modeCancel" class="btn small">Cancel</button>
+      </span>
+    </div>
+    <div id="player" class="player" hidden>
+      <button id="playBtn" class="btn small" aria-label="Play">Play</button>
+      <input id="timeSlider" type="range" min="0" max="0" value="0" step="1" aria-label="Time" />
+      <span id="clock" class="clock">--:--</span>
+      <select id="speedSel" aria-label="Speed"></select>
+    </div>
+    <div id="legend" class="legend" hidden></div>
+  </div>
+
+  <aside id="panel" aria-label="Explore controls">
+    <button id="sheetHandle" class="sheet-handle" aria-label="Expand or collapse the panel"><span></span></button>
+    <header class="panel-head">
+      <h1>Stoa Explore</h1>
+      <div id="siteLine" class="muted">No site chosen yet.</div>
+    </header>
+
+    <div id="globalStatus" class="status" role="status" hidden></div>
+
+    <details id="secSite" class="sec" open>
+      <summary>Site</summary>
+      <div class="sec-body">
+        <div id="siteList" class="site-list"></div>
+        <form id="searchForm" class="row" autocomplete="off">
+          <input id="searchInput" type="search" placeholder="Look up a city or place" aria-label="Look up a place" />
+          <button class="btn" type="submit">Search</button>
+        </form>
+        <div class="attrib-note">Search by <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener">Nominatim</a>, data &copy; OpenStreetMap contributors (ODbL).</div>
+        <div id="searchResults" class="list"></div>
+        <div id="drawBox" class="subsec">
+          <button id="drawBtn" class="btn">Draw an area</button>
+          <span id="areaReadout" class="muted"></span>
+          <p class="hint">A drawn area is built from public data in about a minute. It is at most 1 km².</p>
+          <div id="buildStatus"></div>
+          <div id="recentBoxes" class="list"></div>
+        </div>
+      </div>
+    </details>
+
+    <details id="secKnow" class="sec">
+      <summary>Local knowledge</summary>
+      <div class="sec-body">
+        <p class="hint">Tell Stoa something you know about where people walk. You confirm the streets on the map and pick how strong the effect is.</p>
+        <textarea id="knowText" rows="3" placeholder="e.g. The underpass is quiet after dark"></textarea>
+        <div class="row"><button id="knowSend" class="btn primary">Add statement</button></div>
+        <div id="knowFallback" hidden></div>
+        <div id="knowPending"></div>
+        <h3>Active adjustments</h3>
+        <div id="knowActive" class="list muted">None yet.</div>
+      </div>
+    </details>
+
+    <details id="secRun" class="sec">
+      <summary>Day or event</summary>
+      <div class="sec-body">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="day" role="tab">Ordinary day</button>
+          <button class="tab" data-tab="event" role="tab">Event</button>
+        </div>
+        <div id="tabDay" class="tab-body">
+          <label>Date <input id="dayDate" type="date" required /></label>
+          <label>Area
+            <select id="dayArea">
+              <option value="view">segments in view</option>
+              <option value="drawn">a box you draw</option>
+              <option value="site">the whole site</option>
+            </select>
+          </label>
+          <div id="dayAreaDraw" class="row" hidden><button id="dayDrawBtn" class="btn small">Draw the run area</button><span id="dayDrawNote" class="muted">No box yet.</span></div>
+          <p class="hint">Runs every hour of that day. A run takes at most 200 segments, so pick a small area.</p>
+          <button id="dayRun" class="btn primary">Run this day</button>
+        </div>
+        <div id="tabEvent" class="tab-body" hidden>
+          <label>Name (optional) <input id="evName" type="text" /></label>
+          <div class="grid2">
+            <label>Guests <input id="evCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <label>Date <input id="evDate" type="date" /></label>
+            <label>Gates open <input id="evGates" type="time" /></label>
+            <label>Start <input id="evStart" type="time" /></label>
+            <label>End <input id="evEnd" type="time" /></label>
+          </div>
+          <p class="hint">Gates-open and end times left empty get labelled defaults from the API.</p>
+          <fieldset>
+            <legend>How guests arrive (percent, optional)</legend>
+            <div id="evModes" class="grid3"></div>
+            <p class="hint">Leave all empty to use the labelled default shares. If you fill any, they must add up to 100.</p>
+          </fieldset>
+          <h3>Venue</h3>
+          <div class="row">
+            <button id="evVenueClick" class="btn small">Click the map</button>
+            <button id="evVenueList" class="btn small">Show venues</button>
+          </div>
+          <div id="evVenue" class="muted">Optional. Without one, the venue is the centre of the gates (labelled).</div>
+          <div id="evVenues" class="list"></div>
+          <h3>Entries and exits</h3>
+          <div class="row">
+            <label class="inline">Role
+              <select id="evRole"><option value="entry">entry</option><option value="exit">exit</option><option value="both">both</option></select>
+            </label>
+            <button id="evGateAdd" class="btn small">Place a pin</button>
+          </div>
+          <div id="evGatesList" class="list muted">No pins yet. Add at least one.</div>
+          <button id="evSubmit" class="btn primary">Set the event</button>
+          <div id="evScenario"></div>
+          <button id="evWalkers" class="btn primary" hidden>Run walkers</button>
+        </div>
+      </div>
+    </details>
+
+    <details id="secResults" class="sec">
+      <summary>Results</summary>
+      <div class="sec-body">
+        <p id="guidanceLine" class="guidance" hidden>Planning guidance only: these are forecasts and simulations, not a crowd-safety assessment.</p>
+        <div id="resultSummary" class="muted">Run a day or an event to see results here.</div>
+        <div id="resultFigures"></div>
+        <div id="compareBox" class="subsec" hidden>
+          <h3>Try a closure</h3>
+          <p class="hint">Close a segment, then run the same day again and compare.</p>
+          <div class="row">
+            <button id="closeBtn" class="btn small">Close a segment</button>
+            <button id="compareBtn" class="btn small primary">Run again and compare</button>
+          </div>
+          <div id="closures" class="list"></div>
+        </div>
+        <div id="chokeBox" class="subsec" hidden>
+          <h3>Chokepoint microsimulation</h3>
+          <button id="chokeBtn" class="btn small">Simulate this chokepoint</button>
+          <div id="chokeStatus"></div>
+        </div>
+        <h3>Caveats</h3>
+        <ul id="caveats" class="caveats"><li class="muted">None yet.</li></ul>
+      </div>
+    </details>
+  </aside>
+</div>
+<script src="/explore.js"></script>
+</body>
+</html>

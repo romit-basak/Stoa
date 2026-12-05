@@ -4,10 +4,10 @@
 #
 #   ops/gcp/smoke_api.sh <base url> [expected release]
 #
-# Passes when /health lists both variants, /model serves the expected release (if given), and
-# /predict returns a sane prediction from each variant for a sensor segment (the one /model
-# names, since segment IDs change with the OSM extract) at 08:00 and 13:00 tomorrow,
-# Melbourne time (the forecast's range). Then the agent and map routes, which read the graph
+# Passes when /health lists every variant the site serves (`variants_served` in /model), /model
+# serves the expected release (if given), and /predict returns a sane prediction from each of
+# those variants for a sensor segment (the one /model names, since segment IDs change with the
+# OSM extract) at 08:00 and 13:00 tomorrow, in the site's own time zone (the forecast's range). Then the agent and map routes, which read the graph
 # and OSM layers in the release: a session is created and runs one hour on that segment (no
 # LLM, no network edit), /map/segments answers for a small box around the site's centre,
 # /map/venues answers, and /storefronts/compare answers for the centre (a candidate there may
@@ -22,6 +22,11 @@ want=${2:-}
 segment=${STOA_SMOKE_SEGMENT:-} # default: the sensor segment GET /model names
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+# Responses go to Python through a file: a large one (the map segments) passed in an
+# environment variable or argument exceeds Linux's 128 KB limit on a single string.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+keep() { local f; f=$(mktemp "$tmp/out.XXXXXX"); printf '%s' "$1" > "$f"; echo "$f"; }
 auth=()
 [[ -n "${STOA_SMOKE_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $STOA_SMOKE_TOKEN")
 get() {
@@ -31,11 +36,12 @@ get() {
 
 health=$(get "$url/health") || fail "/health: $health"
 echo "health: $health"
-for v in rich portable; do
+model=$(get "$url/model") || fail "/model: $model"
+# A site other than the training site serves the portable model only.
+variants=$(python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin).get("variants_served") or ["rich", "portable"]))' <<<"$model")
+for v in $variants; do
   grep -q "\"$v\"" <<<"$health" || fail "/health doesn't list $v"
 done
-
-model=$(get "$url/model") || fail "/model: $model"
 release=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("release") or "")' <<<"$model")
 echo "release: ${release:-none}"
 if [[ -z "$segment" ]]; then
@@ -46,18 +52,20 @@ if [[ -n "$want" && "$release" != "$want" ]]; then
   fail "serving release '$release', expected '$want'"
 fi
 
+tz=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("timezone") or "Australia/Melbourne")' <<<"$model")
 read -r h1 h2 < <(python3 -c '
+import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-d = (datetime.now(ZoneInfo("Australia/Melbourne")) + timedelta(days=1)).date()
-print(f"{d}T08:00 {d}T13:00")')
+d = (datetime.now(ZoneInfo(sys.argv[1])) + timedelta(days=1)).date()
+print(f"{d}T08:00 {d}T13:00")' "$tz")
 day=${h1%T*}
-for v in rich portable; do
+for v in $variants; do
   body="{\"variant\":\"$v\",\"segment_ids\":[\"$segment\"],\"hours\":[\"$h1\",\"$h2\"]}"
   out=$(get "$url/predict" -H 'content-type: application/json' -d "$body") || fail "/predict $v: $out"
-  OUT=$out python3 - "$v" <<'PY' || fail "/predict $v returned $out"
+  OUT=$(keep "$out") python3 - "$v" <<'PY' || fail "/predict $v returned $out"
 import json, os, sys
-r = json.loads(os.environ["OUT"])
+r = json.load(open(os.environ["OUT"]))
 preds = r["predictions"]
 assert len(preds) == 2, "expected 2 predictions"
 for p in preds:
@@ -76,17 +84,17 @@ sid=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])' <<
   || fail "/agent/sessions returned $session"
 body="{\"segment_ids\":[\"$segment\"],\"date\":\"$day\",\"from_hour\":8,\"to_hour\":9}"
 out=$(post "$url/agent/sessions/$sid/run" "$body") || fail "agent run: $out"
-OUT=$out python3 -c '
+OUT=$(keep "$out") python3 -c '
 import json, os
-b = json.loads(os.environ["OUT"])
+b = json.load(open(os.environ["OUT"]))
 assert b.get("bundle_id") and b.get("figures"), b
 print("agent run:", b["bundle_id"], b.get("model"))' || fail "agent run returned $out"
 
 box=$(python3 -c "print(f'{$lon-0.002},{$lat-0.002},{$lon+0.002},{$lat+0.002}')")
 out=$(get "$url/map/segments?bbox=$box") || fail "/map/segments: ${out:0:300}"
-OUT=$out python3 -c '
+OUT=$(keep "$out") python3 -c '
 import json, os
-f = json.loads(os.environ["OUT"])["features"]
+f = json.load(open(os.environ["OUT"]))["features"]
 assert f, "no segments around the centre"
 print("map segments:", len(f))' || fail "/map/segments returned ${out:0:300}"
 out=$(get "$url/map/venues") || fail "/map/venues: ${out:0:300}"
@@ -95,9 +103,9 @@ echo "map venues: ok"
 if [[ "${STOA_SMOKE_STOREFRONTS:-1}" != 0 ]]; then
   body="{\"candidates\":[{\"lon\":$lon,\"lat\":$lat}],\"date\":\"$day\"}"
   out=$(post "$url/storefronts/compare" "$body") || fail "/storefronts/compare: ${out:0:300}"
-  OUT=$out python3 -c '
+  OUT=$(keep "$out") python3 -c '
 import json, os
-r = json.loads(os.environ["OUT"])
+r = json.load(open(os.environ["OUT"]))
 assert len(r["candidates"]) == 1, r
 print("storefronts:", r["area"], r["model_version"])' || fail "/storefronts/compare returned ${out:0:300}"
 fi

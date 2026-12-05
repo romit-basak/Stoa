@@ -530,6 +530,31 @@ def load_bias_csv(path: Path) -> list[dict[str, Any]]:
         return list(csv.DictReader(fh))
 
 
+def load_sites_config(
+    path: Path = REPO_ROOT / "configs" / "data.yaml",
+) -> dict[str, dict[str, Any]]:
+    """Read site definitions (center, bbox, timezone) from configs/data.yaml."""
+    if not path.exists():
+        return {}
+    try:
+        import yaml
+    except ImportError:
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, dict[str, Any]] = {}
+    for site_id, cfg in (raw.get("sites") or {}).items():
+        if not isinstance(cfg, dict):
+            continue
+        out[str(site_id)] = {
+            "id": str(site_id),
+            "label": str(site_id).replace("_", " ").title(),
+            "center": cfg.get("center"),
+            "bbox": cfg.get("bbox"),
+            "timezone": cfg.get("timezone"),
+        }
+    return out
+
+
 def discover_scenario_dirs(sim_root: Path) -> list[Path]:
     """Find every scenario/city directory under `sim_root` with meta.json + sensors.json."""
     if not sim_root.exists():
@@ -670,9 +695,11 @@ def build_dashboard(
             )
         )
 
+    sites_cfg = load_sites_config()
     bundle = {
         "project": "STOA",
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        "sites": sites_cfg,
         "scenarios": scenarios,
     }
 
@@ -680,6 +707,11 @@ def build_dashboard(
     html_path = out_dir / "index.html"
     json_path.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
     html_path.write_text(render_html(bundle), encoding="utf-8")
+    # The Explore page is static; ship it with the bundle so any host of out_dir serves it.
+    for name in ("explore.html", "explore.js", "explore.css"):
+        src = Path(__file__).with_name(name)
+        if src.exists():
+            shutil.copy2(src, out_dir / name)
 
     outputs: dict[str, Path] = {"html": html_path, "json": json_path}
     if copied_videos:

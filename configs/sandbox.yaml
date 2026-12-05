@@ -1,0 +1,22 @@
+# Sandbox mode of the API (STOA_SANDBOX=1, src/api/sandbox.py): visitors draw a box, the
+# service builds a site from it (src/sites/build.py) and serves it under /sites/{site_id}.
+
+# Builds that may run at once; a POST beyond this answers 409.
+max_builds: 2
+# Boxes held in memory with their tables, model runtime and sessions. The least recently
+# used one is dropped beyond this; its tables load again from disk on its next request.
+loaded_sites: 3
+# With STOA_SANDBOX_BUCKET set, a built box's tables go to gs://<bucket>/<prefix>/<site_id>/,
+# so a box drawn again after a restart, or on another instance, loads instead of building.
+gcs_prefix: sandbox
+# GET /sites lists at most this many boxes.
+list_limit: 50
+busy_message: "Two areas are building; try again in a minute."
+restart_message: "The build stopped when the service restarted. Draw the box again to rebuild it."
+# Added to GET /site of every box, after the unvalidated-site caveat (configs/agents.yaml
+# explore.unvalidated_caveat).
+caveats:
+  - "Only paths inside the drawn box are shown and predicted. The build adds 1.7 km around it so the network measures of paths in the box are complete; paths in that margin are cut off at its edge, so they aren't served."
+  - "The model learned from Melbourne's counts. It isn't claimed to hold everywhere: in a new city it gives a relative pattern, and only local counts can set the absolute numbers."
+# Added to a walker forecast's animation on a box.
+animation_caveat: "Segment shading covers the paths inside the drawn box. Routes are drawn whole, so some start in the margin around it."

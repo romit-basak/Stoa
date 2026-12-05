@@ -130,6 +130,7 @@ Full reasoning in `docs/PROJECT_CONTEXT.md` section 7.1.
 ## Infrastructure
 
 - GCP: Cloud Run (API, app), Cloud Storage (data, artifacts), Artifact Registry (images).
+- Cloud Run services: `stoa-api` (Melbourne), `stoa-api-boston` and `stoa-api-manhattan` (one prebuilt site each), `stoa-api-sandbox` (drawn boxes), `stoa-microsim` (JuPedSim, private) and `stoa-dashboard` (with the Explore page). Deploy order, IAM and `ops/gcp/demo_day.sh`: `docs/api/deployment.md`, "Explore services".
 - CI/CD: GitHub Actions (tests, build, deploy on merge to main).
 - Orchestration: **Airflow** (decided). The `stoa_pipeline` DAG (`dags/`) runs locally in Docker Compose; in the cloud, run it on a small VM rather than Cloud Composer, which is too expensive for the budget.
 - Keep costs per scenario low: precompute heavy work (baseline flows, viewsheds); the LLM narrates finished results and is not called per map interaction.
@@ -155,12 +156,12 @@ Full reasoning in `docs/PROJECT_CONTEXT.md` section 7.1.
   - Path segmentation (NEU campus): `.venv/bin/python -m src.models.segmentation.prepare`, then `baseline` (LightGBM, its own process), `train --seed <k>` (U-Net, MPS), `evaluate`, `vectorize`, `augment`, `audit` (same package). Needs the `segmentation` extra; detected paths are candidates and never enter the default graph (`docs/models/segmentation.md`).
   - Run pipeline: `docker compose up -d --build`, then trigger `stoa_pipeline` at http://localhost:8080 (see README, "Quickstart"). The OSM extract is pinned; trigger with `refresh_osm=true` to replace it, then re-check sensor overrides.
   - Run the prediction API: `uv pip install --python .venv/bin/python -e ".[api]"`, then `.venv/bin/uvicorn src.api.app:app --port 8000` with `MLFLOW_TRACKING_URI` pointing at MLflow (`docs/api/serving.md`). Needs `python -m src.features.segment_steepness` once.
-  - Run app locally: **TBD**
+  - Run app locally: the Explore page, `STOA_EXPLORE_CONFIG='{"sites": {"melbourne": {"url": "<API URL>", "label": "Melbourne"}}}' PYTHONPATH=$PWD .venv/bin/python -m src.dashboard.serve --port 8501`, then open http://127.0.0.1:8501/explore (`docs/dashboard/explore.md`).
 
 ## Scope guardrails
 
 Scope is tiered; the full lists are in `docs/PROJECT_CONTEXT.md` section 11.
-- **Tier 1 (deliverables):** Melbourne pipeline, features, gradient-boosted flow model with baseline ladder, transfer evaluation (within-Melbourne precincts + NYC cross-city test), crowd simulation (route-sampling walkers, then microsimulation for limited areas), campus path segmentation, LLM intake agent with knowledge adjustments, event days, web app with what-ifs and the store-siting view (with storefront exposure score, demonstrated in Melbourne), the NEU Boston campus demonstration (normal day and Fall Fest crowd), full MLOps loop, data/model cards.
+- **Tier 1 (deliverables):** Melbourne pipeline, features, gradient-boosted flow model with baseline ladder, transfer evaluation (within-Melbourne precincts + NYC cross-city test), crowd simulation (route-sampling walkers, then microsimulation for limited areas), campus path segmentation, LLM intake agent with knowledge adjustments, event days, web app (the Explore map: prebuilt Melbourne, Boston and Manhattan, and drawn boxes) with what-ifs and the store-siting view (with storefront exposure score, demonstrated in Melbourne), the NEU Boston campus demonstration (normal day and Fall Fest crowd), full MLOps loop, data/model cards.
 - **Tier 2 (stretch):** only after Tier 1 is solid. Spatio-temporal GNN, LLM planning assistant, 3D walk views, marathon case studies, research mode and terrain-grid graph builder, pedestrian signage/billboard placement, new-store before/after study (case-study scale; see `docs/analysis/new_store_openings_feasibility.md`), document intake, calibration upload UI, Fenway, NEU Oakland demonstration, global-resolution tier, Fall Fest booth exposure, and others.
 - **Tier 3 (future work):** IRL, city-wide microsimulation, venue interiors, safety certification, real-time streaming, native apps. Do not start these without a team decision.
 - **Never:** phone tracking, shipping or distributing models fine-tuned on non-commercial data, LLM-computed numbers, manual people-counting.

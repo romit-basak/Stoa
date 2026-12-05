@@ -32,7 +32,7 @@ SITE = "{{ params.site }}"
         "site": Param(
             "neu_boston",
             type="string",
-            enum=["neu_boston", "nyc"],
+            enum=["neu_boston", "nyc", "boston", "manhattan"],
             description="Site to build (configs/data.yaml, sites).",
         )
     },
@@ -57,7 +57,7 @@ def stoa_site_build():
 
     @task.bash
     def site_pull_calendars():
-        return f"{STOA} src.ingest.calendars"
+        return f"{STOA} src.ingest.calendars --site {SITE}"
 
     @task.bash
     def site_pull_extras():

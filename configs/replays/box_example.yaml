@@ -1,0 +1,14 @@
+# Replay script for a drawn box (src/dashboard/record_replay.py). The box is an example;
+# replace it with the area the demo uses.
+label: Drawn area (example)
+steps:
+  - {method: POST, path: /sites, sandbox: true, body: {bbox: [2.340, 48.853, 2.353, 48.861]}}
+  - {method: GET, path: "/sites/{site_id}", sandbox: true, wait_ready: true}
+  - GET /site
+  - {method: POST, path: /agent/sessions, body: {}}
+  - GET /agent/sessions/{session}/scenario
+  - method: POST
+    path: /agent/sessions/{session}/run
+    body: {bbox: [2.345, 48.855, 2.348, 48.857], date: "2026-12-12", from_hour: 0, to_hour: 24}
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation

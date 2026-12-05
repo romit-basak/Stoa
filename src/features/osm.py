@@ -90,10 +90,11 @@ def stage_outputs(site: Site) -> dict[str, list[Path]]:
 
 
 def mask_points(site: Site, fcfg: dict[str, Any], data_cfg: dict[str, Any]) -> Path:
-    spec = fcfg["sites"][site.name].get("feature_mask")
+    # A bbox or polygon mask is in the config hash already; only a points file needs hashing.
+    spec = fcfg["sites"][site.name].get("feature_mask") or {}
     return (
         REPO_ROOT / data_cfg["raw_dir"] / spec["points"]
-        if spec
+        if "points" in spec
         else Path("/nonexistent")
     )
 

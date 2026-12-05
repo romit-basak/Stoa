@@ -94,6 +94,8 @@ env:
   STOA_API_REGION: us-east1
   STOA_API_SERVICE: ${{ (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && 'stoa-api' || format('stoa-api-{0}', inputs.site) }}
   STOA_SITE: ${{ inputs.site || 'melbourne' }}
+  # Only the training site has storefront tables (configs/viewshed.yaml, serving).
+  STOA_SMOKE_STOREFRONTS: ${{ (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && '1' || '0' }}
   STOA_SERVING_BUCKET: stoa-dvc-data
   STOA_API_IMAGE: ${{ format('us-east1-docker.pkg.dev/stoa-511822/stoa/{0}', (inputs.site == '' || inputs.site == null || inputs.site == 'melbourne') && 'stoa-api' || format('stoa-api-{0}', inputs.site)) }}
 

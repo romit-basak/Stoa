@@ -97,8 +97,16 @@ def call_service(payload: dict[str, Any], timeout_s: float) -> dict[str, Any]:
     url = os.environ.get(ENV_URL)
     if not url:
         raise ServiceDown(f"{ENV_URL} isn't set")
+    from src.api import service_auth
+
     try:
-        r = requests.post(url.rstrip("/") + "/run", json=payload, timeout=timeout_s)
+        # The service is private: an ID token for it when STOA_MICROSIM_AUDIENCE is set.
+        r = requests.post(
+            url.rstrip("/") + "/run",
+            json=payload,
+            timeout=timeout_s,
+            headers=service_auth.auth_headers(),
+        )
     except requests.RequestException as e:
         raise ServiceDown(str(e)) from e
     if r.status_code == 422:

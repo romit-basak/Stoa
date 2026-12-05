@@ -286,7 +286,7 @@ def test_dispatch_starts_the_deploy_workflow_with_the_release(monkeypatch):
     assert url.endswith("/actions/workflows/deploy-api.yml/dispatches")
     assert body == {
         "ref": "main",
-        "inputs": {"release": "rich-v4_portable-v3_t0123abcd"},
+        "inputs": {"release": "rich-v4_portable-v3_t0123abcd", "site": "melbourne"},
     }
     assert headers["Authorization"] == "Bearer tok"
 
@@ -306,3 +306,29 @@ def test_past_weather_is_published_but_left_out_of_the_release_name(
     # The release records where the archive ends, since it never grows in the image.
     assert pub.weather_ends([table, weather], "melbourne") == "2026-11-26T23:00Z"
     assert pub.weather_ends([table], "melbourne") is None
+
+
+def test_a_portable_only_site_needs_no_steepness_survey(monkeypatch, tmp_path):
+    # NEU Boston is served portable only (configs/data.yaml); the steepness survey is
+    # Melbourne's own, read only by the rich model.
+    monkeypatch.setattr(pub, "REPO_ROOT", tmp_path)
+    site = "neu_boston"
+    tables = [
+        p.replace("melbourne", site)
+        for p in PREDICTION_TABLES + AGENT_TABLES
+        if "steepness" not in p
+    ]
+    touch(tmp_path, tables)
+    got = {str(p) for p in pub.table_paths(site)}
+    assert got == set(tables)
+    # Melbourne, served rich, still needs it.
+    touch(tmp_path, [p for p in PREDICTION_TABLES + AGENT_TABLES if "steep" not in p])
+    with pytest.raises(FileNotFoundError, match="segment_steepness"):
+        pub.table_paths("melbourne")
+    # Detected venues and a portable site's steepness go along when present.
+    extra = [
+        f"data/interim/osm/{site}/detected_venues.parquet",
+        f"data/processed/features/{site}/segment_steepness.parquet",
+    ]
+    touch(tmp_path, extra)
+    assert {str(p) for p in pub.table_paths(site)} == set(tables + extra)

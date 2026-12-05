@@ -15,6 +15,10 @@ interim OSM folder (data/interim/osm/<site>/):
 - osm_refs.parquet: the lon and lat of every OSM object the walker areas in
   configs/simulation.yaml name, in `destinations` and `other_destinations` (osm, lon, lat).
   Read by src/simulation/walkers.py.
+- detected_venues.parquet: venue outlines found by their tags in the site's box
+  (`detect_venues`), with the mapped entrances on or near each outline as proposed gates.
+  Read by the map's venues, the gazetteer and the event form, as proposals the user
+  confirms (CLAUDE.md core rule 4). No capacity is ever attached.
 
 Each table's Parquet metadata (key `stoa`) lists the keys it was built for (venue names,
 routes or OSM refs) and the extract's SHA-256. A key found in the extract gets a row; one
@@ -38,6 +42,7 @@ from typing import Any
 import geopandas as gpd
 import pandas as pd
 import pyarrow.parquet as pq
+import pyogrio
 import yaml
 
 from src.features.common import Site, pbf_sha256, site_settings
@@ -48,6 +53,15 @@ log = logging.getLogger("stoa.features.osm_tables")
 VENUES = "venues.parquet"
 LINES = "transit_lines.parquet"
 REFS = "osm_refs.parquet"
+DETECTED = "detected_venues.parquet"
+# The tags that make an outline a venue, and how near an entrance must be to be its gate.
+VENUE_TAGS = {
+    "leisure": ("stadium", "sports_centre"),
+    "amenity": ("events_venue", "theatre", "arts_centre", "conference_centre"),
+    "building": ("stadium",),
+}
+GATE_REACH_M = 15.0
+DETECTED_COLUMNS = ["place_id", "osm", "name", "tag", "gates"]
 META_KEY = b"stoa"
 _warned: set[Path] = set()
 
@@ -146,12 +160,14 @@ def build(site: Site, settings: dict[str, Any] | None = None) -> dict[str, Path]
     located = pd.DataFrame(
         [(r, *points[r]) for r in refs if r in points], columns=["osm", "lon", "lat"]
     )
+    detect_venues(site)
     out = {
         "venues": write_table(outlines, site.interim / VENUES, venues, sha),
         "transit_lines": write_table(
             lines.reset_index(drop=True), site.interim / LINES, routes, sha
         ),
         "osm_refs": write_table(located, site.interim / REFS, refs, sha),
+        "detected_venues": site.interim / DETECTED,
     }
     log.info(
         "%s: %d of %d venues, %d lines on %s, %d of %d OSM refs",
@@ -164,6 +180,156 @@ def build(site: Site, settings: dict[str, Any] | None = None) -> dict[str, Path]
         len(refs),
     )
     return out
+
+
+# --------------------------------------------------------------------------------------------
+# Venues detected from tags
+# --------------------------------------------------------------------------------------------
+
+
+def _venue_where() -> str:
+    return " OR ".join(
+        f"{k} IN ({', '.join(repr(v) for v in vals)})" for k, vals in VENUE_TAGS.items()
+    )
+
+
+def _entrance_points(site: Site) -> gpd.GeoDataFrame:
+    """The extract's entrance=* nodes people walk through (as the extract's entrances
+    layer keeps them), in the site's CRS."""
+    from src.features.common import load_features_config
+    from src.features.osm_extract import parse_hstore
+
+    skip = set(load_features_config().get("entrances", {}).get("exclude_values", []))
+    pts = pyogrio.read_dataframe(
+        site.pbf,
+        layer="points",
+        bbox=site.bbox,
+        where="other_tags LIKE '%\"entrance\"=>%'",
+        columns=["osm_id", "name", "other_tags"],
+    )
+    if pts.empty:
+        return gpd.GeoDataFrame(
+            columns=["osm", "name"], geometry=gpd.GeoSeries([], crs=site.crs)
+        )
+    tags = pts["other_tags"].map(parse_hstore)
+    keep = tags.map(lambda t: "entrance" in t and t["entrance"] not in skip)
+    pts = pts[keep.to_numpy()]
+    return gpd.GeoDataFrame(
+        {"osm": "node/" + pts["osm_id"].astype(str), "name": pts["name"]},
+        geometry=pts.geometry.to_numpy(),
+        crs=4326,
+    ).to_crs(site.crs)
+
+
+def _label(name: Any, tag: str) -> str | None:
+    """A venue's name, or 'stadium (unnamed)' for an unnamed stadium; None to leave it out
+    (unnamed halls and gyms, and names that could carry markup)."""
+    if isinstance(name, str) and name.strip():
+        bad = len(name) > 100 or any(c in name for c in "<>") or not name.isprintable()
+        return None if bad else name.strip()
+    return "stadium (unnamed)" if tag.endswith("=stadium") else None
+
+
+def _without_unnamed_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop an unnamed outline that mostly lies inside a named one (a stadium's building
+    mapped beside the stadium itself)."""
+    named = [r["geometry"] for r in rows if not r["name"].endswith("(unnamed)")]
+    out = []
+    for r in rows:
+        g = r["geometry"]
+        if r["name"].endswith("(unnamed)") and any(
+            g.intersection(n).area > 0.5 * g.area for n in named
+        ):
+            continue
+        out.append(r)
+    return out
+
+
+def detect_venues(site: Site | str) -> gpd.GeoDataFrame:
+    """Venue outlines in the site's box from their tags (VENUE_TAGS), each with the
+    entrance=* nodes on or within GATE_REACH_M of its outline as proposed gates.
+
+    Writes detected_venues.parquet in the site's interim OSM folder and returns it
+    (GeoParquet in the site's CRS: place_id 'venue/way/<id>', osm, name, tag, gates as JSON
+    [{osm, point [lon, lat], label}], geometry). These are proposals for the user to
+    confirm on the map; no capacity is ever attached.
+    """
+    s = site if isinstance(site, Site) else site_settings(site)
+    if not s.pbf.exists():
+        raise FileNotFoundError(f"{s.pbf} not found: the extract is needed")
+    polys = pyogrio.read_dataframe(
+        s.pbf,
+        layer="multipolygons",
+        bbox=s.bbox,
+        where=_venue_where(),
+        columns=["osm_id", "osm_way_id", "name", *VENUE_TAGS],
+    )
+    rows = []
+    if not polys.empty:
+        x0, y0, x1, y1 = s.bbox
+        inside = polys.geometry.representative_point()
+        polys = polys[
+            (inside.x >= x0) & (inside.x <= x1) & (inside.y >= y0) & (inside.y <= y1)
+        ]
+        projected = polys.to_crs(s.crs)
+        gates = _entrance_points(s)
+        to_wgs = gates.to_crs(4326).geometry if len(gates) else None
+        for (_, r), shape in zip(polys.iterrows(), projected.geometry):
+            tag = next(
+                f"{k}={r[k]}" for k, vals in VENUE_TAGS.items() if r.get(k) in vals
+            )
+            label = _label(r.get("name"), tag)
+            if label is None:
+                continue
+            way = r.get("osm_way_id")
+            osm = f"way/{int(way)}" if pd.notna(way) else f"relation/{int(r['osm_id'])}"
+            near = (
+                gates.index[gates.distance(shape.boundary) <= GATE_REACH_M]
+                if len(gates)
+                else []
+            )
+            found = [
+                {
+                    "osm": gates.at[i, "osm"],
+                    "point": [round(to_wgs[i].x, 6), round(to_wgs[i].y, 6)],
+                    "label": gates.at[i, "name"]
+                    if isinstance(gates.at[i, "name"], str)
+                    else "entrance",
+                }
+                for i in near
+            ]
+            rows.append(
+                {
+                    "place_id": f"venue/{osm}",
+                    "osm": osm,
+                    "name": label,
+                    "tag": tag,
+                    "gates": json.dumps(found),
+                    "geometry": shape,
+                }
+            )
+    rows = _without_unnamed_duplicates(rows)
+    out = (
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=s.crs)
+        if rows
+        else gpd.GeoDataFrame(
+            {c: pd.Series(dtype=object) for c in DETECTED_COLUMNS},
+            geometry=gpd.GeoSeries([], crs=s.crs),
+        )
+    )
+    write_table(out, s.interim / DETECTED, out["place_id"], pbf_sha256(s))
+    log.info("%s: %d venues detected from tags", s.name, len(out))
+    return out
+
+
+def detected_venues(site: Site | str) -> gpd.GeoDataFrame | None:
+    """The site's detected venues (detect_venues), or None when the build has none."""
+    s = site if isinstance(site, Site) else site_settings(site)
+    path = s.interim / DETECTED
+    if not path.exists():
+        return None
+    g = gpd.read_parquet(path)
+    return g.to_crs(s.crs) if g.crs is not None else g.set_crs(s.crs)
 
 
 # --------------------------------------------------------------------------------------------

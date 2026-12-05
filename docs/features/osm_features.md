@@ -70,13 +70,16 @@ Station entrances are also rail access points: `rail_station_dist_m` measures to
 
 ## Tables for serving without the extract
 
-The serving image doesn't carry the extract (85 MB for Melbourne). Three things the API reads from it at request time are written as small tables by `python -m src.features.osm_tables --site <site>` (DVC stages `osm_tables` and `site_osm_tables`, task `osm_tables` in `stoa_pipeline` and `site_osm_tables` in `stoa_site_build`). It runs after the extract stage, takes about 12 s for Melbourne, and writes to `data/interim/osm/<site>/`:
+The serving image doesn't carry the extract (85 MB for Melbourne). Four things the API reads from it at request time are written as small tables by `python -m src.features.osm_tables --site <site>` (DVC stages `osm_tables` and `site_osm_tables`, task `osm_tables` in `stoa_pipeline` and `site_osm_tables` in `stoa_site_build`). It runs after the extract stage, takes about 12 s for Melbourne, and writes to `data/interim/osm/<site>/`:
 
 | File | Rows (Melbourne, 2 Dec 2026) | Columns | What it replaces | Read by |
 |---|---|---|---|---|
 | `venues.parquet` (28 KB) | 9 of the 9 venues in `configs/events.yaml` | `venue`, `geometry` (GeoParquet, site CRS) | `src.features.events.venue_geometries` on the extract | the closure and entrance engine (`src/scenarios/closures.py`), the gazetteer |
 | `transit_lines.parquet` (126 KB) | 17,568 stops on 283 lines (tram and bus) | `route`, `line` (`tram:96`), `osm` (`node/<id>`) | `src.simulation.forecast_run.transit_lines` | the forecast mode's `by_line` access (`forecast_run.with_lines`) |
 | `osm_refs.parquet` (4 KB) | 21 of 21 | `osm`, `lon`, `lat` | `src.simulation.walkers.osm_points` | the walkers' destinations named by an OSM object (`walkers.destination_points`) |
+| `detected_venues.parquet` | NEU Boston: 15 (Fenway Park, Hynes Convention Center, Symphony Hall, ...) | `place_id` (`venue/way/<id>`), `osm`, `name`, `tag`, `gates` (JSON: `osm`, `point`, `label`), `geometry` (GeoParquet, site CRS) | nothing: venues found by their tags (`detect_venues`) | the map's venues, the gazetteer and the event form, on a site with no venue in `configs/events.yaml` |
+
+`detect_venues(site)` takes the outlines tagged `leisure=stadium` or `sports_centre`, `amenity=events_venue`, `theatre`, `arts_centre` or `conference_centre`, or `building=stadium`, whose representative point is in the site's box. Unnamed outlines are left out, except stadiums, and an unnamed outline mostly inside a named one is dropped (a stadium's building mapped beside the stadium). Its gates are the `entrance=*` nodes on the outline or within 15 m of it, without the vehicle and emergency ones (`entrances.exclude_values` in `configs/features.yaml`). These are proposals: nothing is used until the user confirms the venue and gates, and no capacity is attached, so the user gives the crowd size.
 
 What gets a row:
 - `transit_lines` takes every `route` under `forecast.access` in `configs/simulation.yaml`, with `by_line` on or off, so switching a mode to `by_line` needs no rebuild.

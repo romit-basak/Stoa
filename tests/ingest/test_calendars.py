@@ -98,3 +98,34 @@ def test_holiday_names_do_not_follow_the_machine_locale(monkeypatch):
     names = {r["name"] for r in site_holidays("AU", "VIC", 2026, 2026, "en_AU")}
     assert "Labour Day" in names
     assert "Labor Day" not in names
+
+
+def test_one_site_writes_only_its_holidays(tmp_path, monkeypatch):
+    from src.ingest import calendars
+
+    monkeypatch.setattr(calendars, "raw_dir", lambda cfg, source: tmp_path)
+    fetched = []
+    monkeypatch.setattr(calendars, "download", lambda url, dest: fetched.append(url))
+    monkeypatch.setattr(calendars, "record", lambda *a, **k: None)
+    cfg = {
+        "calendars": {
+            "years": [2026, 2026],
+            "vic_important_dates": "https://vic.invalid/dates.csv",
+            "holidays": {
+                "vic": {"country": "AU", "subdiv": "VIC", "language": "en_AU"},
+                "ma": {"country": "US", "subdiv": "MA", "language": "en_US"},
+                "nowhere": {"country": None, "note": "no country known"},
+            },
+        }
+    }
+    calendars.run("ma", cfg)
+    assert [p.name for p in tmp_path.iterdir()] == ["ma_public_holidays.csv"]
+    assert fetched == []  # Victoria's dates only for a Victorian site
+    days = pd.read_csv(tmp_path / "ma_public_holidays.csv")
+    assert "Patriots' Day" in set(days["name"])
+
+    calendars.run("nowhere", cfg)
+    assert pd.read_csv(tmp_path / "nowhere_public_holidays.csv").empty
+
+    calendars.run("vic", cfg)
+    assert fetched == ["https://vic.invalid/dates.csv"]

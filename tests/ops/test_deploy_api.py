@@ -91,6 +91,7 @@ if [ "$1 $2 $3" = "run services describe" ]; then
 fi
 if [ "$1 $2" = "run deploy" ]; then [ -s "$S/url" ] || echo "$URL" > "$S/url"; exit 0; fi
 if [ "$1 $2 $3" = "run services update-traffic" ]; then exit 0; fi
+if [ "$1 $2" = "builds submit" ]; then exit 0; fi
 echo "unexpected gcloud call: $*" >&2; exit 2
 """
 
@@ -243,7 +244,7 @@ def test_the_service_is_sized_for_the_agent_routes(tmp_path):
         "--timeout 900",
         "--concurrency 4",
         "--session-affinity",
-        "--set-env-vars OMP_NUM_THREADS=4,NUMBA_NUM_THREADS=4",
+        "--set-env-vars STOA_SITE=melbourne,OMP_NUM_THREADS=4,NUMBA_NUM_THREADS=4",
     ):
         assert flag in deploy, flag
     assert "--clear-env-vars" not in deploy
@@ -313,6 +314,80 @@ def test_named_release_is_validated_too(tmp_path):
     d = Deploy(tmp_path, live=None, smoke=[0, 0])
     r = d.run("--release", "x; rm -rf /")
     assert r.returncode == 1 and "not a release name" in r.stderr
+
+
+def _tagged(d: Deploy, tag: str) -> str:
+    """Give the stub's traffic a revision under `tag`; returns its URL."""
+    url = f"https://{tag}---stoa-api-test.a.run.app"
+    traffic = json.loads((d.tmp / "traffic.json").read_text())
+    traffic["status"]["traffic"].append(
+        {"revisionName": "rev-new", "tag": tag, "url": url}
+    )
+    (d.tmp / "traffic.json").write_text(json.dumps(traffic))
+    return url
+
+
+def test_no_promote_deploys_under_its_tag_and_never_moves_traffic(tmp_path):
+    d = _same(
+        tmp_path
+    )  # the live API serves this release and commit: it deploys anyway
+    tagged = _tagged(d, "profile")
+    d.env.update(
+        STOA_API_EXTRA_ENV="STOA_PROFILE=1",
+        STOA_API_THREADS="2",
+        STOA_API_EXECUTION_ENV="gen2",
+    )
+    r = d.run("--no-promote", "--tag", "profile")
+    assert r.returncode == 0, r.stderr
+    deploy = next(c for c in d.calls.splitlines() if " run deploy " in f" {c} ")
+    assert "--no-traffic --tag profile" in deploy
+    assert "OMP_NUM_THREADS=2,NUMBA_NUM_THREADS=2,STOA_PROFILE=1" in deploy
+    assert "--execution-environment gen2" in deploy
+    assert f"smoke {tagged} {RELEASE}" in d.calls
+    # No traffic moved, the tag kept for measuring, and no smoke test of the live URL.
+    assert "--to-revisions" not in d.calls and "--remove-tags" not in d.calls
+    assert f"smoke {URL}" not in d.calls
+    assert d.outputs["candidate_url"] == tagged
+    assert not d.lock.exists()
+
+
+def test_no_promote_defaults_to_the_preview_tag_and_needs_a_service(tmp_path):
+    d = _same(tmp_path)
+    _tagged(d, "preview")
+    r = d.run("--no-promote")
+    assert r.returncode == 0, r.stderr
+    assert "--no-traffic --tag preview" in d.calls
+    first = Deploy(tmp_path / "new", live=None, smoke=[0])
+    r = first.run("--no-promote")
+    assert r.returncode == 1 and "needs an existing service" in r.stderr
+    assert "run deploy" not in first.calls
+
+
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        (["--tag", "x"], "goes with --no-promote"),
+        (["--no-promote", "--tag", "candidate"], "the deploy's own"),
+        (["--no-promote", "--tag", "Bad_Tag"], "bad tag"),
+    ],
+)
+def test_tag_is_checked(tmp_path, args, message):
+    d = _same(tmp_path)
+    r = d.run(*args)
+    assert r.returncode == 2 and message in r.stderr
+    assert "run deploy" not in d.calls
+
+
+def test_cloud_build_and_prebuilt_image_skip_local_docker(tmp_path):
+    d = _same(tmp_path)
+    assert d.run("--force", "--cloud-build").returncode == 0
+    assert "builds submit" in d.calls and "docker build" not in d.calls
+    e = _same(tmp_path / "img")
+    r = e.run("--force", "--image", "reg/stoa-api:some-tag")
+    assert r.returncode == 0, r.stderr
+    assert "docker" not in e.calls.replace("configure-docker", "")
+    assert "storage cp -r" not in e.calls and "builds submit" not in e.calls
+    assert "--image reg/stoa-api:some-tag" in e.calls
 
 
 # --- The deploy lock (deploy_lock.sh): one deploy or rollback at a time, from any machine.

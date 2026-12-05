@@ -71,6 +71,11 @@ class ConfirmedPlace(BaseModel):
     point: tuple[float, float] | None = Field(
         None, description="lon, lat of a map click"
     )
+    role: Literal["entry", "exit", "both"] | None = Field(
+        None,
+        description="Gates only: used on arrival (entry), departure (exit) or both; "
+        "left out means both",
+    )
 
     @model_validator(mode="after")
     def _has_location(self) -> ConfirmedPlace:

@@ -32,6 +32,7 @@ dependencies = [
     "scipy>=1.13",
     "shap>=0.46",  # feature importance for the selected flow model (MIT)
     "shapely>=2.0",
+    "timezonefinder>=6.5",  # time zone of a drawn box (MIT; its boundary data is ODbL, from OSM)
     "skops>=0.16,<0.17",  # safe format MLflow saves scikit-learn models in (MIT)
     "xgboost>=2.1",  # flow-model candidate (Apache-2.0)
 ]

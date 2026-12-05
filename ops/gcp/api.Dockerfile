@@ -36,6 +36,8 @@ COPY release/release.json serving/release.json
 
 ARG STOA_RELEASE
 ARG STOA_COMMIT
+# The site whose release this image carries; the app and the warm-up below serve it.
+ARG STOA_SITE=melbourne
 # numba (the scenario engine's network kernels, docs/api/resource_use.md):
 # - NUMBA_CACHE_DIR: compiled kernels go here, in a directory the API's user owns, and the
 #   warm-up below fills it, so a new instance doesn't compile on its first closure;
@@ -46,6 +48,7 @@ ARG STOA_COMMIT
 #   to the vCPU count (ops/gcp/deploy_api.sh).
 ENV STOA_RELEASE=${STOA_RELEASE} \
     STOA_COMMIT=${STOA_COMMIT} \
+    STOA_SITE=${STOA_SITE} \
     STOA_MODEL_URI_RICH=/app/serving/rich \
     STOA_MODEL_URI_PORTABLE=/app/serving/portable \
     MLFLOW_DISABLE_AGENT_HINT=1 \

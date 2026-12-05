@@ -23,3 +23,7 @@ networkx==3.6.1
 rasterio==1.4.4
 # The intake agent calls Gemini on Vertex AI (src/agents/intake.py).
 google-genai==3.6.1
+# Building a drawn box in the sandbox (src/sites): the time zone (MIT; boundary data ODbL)
+# and the OSM reader and writer (pyosmium, BSD-2).
+timezonefinder>=6.5
+osmium>=4.0

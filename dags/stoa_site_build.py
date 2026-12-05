@@ -57,7 +57,7 @@ def stoa_site_build():
 
     @task.bash
     def site_pull_calendars():
-        return f"{STOA} src.ingest.calendars"
+        return f"{STOA} src.ingest.calendars --site {SITE}"
 
     @task.bash
     def site_pull_extras():

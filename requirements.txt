@@ -73,6 +73,7 @@ cffi==2.1.1
     # via
     #   cryptography
     #   pygit2
+    #   timezonefinder
 charset-normalizer==3.5.2
     # via requests
 click==8.5.0
@@ -166,6 +167,8 @@ fastapi==0.162.0
     #   mlflow-skinny
 filelock==4.2.4
     # via iterative-telemetry
+flatbuffers==25.12.19
+    # via timezonefinder
 flatten-dict==0.5.0
     # via dvc
 flufl-lock==9.2.0
@@ -261,6 +264,8 @@ h11==0.16.0
     #   httpcore
     #   httpcore2
     #   uvicorn
+h3==4.5.1
+    # via timezonefinder
 holidays==0.105
     # via stoa (pyproject.toml)
 httpcore==1.0.9
@@ -370,6 +375,7 @@ numpy==2.4.6
     #   shap
     #   shapely
     #   skops
+    #   timezonefinder
     #   xgboost
 oauthlib==4.0.0
     # via requests-oauthlib
@@ -632,6 +638,10 @@ tenacity==9.1.4
     # via google-genai
 threadpoolctl==3.7.0
     # via scikit-learn
+timezonefinder==9.0.0
+    # via stoa (pyproject.toml)
+timezonefinder-data==3.2026.3.post1
+    # via timezonefinder
 tomlkit==0.15.2
     # via dvc
 tqdm==4.70.1

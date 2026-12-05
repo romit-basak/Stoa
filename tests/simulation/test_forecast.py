@@ -346,3 +346,98 @@ def test_split_fit_helpers_read_the_rest_scenario_and_flag_overloads():
     assert tab.loc[2, "ratio"] == 450.0
     later = fv.by_sensor_table({7: t}, lambda d: d["hour"] >= 1)
     assert later.loc[1, "walkers"] == 60.0
+
+
+def test_venue_profile_overrides_shared_settings_and_merges_dicts():
+    from src.simulation import forecast_validate as fv
+
+    vcfg = {
+        "venue": "a",
+        "game_hours": 3,
+        "measured_shares": {"include_vline": True},
+        "venues": {
+            "a": {"venue": "a", "afl_venue": "A", "measured_shares": {"stations": {}}},
+            "b": {"venue": "b", "afl_venue": "B", "game_hours": 2.5},
+        },
+    }
+    a = fv.venue_settings(vcfg)
+    assert a["afl_venue"] == "A" and a["game_hours"] == 3
+    assert a["measured_shares"] == {"include_vline": True, "stations": {}}
+    assert "venues" not in a
+    b = fv.venue_settings(vcfg, "b")
+    assert b["venue"] == "b" and b["game_hours"] == 2.5
+    assert b["measured_shares"] == {"include_vline": True}
+    with pytest.raises(ValueError, match="no venue profile"):
+        fv.venue_settings(vcfg, "c")
+    # Old-style settings without profiles pass through.
+    assert fv.venue_settings({"venue": "x", "afl_venue": "X"})["afl_venue"] == "X"
+
+
+def test_rail_lines_are_direction_free_and_matched_to_the_nearest_station():
+    from src.simulation import forecast_run as fr
+
+    assert fr.normal_line("train:SUY => EPH") == "train:EPH=SUY"
+    assert fr.normal_line("train:EPH=>SUY") == "train:EPH=SUY"
+    assert fr.normal_line("train:FKN") == "train:FKN"
+    stations = pd.DataFrame(
+        {"osm": ["node/1", "node/2"], "x": [0.0, 1000.0], "y": [0.0, 0.0]}
+    )
+    stops = pd.DataFrame(
+        {
+            "line": ["train:A", "train:A", "train:B=>C", "train:C => B", "train:D"],
+            "x": [50.0, 980.0, 30.0, 20.0, 5000.0],  # D's stop is near no station
+            "y": [0.0, 10.0, 0.0, 0.0, 0.0],
+        }
+    )
+    t = fr.station_line_table(stations, stops, 400)
+    assert set(map(tuple, t.to_numpy())) == {
+        ("node/1", "train:A"),
+        ("node/2", "train:A"),
+        ("node/1", "train:B=C"),
+    }
+
+
+def test_pass_rule_needs_every_criterion():
+    from src.simulation import forecast_validate as fv
+
+    rule = {"scale_range": [0.5, 2.0], "max_sensor_ratio": 3.0}
+    mean = pd.Series(
+        {
+            "scale": 0.8,
+            "after_log_mae_forecast_unscaled": 0.40,
+            "after_log_mae_background": 0.42,
+        }
+    )
+    ok = pd.DataFrame({"ratio": [1.5, 0.2]})
+    v = fv.pass_verdict(mean, ok, ok, rule)
+    assert v["passed"] and v["scale"] == 0.8
+    assert not fv.pass_verdict(mean, ok, pd.DataFrame({"ratio": [3.5]}), rule)["passed"]
+    low = mean.copy()
+    low["scale"] = 0.3
+    assert not fv.pass_verdict(low, ok, ok, rule)["scale_in_range"]
+    worse = mean.copy()
+    worse["after_log_mae_forecast_unscaled"] = 0.45
+    assert not fv.pass_verdict(worse, ok, ok, rule)["beats_background"]
+
+
+def test_configured_profiles_keep_marvels_settings_and_add_the_mcg():
+    from src.simulation import forecast_run as fr
+    from src.simulation import forecast_validate as fv
+
+    vcfg = fr.settings()["forecast_validation"]
+    m = fv.venue_settings(vcfg)
+    assert (m["venue"], m["afl_venue"], m["sensor_radius_m"]) == (
+        "marvel",
+        "Docklands",
+        500,
+    )
+    assert len(m["gates"]) == 9 and m["game_hours"] == 3
+    assert m["measured_shares"]["stations"] == {
+        "Southern Cross": "Southern Cross",
+        "Flinders Street": "Flinders Street",
+    }
+    assert m["measured_shares"]["afl_venues"] == ["Docklands", "M.C.G."]
+    g = fv.venue_settings(vcfg, "mcg")
+    assert g["afl_venue"] == "M.C.G." and g["train_access"] == "distance"
+    assert "stations" not in g["measured_shares"]
+    assert sum(vcfg["frozen"]["rest"].values()) == pytest.approx(1.0)

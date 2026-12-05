@@ -276,17 +276,50 @@ forecast:
 # except one optional scale on the event walkers, fitted on games before split_date and
 # scored on the games after.
 forecast_validation:
-  venue: marvel               # a venue key in configs/events.yaml
-  afl_venue: Docklands        # its name in data/raw/events/afl_attendance.csv
-  # The venue's gates in the pinned OSM extract (all nine named gates).
-  gates: [node/1879018380, node/1879018375, node/1879018378, node/1879018382, node/711713647,
-          node/1879018381, node/1879018374, node/1879018377, node/1879018376]
-  sensor_radius_m: 500        # walking distance from the venue (osm_segment_venue_dist)
+  # The venue profile used when --venue isn't given (a key under `venues`).
+  venue: marvel
+  # Published AFL attendance and start times (src.ingest.afl_attendance).
+  afl_attendance: data/raw/events/afl_attendance.csv
+  # One profile per venue. Its keys override the shared settings below for that venue:
+  # venue (its key in configs/events.yaml and osm_segment_venue_dist), afl_venue (its name in
+  # the attendance table), gates (OSM nodes in the pinned extract), sensor_radius_m (walking
+  # distance from the venue, osm_segment_venue_dist), game_hours, and optionally the
+  # measured_shares stations (where train counts measure the venue's train riders) and
+  # train_access (how train riders reach the venue in --shares frozen: measured, the stations
+  # in measured_shares with each game's measured split; distance, the nearest stations as in
+  # forecast.access.train; by_line, each rail line's station nearest the venue).
+  venues:
+    marvel:
+      venue: marvel
+      afl_venue: Docklands
+      # All nine named gates.
+      gates: [node/1879018380, node/1879018375, node/1879018378, node/1879018382, node/711713647,
+              node/1879018381, node/1879018374, node/1879018377, node/1879018376]
+      sensor_radius_m: 500
+      game_hours: 3
+      measured_shares:
+        # Station in the counts -> the access point (OSM station name) its riders walk to.
+        # The other city stations show about no extra riders after Marvel games, so they're
+        # left out.
+        stations: {Southern Cross: Southern Cross, Flinders Street: Flinders Street}
+      train_access: measured
+    # The MCG, scored with Marvel's settings frozen (docs/simulation/forecast.md, "Second
+    # venue"). Gates 1 to 7, the extract's named gates on the stadium's outline. Only sensor
+    # 93 is within 500 m, and it has no counts from 2023 on, so the radius is 1 km.
+    mcg:
+      venue: mcg
+      afl_venue: M.C.G.
+      gates: [node/575384239, node/575429451, node/575429675, node/54552187, node/575390875,
+              node/575391650, node/575430811]
+      sensor_radius_m: 1000
+      game_hours: 3
+      # No train counts are used here: stations by distance (run A); --train-access by_line
+      # gives run B.
+      train_access: distance
   seasons: [2023, 2024, 2025, 2026]
   # Assumptions, the same for every game: gates open 90 minutes before the start, and a game
-  # lasts 3 hours (events.default_hours.afl in configs/features.yaml).
+  # lasts 3 hours (events.default_hours.afl in configs/features.yaml; per venue above).
   gates_open_minutes: 90
-  game_hours: 3
   # Hours scored: from this many before the start to this many after the end.
   hours_before: 2
   hours_after: 1
@@ -323,9 +356,7 @@ forecast_validation:
   # (docs/data_cards/train_service_passenger_counts.md; they end in June 2025).
   measured_shares:
     train_counts: data/raw/train_counts   # where src.ingest.train_counts writes; --train-counts overrides
-    # Station in the counts -> the access point (OSM station name) its riders walk to. The
-    # other city stations show about no extra riders after Marvel games, so they're left out.
-    stations: {Southern Cross: Southern Cross, Flinders Street: Flinders Street}
+    # The stations come from the venue's profile (venues.<name>.measured_shares.stations).
     include_vline: true
     arrive_window_min: [-120, 15]   # alightings, minutes from the start
     depart_window_min: [-15, 90]    # boardings, minutes from the end
@@ -346,8 +377,34 @@ forecast_validation:
   # once per seed on the games after. objective: unscaled (what a planner sees) or scaled.
   split_fit:
     seeds: [7, 11, 23]
+    # The two modes that share the crowd not on trains; the grid is the first one's share.
+    modes: [tram, walk]
     tram_shares: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
     objective: unscaled
+  # --shares frozen: Marvel's chosen settings, frozen on 1 December 2026, run at any venue
+  # with nothing refitted except the scale that the pass rule checks: the setting in `chosen`,
+  # the crowd not on trains split as `rest` (the tram share fitted at Marvel), routes over
+  # `seeds`. Train riders reach the venue as its profile's train_access says; unless that is
+  # `measured`, a fixed train_share is used: Marvel's median measured share over the measured
+  # games before split_date (39 games).
+  frozen:
+    seeds: [7, 11, 23]
+    rest: {tram: 0.8, walk: 0.2}
+    train_share: {in: 0.473, out: 0.338}
+    # by_line for trains: a rail line's stops (its route relations' stop and platform members)
+    # belong to the station within this distance of them.
+    station_match_m: 400
+  # Pass rule for a venue run with --shares frozen, on the means over `frozen.seeds` (Marvel's
+  # three criteria, set 4 December 2026 before the MCG was scored):
+  # 1. the unscaled forecast's log MAE is below the background's (event features off) on the
+  #    games from split_date on;
+  # 2. the scale fitted on the games before split_date is within scale_range;
+  # 3. no sensor's walkers (unscaled) are more than max_sensor_ratio times its observed extra
+  #    over the background (mean per sensor-hour; extra floored at 1), over all games and over
+  #    the games from split_date on.
+  pass_rule:
+    scale_range: [0.5, 2.0]
+    max_sensor_ratio: 3.0
   # Arrival shares by mode aren't published for Marvel, so three stated scenarios.
   share_scenarios:
     rail_heavy: {train: 0.6, tram: 0.2, walk: 0.2}

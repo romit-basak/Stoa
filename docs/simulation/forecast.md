@@ -218,6 +218,66 @@ What still doesn't work: the walkers miss 135, 77, 9, 10 and 164, which together
 
 To turn it on: move the chosen settings and busy-street routing into the `forecast` defaults and the tool, find a station rule that reproduces the measured split without Marvel's counts (each rail line's nearest station, as for trams, is the first thing to try), and rerun this validation through the tool's own code path.
 
+## Second venue: MCG with Marvel's settings (4 December 2026)
+
+The validation above was tuned and scored at one venue. This part runs the same settings, unchanged, at the MCG.
+
+**Venue profiles.** `forecast_validate.py` now reads each venue from a profile in `forecast_validation.venues` (`configs/simulation.yaml`): the venue's name in the AFL table, its gates, the sensor radius, the game length, and optionally the stations whose train counts measure its riders. The AFL table's path is in config too. `--shares frozen` runs the chosen settings over seeds 7, 11 and 23 with nothing refitted except the scale, and applies the pass rule to the seed means. `--venue`, `--sensor-radius` and `--train-access` pick the venue and override its radius and train rule.
+
+**Marvel reproduced.** Through the new code, Marvel at its validated setting (500 m, each game's measured train shares, tram share 0.8) gives exactly the published numbers: unscaled log MAE 0.3968 on the games from 2025 on (mean over the seeds), scale 0.774, and the same per-sensor table to the last digit. The original code on the same data gives the same.
+
+**Frozen settings.** Distance decay 150 m, gates open 120 minutes before the start, busy-street alpha 0.5, trams by line, screen lines, 80% of the crowd not on trains by tram and 20% on foot, a 3-hour game. Train share: Marvel's median measured share over the measured games before 2025, 47.3% arriving and 33.8% leaving, for every MCG game. There are no train counts for the MCG here, so the stations come from a rule:
+- Run A, stations by distance (the forecast mode's default): Jolimont 37% of train riders, Richmond 29%, West Richmond 19%, and "Collins St and Spring St" 16%. The last is a Parliament station entrance, which the transit layer lists as a station.
+- Run B, each rail line's nearest station, as for trams: Richmond 64%, Jolimont 13%, Town Hall 13%, Parliament 10%. Lines come from the extract's train route relations; their stops are matched to the nearest real station within 400 m (entrances excluded), and a line's two directions count once. Flinders Street gets no riders: every line through it also stops at Richmond or Parliament, which are nearer. Town Hall's lines are the Metro Tunnel's, which opened on 30 November 2025, so for every game before that the extract's network is wrong.
+
+**Gates.** Gates 1 to 7, the seven nodes the extract names as gates on the MCG's outline (`node/575384239`, `node/575429451`, `node/575429675`, `node/54552187`, `node/575390875`, `node/575391650`, `node/575430811`). They snap to seven different graph nodes, 0 to 12 m away. Trams: Stop 7C MCG/John Cain Arena (41% of tram riders) and Stop 11 Jolimont Station (59%). Walkers on foot start from 802 ring nodes.
+
+**Sensors.** Only sensor 93 (East Melbourne Library) is within 500 m walking distance, and it has no counts from 2023 on, so the MCG uses 1 km. Of the 14 sensors mapped within 1 km, six have counts in the scored hours: 136 and 161 on the river path towards Federation Square, 123 and 124 at the Batman Avenue bridge entry, 75 on Spring Street at Flinders Street, and 117 on Flinders Street. 205 games from 2023 to 2026, 103 of them before 2025; 2,495 sensor-hours before 2025 and 3,860 from 2025 on.
+
+**Pass rule**, committed before the MCG was scored (`forecast_validation.pass_rule`): Marvel's three criteria on the means over seeds 7, 11 and 23. (1) The unscaled forecast beats the background with the event features off on the games from 2025 on. (2) The scale fitted on the games before 2025 is within 0.5 to 2. (3) No sensor's walkers are more than 3 times its observed extra over the background (floored at 1 person), over all games and over the games from 2025 on.
+
+**Results**, games from 2025 on, means over seeds 7, 11 and 23 (range in brackets). Marvel is also scored at 1 km so the two venues compare on one radius; its 1 km runs with the MCG's train rules show what those rules do where the train split is known.
+
+| Venue, radius | Train riders | Scale | Background | Forecast unscaled | Forecast scaled | Flow model (in-sample) | Correlation with extra | Highest sensor ratio (all games / 2025 on) | Pass |
+|---|---|---|---|---|---|---|---|---|---|
+| MCG, 1 km | A: by distance | 2.00 (2.00 to 2.00) | 0.829 | 0.727 (0.726 to 0.729) | 0.696 | 0.688 | 0.54 | 0.29 / 0.36 | yes, but see below |
+| MCG, 1 km | B: by line | 1.84 (1.69 to 2.00) | 0.829 | 0.712 (0.704 to 0.726) | 0.686 | 0.688 | 0.50 | 0.37 / 0.43 | yes |
+| Marvel, 500 m | measured, each game | 0.77 (0.38 to 1.32) | 0.416 | 0.397 (0.389 to 0.408) | 0.388 | 0.353 | 0.40 | 1.69 / 1.41 | yes |
+| Marvel, 1 km | measured, each game | 0.61 (0.41 to 0.80) | 0.349 | 0.337 (0.333 to 0.343) | 0.329 | 0.318 | 0.38 | 32.6 / 2.10 | no (criterion 3) |
+| Marvel, 1 km | A: by distance | 0.06 (0.04 to 0.07) | 0.349 | 0.412 (0.407 to 0.420) | 0.343 | 0.318 | 0.26 | 298 / 44.9 | no (all three) |
+| Marvel, 1 km | B: by line | 0.81 (0.74 to 0.95) | 0.349 | 0.335 (0.334 to 0.336) | 0.332 | 0.318 | 0.35 | 32.7 / 2.10 | no (criterion 3) |
+
+Walkers an hour against the observed extra traffic at the MCG (mean over the seeds, unscaled):
+
+| Sensor | Observed extra, all games | Walkers A | Walkers B | Observed extra, 2025 on | Walkers A | Walkers B |
+|---|---|---|---|---|---|---|
+| 136 (river path, Federation Square bridge) | 743 | 113 | 113 | 757 | 113 | 113 |
+| 161 (Birrarung Marr) | 701 | 88 | 88 | 760 | 87 | 87 |
+| 117 (Flinders Street car park) | 178 | 0 | 66 | 154 | 0 | 66 |
+| 75 (Spring Street at Flinders Street) | 55 | 16 | 16 | 43 | 16 | 16 |
+| 123 (Batman Avenue bridge entry) | 19 | 0 | 0 | 24 | 0 | 0 |
+| 124 (Batman Avenue bridge entry) | 3 | 0 | 0 | 2 | 0 | 0 |
+
+**Verdict: both MCG runs pass the rule as written, but run A only by the edge of the scale grid, and neither shows that the settings transfer.**
+- Criterion 1 holds clearly in both runs: 0.727 and 0.712 against a background of 0.829. The background is poor at the MCG because game crowds are large next to these sensors' usual traffic, so almost any extra traffic in the right hours helps.
+- Criterion 2: the scale is fitted on a grid that ends at 2. Run A sits at 2.00 on every seed, so its real optimum is above the range. Rerun on a grid to 50 after the verdict (a check, not part of the rule), it is 2.41, 2.11 and 2.11 (mean 2.21), just outside. Run B's seeds give 1.85, 1.62 and 2.11 on the longer grid (mean 1.86), inside. Both mean the walkers bring about half the extra traffic the sensors see.
+- Criterion 3 holds only because the walkers reach too few sensors to overload any. The big flow at the MCG runs along the river path towards Federation Square and Flinders Street (136 and 161, over 700 extra an hour each). The walkers send 11% to 15% of that, and none of them are train riders: the two station rules give the same walkers there. Neither station rule sends train riders to Flinders Street, and in both runs train riders reach almost no scored sensor.
+- So the pass rests on a weak background, and the walkers are still in the wrong places. Marvel at 1 km shows what the station rule does where the split is known: stations by distance send train riders to Flagstaff, North Melbourne and Melbourne Central and fail every criterion, while stations by line put them all at Southern Cross and score as well as the measured split (0.335 against 0.337). Both Marvel 1 km runs that score well fail criterion 3 only at sensor 108 (William Street at Little Lonsdale Street), where traffic falls slightly during games (observed extra about -5 an hour) and the walkers add 33.
+
+**Caveats.**
+- CLAUDE.md calls MCG evidence weak: no sensor within 500 m has counts in these years, and the six used are 680 m to 930 m away, on paths shared with Melbourne Park and Federation Square.
+- MCG crowds share stations and paths with other events: AAMI Park, Rod Laver Arena and John Cain Arena, and games at Marvel on the same day. These games were not removed.
+- The flow model was trained on these sensors and days, so its column is an optimistic in-sample bar. At the MCG the scaled forecast (0.686 to 0.696) is about level with it, but that uses a scale fitted to MCG games.
+- The train share is Marvel's. Nothing here measures how many MCG fans arrive by train or which station they use.
+- The station-by-line rule uses the 2026 network for 2023 to 2025 games (the Metro Tunnel).
+
+Outputs: `data/simulation/forecast_validation/<venue>/frozen_<train access>_<radius>m/` (seeds.csv, by_sensor_all.csv, by_sensor_after.csv, access.csv, hours.parquet, summary.json, and unit_profile.parquet, the walkers per 10,000 attendees per sensor and minute that the learned forecast uses as a prior).
+
+```
+python -m src.simulation.forecast_validate --model-uri <rich variant folder> --shares frozen --venue mcg [--train-access by_line]
+python -m src.simulation.forecast_validate --model-uri <rich variant folder> --shares frozen --venue marvel [--sensor-radius 1000] [--train-access distance|by_line]
+```
+
 ## Limits
 
 - One plausible set of movements consistent with the inputs, not a prediction of anyone's route.

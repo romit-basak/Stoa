@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +118,83 @@ def with_lines(transit: pd.DataFrame, fcfg: dict[str, Any], site: str) -> pd.Dat
     lines = stop_lines(site_settings(site), routes)
     log.info("%d %s lines in the extract", lines["line"].nunique(), routes)
     return transit.merge(lines, on="osm", how="left")
+
+
+def normal_line(line: str) -> str:
+    """One name for a line whatever its direction: 'train:SUY => EPH' and 'train:EPH=>SUY'
+    are both 'train:EPH=SUY'. Lines without '=' are unchanged."""
+    route, _, ref = line.partition(":")
+    parts = [p.strip() for p in re.split(r"=>?", ref)]
+    return f"{route}:{'='.join(sorted(parts))}" if len(parts) > 1 else line
+
+
+def station_line_table(
+    stations: pd.DataFrame, stops: pd.DataFrame, match_m: float
+) -> pd.DataFrame:
+    """Which lines call at each station.
+
+    The extract keeps a station as one point, and its route relations list stop positions
+    and platforms, not the station, so each line's stop is matched to the nearest station
+    within `match_m`. `stations`: osm, x, y; `stops`: line, x, y. Returns osm, line (one row
+    per station and line, line names direction-free).
+    """
+    if stations.empty or stops.empty:
+        return pd.DataFrame(columns=["osm", "line"])
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(stations[["x", "y"]].to_numpy())
+    d, i = tree.query(stops[["x", "y"]].to_numpy())
+    near = d <= match_m
+    return (
+        pd.DataFrame(
+            {
+                "osm": stations["osm"].to_numpy()[i[near]],
+                "line": stops["line"].to_numpy()[near],
+            }
+        )
+        .assign(line=lambda t: t["line"].map(normal_line))
+        .drop_duplicates()
+        .reset_index(drop=True)
+    )
+
+
+def with_station_lines(
+    transit: pd.DataFrame, site: str, crs: Any, match_m: float
+) -> pd.DataFrame:
+    """The transit table with one row per rail station and line (`line` 'train:<ref>').
+
+    For `by_line` train access. Lines and their stops come from the extract's route=train
+    relations (the site build's transit_lines.parquet keeps only trams and buses). Station
+    rows keep their (exit-moved) position; a station on no line keeps one row with no line.
+    """
+    from src.features.common import site_settings
+    from src.simulation.walkers import osm_points
+
+    s = site_settings(site)
+    lines = transit_lines(s.pbf, ["train"])
+    pos = osm_points(str(s.pbf), tuple(lines["osm"].unique()))
+    to_grid = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    lines = lines[lines["osm"].isin(pos)]
+    xy = np.array([to_grid.transform(*pos[o]) for o in lines["osm"]]).reshape(-1, 2)
+    stops = lines.assign(x=xy[:, 0], y=xy[:, 1])
+    # Match on the stations' own points, before exits_towards moved them, and only on
+    # stations: the layer's rail_station mode also holds subway entrances, named after their
+    # street, which would take the lines of the station they belong to.
+    layer = settings()["forecast"]["transit_layer"].format(site=site)
+    raw = transit_table(REPO_ROOT / layer, crs)
+    tags = pd.read_parquet(REPO_ROOT / layer, columns=["tags"])["tags"]
+    is_station = tags.fillna("").str.contains('"railway": "station"').to_numpy()
+    stations = raw[(raw["mode"] == "rail_station").to_numpy() & is_station]
+    stations = stations[["osm", "x", "y"]]
+    table = station_line_table(stations, stops, match_m)
+    log.info(
+        "%d rail lines at %d stations", table["line"].nunique(), table["osm"].nunique()
+    )
+    rail = transit["mode"] == "rail_station"
+    base = transit[rail].drop(columns="line", errors="ignore")
+    return pd.concat(
+        [transit[~rail], base.merge(table, on="osm", how="left")], ignore_index=True
+    )
 
 
 def point_table(path: Path, crs: Any) -> pd.DataFrame:

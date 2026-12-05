@@ -1,8 +1,13 @@
 """Check the forecast mode against past AFL games (docs/simulation/forecast.md, "Validation").
 
     python -m src.simulation.forecast_validate --model-uri <published variant folder or models:/...>
-        [--shares measured|fit_split --train-counts data/raw/train_counts]
-        [--sensor-rule screen|corridor]
+        [--venue marvel|mcg] [--sensor-radius 1000]
+        [--shares measured|fit_split|frozen --train-counts data/raw/train_counts]
+        [--train-access measured|distance|by_line] [--sensor-rule screen|corridor]
+
+A venue is a profile in `forecast_validation.venues` (configs/simulation.yaml): its AFL name,
+gates, sensor radius, game length and, optionally, the stations whose train counts measure
+its train riders. The shared settings apply to every venue.
 
 For every game at the venue in the configured seasons, the forecast mode simulates the crowd
 from the game's published attendance and start time, and the sensors within walking distance
@@ -34,6 +39,11 @@ between tram and walk is fitted on the games before the split, over the route se
 (trials.csv, held_out.csv, by_sensor_all.csv, by_sensor_after.csv, hours.parquet,
 summary.json).
 
+With `--shares frozen`, the settings chosen at Marvel are run as they are at any venue, over
+the route seeds in `frozen`; only the scale is fitted, and the pass rule in `pass_rule` is
+applied to the means over the seeds. Outputs go to <venue>/frozen_<train access>_<radius>m/
+(seeds.csv, by_sensor_all.csv, by_sensor_after.csv, hours.parquet, summary.json).
+
 Writes data/simulation/forecast_validation/<venue>/: tuning.csv (every setting on the games
 before the split), scores.csv (the chosen setting per arrival scenario, before and after),
 hours.parquet (the chosen setting's sensor-hours) and summary.json.
@@ -57,6 +67,30 @@ from src.simulation import forecast_run as fr
 from src.simulation import walkers
 
 log = logging.getLogger("stoa.simulation.forecast_validate")
+
+
+def venue_settings(vcfg: dict[str, Any], name: str | None = None) -> dict[str, Any]:
+    """The shared validation settings with one venue's profile on top.
+
+    `name` is a key in `vcfg["venues"]` (default `vcfg["venue"]`). Profile keys replace the
+    shared ones, except dictionaries, which are merged one level deep (so a profile's
+    `measured_shares.stations` joins the shared `measured_shares`). Settings without
+    `venues` are returned as they are.
+    """
+    venues = vcfg.get("venues")
+    if not venues:
+        return dict(vcfg)
+    name = name or vcfg["venue"]
+    if name not in venues:
+        raise ValueError(f"no venue profile {name!r}: one of {sorted(venues)}")
+    out = {k: v for k, v in vcfg.items() if k != "venues"}
+    for k, v in venues[name].items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = {**out[k], **v}
+        else:
+            out[k] = v
+    out["profile"] = name
+    return out
 
 
 def games(path, afl_venue: str, seasons: list[int], tz: str) -> pd.DataFrame:
@@ -330,9 +364,7 @@ def measured_game_shares(
     mcfg = vcfg["measured_shares"]
     names = list(mcfg["stations"])
     counts = ts.load(counts_dir, names, mcfg["include_vline"])
-    others = all_afl(
-        REPO_ROOT / "data/raw/events/afl_attendance.csv", mcfg["afl_venues"], tz
-    )
+    others = all_afl(REPO_ROOT / vcfg["afl_attendance"], mcfg["afl_venues"], tz)
     busy = clock_frame(others["start"], vcfg["game_hours"])
     events = clock_frame(g["start"], vcfg["game_hours"]).set_index(g.index)
     extra = ts.extra_riders(counts, events, busy[["day", "end_min"]], mcfg)
@@ -412,6 +444,9 @@ def run(
     shares_mode: str = "scenarios",
     counts_dir=None,
     sensor_rule: str | None = None,
+    venue: str | None = None,
+    sensor_radius_m: float | None = None,
+    train_access: str | None = None,
 ) -> dict[str, Any]:
     from src.api import model as model_mod
     from src.api.features import SiteTables, build_features
@@ -420,9 +455,28 @@ def run(
     from src.ingest.common import load_config
 
     s = fr.settings()
-    fcfg, vcfg = s["forecast"], s["forecast_validation"]
+    fcfg = base_fcfg = s["forecast"]
+    vcfg = venue_settings(s["forecast_validation"], venue)
     if sensor_rule:
         vcfg["sensor_rule"] = sensor_rule
+    if sensor_radius_m:
+        vcfg["sensor_radius_m"] = float(sensor_radius_m)
+    if train_access:
+        vcfg["train_access"] = train_access
+    access_rule = vcfg.get("train_access", "measured")
+    if access_rule not in ("measured", "distance", "by_line"):
+        raise ValueError(f"unknown train_access {access_rule!r}")
+    if shares_mode in ("measured", "fit_split") and access_rule != "measured":
+        raise ValueError(f"--shares {shares_mode} needs train_access: measured")
+    if access_rule == "measured" and not vcfg["measured_shares"].get("stations"):
+        raise ValueError(
+            f"{vcfg['venue']} has no measured_shares stations: use --train-access "
+            "distance or by_line"
+        )
+    if access_rule == "by_line":
+        # Each rail line's riders get off at its station nearest the venue, as for trams.
+        train = {**fcfg["access"]["train"], "by_line": True, "route": "train"}
+        fcfg = {**fcfg, "access": {**fcfg["access"], "train": train}}
     tables = SiteTables.load(None)  # the training site
     site = tables.site
     tz = load_config()["sites"][site]["timezone"]
@@ -447,7 +501,11 @@ def run(
     edges, graph, ends = fr.load_graph(s, venue_xy, radius)
     ids, tree = fc.node_index(ends)
     gate_nodes = list(dict.fromkeys(fc.snap(gate_xy, ids, tree)))
-    transit = fr.access_transit(site, crs, fcfg, venue_xy)
+    transit = fr.access_transit(site, crs, base_fcfg, venue_xy)
+    if access_rule == "by_line":
+        transit = fr.with_station_lines(
+            transit, site, crs, vcfg["frozen"]["station_match_m"]
+        )
 
     vd = pd.read_parquet(REPO_ROOT / s["venue_dist"])
     near = vd[
@@ -461,10 +519,7 @@ def run(
     log.info("%d sensors within %d m", len(sensors), vcfg["sensor_radius_m"])
 
     g = games(
-        REPO_ROOT / "data/raw/events/afl_attendance.csv",
-        vcfg["afl_venue"],
-        vcfg["seasons"],
-        tz,
+        REPO_ROOT / vcfg["afl_attendance"], vcfg["afl_venue"], vcfg["seasons"], tz
     )
     split = pd.Timestamp(vcfg["split_date"], tz=tz)
     log.info(
@@ -590,6 +645,9 @@ def run(
         if seed is not None:
             cfg["seed"] = int(seed)
         modes = split_modes(vcfg)
+        # Train riders by rule (not measured) are one more mode in the template.
+        if access_rule != "measured":
+            modes = [*modes, "train"]
         t0 = g["start"].iloc[0]
         template = fc.EventPlan(
             crowd=1.0,
@@ -600,15 +658,27 @@ def run(
             end=t0 + pd.Timedelta(hours=vcfg["game_hours"]),
         )
         ids_, tree_ = fc.node_index(ends)
-        others = fc.access_points(template, graph, transit, venue_xy, cfg, ids_, tree_)
-        stems = mcfg["stations"]
-        trains = station_points(
-            transit,
-            list(dict.fromkeys(stems.values())),
-            fcfg["access"]["train"]["transit_modes"],
-            venue_xy,
-            ids_,
-            tree_,
+        others = [
+            # A station and a tram stop can share a name; their routes mustn't merge.
+            fc.AccessPoint(f"train: {p.name}", p.mode, p.node, p.weight)
+            if p.mode == "train"
+            else p
+            for p in fc.access_points(
+                template, graph, transit, venue_xy, cfg, ids_, tree_
+            )
+        ]
+        stems = mcfg.get("stations", {}) if access_rule == "measured" else {}
+        trains = (
+            station_points(
+                transit,
+                list(dict.fromkeys(stems.values())),
+                fcfg["access"]["train"]["transit_modes"],
+                venue_xy,
+                ids_,
+                tree_,
+            )
+            if stems
+            else []
         )
         routes = fc.sample_routes(
             graph,
@@ -640,7 +710,61 @@ def run(
             "by_mode": by_mode,
             "at": {name: f * (dest == stem) for name, stem in stems.items()},
             "gates_open": gates_open,
+            "access": pd.DataFrame(
+                [{"name": p.name, "mode": p.mode, "weight": p.weight} for p in others]
+            ),
         }
+
+    def unit_shares(row, way, base_rest, parts, stems):
+        """Each route's share of a crowd of 1 for one game's train shares (`row`)."""
+        u = (1 - row[f"train_{way}"]) * base_rest
+        if "train" in parts["by_mode"]:
+            # Train riders by rule: the share at the access points the rule picked.
+            u = u + row[f"train_{way}"] * parts["by_mode"]["train"]
+        for name in stems:
+            u = u + row[f"train_{way}"] * row[f"split_{way}:{name}"] * parts["at"][name]
+        return u
+
+    def unit_profile(row, rest, parts, crowd=1e4, before_min=240, after_min=480):
+        """Walkers per sensor and minute relative to the start, for a crowd of `crowd`
+        with the train shares in `row`: the forecast mode as a prior for other models.
+        Flows are linear in the crowd and move with the start, so one profile serves
+        every game with the same shares."""
+        cfg = parts["cfg"]
+        rest_units = sum(rest[m] * parts["by_mode"][m] for m in rest)
+        stems = vcfg["measured_shares"].get("stations", {})
+        stems = stems if access_rule == "measured" else {}
+        start = pd.Timestamp("2024-05-04 19:00", tz=tz)
+        plan = fc.EventPlan(
+            crowd=crowd,
+            gate_nodes=gate_nodes,
+            shares={"walk": 1.0},
+            gates_open=start - pd.Timedelta(minutes=parts["gates_open"]),
+            start=start,
+            end=start + pd.Timedelta(hours=vcfg["game_hours"]),
+        )
+        blocks = pd.date_range(
+            start - pd.Timedelta(minutes=before_min),
+            start + pd.Timedelta(minutes=after_min),
+            freq="1min",
+            inclusive="left",
+        )
+        parts_out = []
+        for way, cdf, t0, sign in (
+            ("in", fc.arrival_cdf(plan, cfg["arrival"]), plan.gates_open, -1),
+            ("out", fc.departure_cdf(cfg["departure"]), plan.end, +1),
+        ):
+            n = unit_shares(row, way, rest_units, parts, stems) * crowd
+            f = fc.flows(parts["routes"], n, cdf, t0, blocks, 1, cfg["speed_mps"], sign)
+            parts_out.append(f.assign(way=way))
+        out = pd.concat(parts_out)
+        out["location_id"] = (
+            out["segment_id"]
+            .str.removeprefix("sensor:")
+            .astype(sensors["location_id"].dtype)
+        )
+        out["minute"] = ((out["block"] - start).dt.total_seconds() // 60).astype(int)
+        return out[["location_id", "way", "minute", "walkers"]]
 
     def score_measured(sh, decay, gates_open, alpha, rest=None, parts=None):
         """Train walkers per game from its measured train share and station split; the
@@ -650,19 +774,10 @@ def run(
         parts = parts or measured_parts(decay, gates_open, alpha)
         rest = rest or rest_ratio(vcfg)
         base_rest = sum(rest[m] * parts["by_mode"][m] for m in rest)
-        stems = mcfg["stations"]
+        stems = mcfg.get("stations", {}) if access_rule == "measured" else {}
 
         def unit(gi, way):
-            row = sh.iloc[gi]
-            u = (1 - row[f"train_{way}"]) * base_rest
-            for name in stems:
-                u = (
-                    u
-                    + row[f"train_{way}"]
-                    * row[f"split_{way}:{name}"]
-                    * parts["at"][name]
-                )
-            return u
+            return unit_shares(sh.iloc[gi], way, base_rest, parts, stems)
 
         return evaluate(
             parts["routes"],
@@ -695,6 +810,21 @@ def run(
             f"{part}_sensor_hours": int(m.sum()),
         }
 
+    if shares_mode == "frozen":
+        return frozen_run(
+            g,
+            vcfg,
+            tz,
+            split,
+            counts_dir,
+            measured_parts,
+            score_measured,
+            metrics,
+            model.label,
+            len(sensors),
+            s,
+            unit_profile,
+        )
     if shares_mode == "fit_split":
         return split_run(
             g,
@@ -813,7 +943,7 @@ def measured_run(
     """
     sh, filled, med, pre = filled_shares(g, vcfg, tz, split, counts_dir)
     cols = [c for c in sh.columns if c.startswith(("train_", "split_"))]
-    balanced = vcfg["share_scenarios"]["balanced"]
+    balanced = vcfg["share_scenarios"][vcfg["tuning_scenario"]]
     split_only = filled.copy()
     for way in ("in", "out"):
         split_only[f"train_{way}"] = balanced["train"]
@@ -930,10 +1060,11 @@ def split_run(
     the games after the split scored, once per seed at that share.
     """
     fit = vcfg["split_fit"]
+    first, second = fit.get("modes", ["tram", "walk"])
     modes = split_modes(vcfg)
-    if sorted(modes) != ["tram", "walk"]:
+    if sorted(modes) != sorted([first, second]):
         raise ValueError(
-            f"split_fit needs tram and walk as the other modes, not {modes}"
+            f"split_fit.modes {[first, second]} must be the rest scenario's modes {modes}"
         )
     _, filled, med, _ = filled_shares(g, vcfg, tz, split, counts_dir)
     ch = vcfg["chosen"]
@@ -948,7 +1079,7 @@ def split_run(
         parts = parts_by_seed[seed] = measured_parts(*setting, seed=seed)
         for p in fit["tram_shares"]:
             t, k, before = score_measured(
-                filled, *setting, rest={"tram": p, "walk": 1 - p}, parts=parts
+                filled, *setting, rest={first: p, second: 1 - p}, parts=parts
             )
             row = {"seed": seed, "tram_share": p, "scale": k}
             row.update(metrics(t, before, "before"))
@@ -973,7 +1104,7 @@ def split_run(
     held, hours = [], {}
     for seed, parts in parts_by_seed.items():
         t, k, before = score_measured(
-            filled, *setting, rest={"tram": chosen, "walk": 1 - chosen}, parts=parts
+            filled, *setting, rest={first: chosen, second: 1 - chosen}, parts=parts
         )
         hours[seed] = t
         held.append(
@@ -1026,6 +1157,153 @@ def split_run(
     return summary
 
 
+def pass_verdict(
+    mean: pd.Series,
+    sensors_all: pd.DataFrame,
+    sensors_after: pd.DataFrame,
+    rule: dict[str, Any],
+) -> dict[str, Any]:
+    """The pass rule (`forecast_validation.pass_rule`) on the means over the route seeds.
+
+    `mean` holds the seed means of the metrics; the sensor tables come from by_sensor_table
+    over the same seeds. Every criterion must hold.
+    """
+    lo, hi = rule["scale_range"]
+    worst_all = float(sensors_all["ratio"].max()) if len(sensors_all) else 0.0
+    worst_after = float(sensors_after["ratio"].max()) if len(sensors_after) else 0.0
+    checks = {
+        "beats_background": bool(
+            mean["after_log_mae_forecast_unscaled"] < mean["after_log_mae_background"]
+        ),
+        "scale_in_range": bool(lo <= mean["scale"] <= hi),
+        "no_sensor_overloaded": bool(
+            max(worst_all, worst_after) <= rule["max_sensor_ratio"]
+        ),
+    }
+    return {
+        **checks,
+        "passed": all(checks.values()),
+        "unscaled_after": round(float(mean["after_log_mae_forecast_unscaled"]), 4),
+        "background_after": round(float(mean["after_log_mae_background"]), 4),
+        "scale": round(float(mean["scale"]), 4),
+        "max_sensor_ratio_all": round(worst_all, 2),
+        "max_sensor_ratio_after": round(worst_after, 2),
+    }
+
+
+def frozen_run(
+    g,
+    vcfg,
+    tz,
+    split,
+    counts_dir,
+    measured_parts,
+    score_measured,
+    metrics,
+    label,
+    n_sensors,
+    s,
+    unit_profile=None,
+) -> dict[str, Any]:
+    """Marvel's chosen settings, unchanged, at the venue in `vcfg`, once per route seed.
+
+    The setting in `chosen`, the rest of the crowd split as `frozen.rest`, train riders by
+    the venue's `train_access`: with `measured`, each game's measured share and station split
+    (the median where it has none); otherwise `frozen.train_share` for every game, at the
+    stations the rule picks. Only the scale is fitted (on the games before the split), and
+    the pass rule is applied to the means over the seeds. With `unit_profile`, also writes
+    unit_profile.parquet: walkers per 10,000 attendees per sensor and minute from the start,
+    at the median of the games' train shares, per seed (src/simulation/event_excess.py uses
+    it as a prior).
+    """
+    fz = vcfg["frozen"]
+    access = vcfg.get("train_access", "measured")
+    if access == "measured":
+        _, sh, _, _ = filled_shares(g, vcfg, tz, split, counts_dir)
+    else:
+        sh = pd.DataFrame(
+            {
+                "train_in": float(fz["train_share"]["in"]),
+                "train_out": float(fz["train_share"]["out"]),
+            },
+            index=g.index,
+        )
+    ch = vcfg["chosen"]
+    setting = (ch["distance_decay_m"], ch["gates_open_minutes"], ch["route_alpha"])
+    rows, hours, access_rows, profiles = [], {}, [], []
+    typical = sh.median(numeric_only=True)
+    for seed in fz["seeds"]:
+        parts = measured_parts(*setting, seed=seed)
+        t, k, before = score_measured(sh, *setting, rest=fz["rest"], parts=parts)
+        hours[seed] = t
+        access_rows.append(parts["access"].assign(seed=seed))
+        if unit_profile is not None:
+            profiles.append(unit_profile(typical, fz["rest"], parts).assign(seed=seed))
+        rows.append(
+            {
+                "seed": seed,
+                "scale": k,
+                **metrics(t, before, "before"),
+                **metrics(t, before, "after"),
+            }
+        )
+        log.info(
+            "seed %s: scale %.3f, after %.4f unscaled, %.4f background",
+            seed,
+            k,
+            rows[-1]["after_log_mae_forecast_unscaled"],
+            rows[-1]["after_log_mae_background"],
+        )
+    seeds = pd.DataFrame(rows)
+    sensors_all = by_sensor_table(hours)
+    sensors_after = by_sensor_table(hours, lambda t: t["hour"] >= split)
+    mean = seeds.mean(numeric_only=True)
+    verdict = pass_verdict(mean, sensors_all, sensors_after, vcfg["pass_rule"])
+
+    radius = int(vcfg["sensor_radius_m"])
+    dest = (
+        REPO_ROOT
+        / s["output_dir"]
+        / "forecast_validation"
+        / vcfg["venue"]
+        / f"frozen_{access}_{radius}m"
+    )
+    dest.mkdir(parents=True, exist_ok=True)
+    seeds.to_csv(dest / "seeds.csv", index=False)
+    sensors_all.to_csv(dest / "by_sensor_all.csv")
+    sensors_after.to_csv(dest / "by_sensor_after.csv")
+    pd.concat(access_rows).to_csv(dest / "access.csv", index=False)
+    if profiles:
+        pd.concat(profiles).to_parquet(dest / "unit_profile.parquet", index=False)
+    pd.concat(h.assign(seed=k) for k, h in hours.items()).to_parquet(
+        dest / "hours.parquet", index=False
+    )
+    summary = {
+        "model": label,
+        "venue": vcfg["venue"],
+        "afl_venue": vcfg["afl_venue"],
+        "sensors": n_sensors,
+        "sensor_radius_m": radius,
+        "games": len(g),
+        "games_before_split": int((g["start"] < split).sum()),
+        "sensor_rule": vcfg.get("sensor_rule", "corridor"),
+        "train_access": access,
+        "chosen_setting": ch,
+        "rest": fz["rest"],
+        "train_share": None if access == "measured" else fz["train_share"],
+        "seeds": fz["seeds"],
+        "mean": mean.drop("seed").round(4).to_dict(),
+        "min": seeds.drop(columns="seed").min().round(4).to_dict(),
+        "max": seeds.drop(columns="seed").max().round(4).to_dict(),
+        "verdict": verdict,
+    }
+    (dest / "summary.json").write_text(
+        json.dumps(summary, indent=2, default=str) + "\n"
+    )
+    log.info("verdict %s -> %s", verdict, dest)
+    return summary
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
@@ -1035,10 +1313,23 @@ def main() -> None:
     ap.add_argument("--variant", default="rich")
     ap.add_argument(
         "--shares",
-        choices=["scenarios", "measured", "fit_split"],
+        choices=["scenarios", "measured", "fit_split", "frozen"],
         default="scenarios",
         help="tune over the guessed scenarios, use measured train shares at `chosen`, "
-        "or fit the tram and walk split on top of them (split_fit)",
+        "fit the tram and walk split on top of them (split_fit), or run the frozen "
+        "settings over the seeds (frozen)",
+    )
+    ap.add_argument(
+        "--venue", default=None, help="a profile in forecast_validation.venues"
+    )
+    ap.add_argument(
+        "--sensor-radius", type=float, default=None, help="override sensor_radius_m"
+    )
+    ap.add_argument(
+        "--train-access",
+        choices=["measured", "distance", "by_line"],
+        default=None,
+        help="override the venue's train_access (--shares frozen)",
     )
     ap.add_argument(
         "--train-counts", default=None, help="folder of train counts (Parquet)"
@@ -1051,7 +1342,14 @@ def main() -> None:
     )
     args = ap.parse_args()
     summary = run(
-        args.model_uri, args.variant, args.shares, args.train_counts, args.sensor_rule
+        args.model_uri,
+        args.variant,
+        args.shares,
+        args.train_counts,
+        args.sensor_rule,
+        args.venue,
+        args.sensor_radius,
+        args.train_access,
     )
     keys = ("chosen", "scores") if "scores" in summary else tuple(summary)
     print(json.dumps({k: summary[k] for k in keys}, indent=2, default=str))

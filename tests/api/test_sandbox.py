@@ -185,6 +185,17 @@ def test_post_get_and_list(repo, monkeypatch):
         assert c.get("/sites/../etc").status_code == 404
 
 
+def test_health_fails_when_builds_cannot_write(repo, monkeypatch):
+    with sandbox_client(monkeypatch) as c:
+        assert c.get("/health").status_code == 200
+        # data/ isn't made yet here, so the check falls back to its parent, the repo root.
+        monkeypatch.setattr(sandbox.os, "access", lambda p, mode: False)
+        r = c.get("/health")
+        assert r.status_code == 503
+        assert str(repo / "data") in r.json()["detail"]
+        assert "every box build would fail" in r.json()["detail"]
+
+
 def test_a_restarted_instance_reports_finished_boxes(repo, monkeypatch):
     with sandbox_client(monkeypatch) as c:
         sid = c.post("/sites", json={"bbox": NEU}).json()["site_id"]

@@ -309,7 +309,7 @@ STOA_DASHBOARD_PUBLIC=1 ops/gcp/deploy_dashboard_cloudrun.sh   # 5. the dashboar
 ops/gcp/demo_day.sh up                                # 6. on the day; `down` after grading
 ```
 
-Each deploy smoke-tests what it deployed: `smoke_api.sh` for the APIs (the sandbox included, at its Melbourne root) and `smoke_microsim.sh` for the microsim (`/health`, then five walkers along a 60 m corridor). Their tests, with gcloud faked, are in `tests/ops/test_explore_ops.py`.
+Each deploy smoke-tests what it deployed: `smoke_api.sh` for the APIs (for the sandbox, `/health`, which fails when it can't write `data/`, and its `/sites` routes, since it serves no site at its root) and `smoke_microsim.sh` for the microsim (`/health`, then five walkers along a 60 m corridor). Their tests, with gcloud faked, are in `tests/ops/test_explore_ops.py`.
 
 ### Demo day and costs
 

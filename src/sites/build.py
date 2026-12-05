@@ -92,7 +92,8 @@ def stage_osm(record: SiteRecord) -> dict[str, Any]:
     from src.ingest import osm
 
     path = osm.run(record.site_id, refresh=True)
-    return {"mb": round(path.stat().st_size / 1e6, 2)}
+    source = osm.box_source(load_config(), record.site_id)
+    return {"source": source, "mb": round(path.stat().st_size / 1e6, 2)}
 
 
 def stage_dem(record: SiteRecord) -> dict[str, Any]:
@@ -274,10 +275,10 @@ def status(
 def _failure_message(stage: str, e: Exception) -> str:
     if isinstance(e, BuildFailed):
         return str(e)
-    from src.ingest.osm import OverpassFailed
+    from src.ingest.osm import NO_SOURCE, NoMapSource, OverpassFailed
 
-    if isinstance(e, OverpassFailed):
-        return "OpenStreetMap data couldn't be fetched just now; try again in a minute."
+    if isinstance(e, (NoMapSource, OverpassFailed)):
+        return NO_SOURCE
     return f"The {stage} step failed ({type(e).__name__}: {e})."
 
 

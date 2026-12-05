@@ -201,3 +201,112 @@ def test_cut_keeps_buildings_and_pois_only_near_the_box(tmp_path):
     got = {(o.type_str(), o.id) for o in osmium.FileProcessor(str(box))}
     assert {("w", 10), ("n", 7), ("r", 20)} <= got
     assert not {("w", 11), ("w", 12), ("r", 19)} & got
+
+
+# --------------------------------------------------------------------------------------------
+# Choosing a source for a drawn box
+# --------------------------------------------------------------------------------------------
+
+INDEX = {
+    "url_template": "https://bbbike.invalid/{name}/{name}.osm.pbf",
+    "cities": [
+        {
+            "name": "Big",
+            "bbox": [0, 40, 10, 50],
+            "poly": [[[0, 40], [10, 40], [10, 50], [0, 50]]],
+        },
+        {
+            "name": "Small",
+            "bbox": [1, 41, 3, 43],
+            "poly": [[[1, 41], [3, 41], [3, 43], [1, 43]]],
+        },
+        # A triangle: its bbox covers (8, 48), its boundary doesn't.
+        {"name": "Tri", "bbox": [7, 47, 9, 49], "poly": [[[7, 47], [9, 47], [7, 49]]]},
+    ],
+}
+
+
+def test_the_smallest_containing_city_is_chosen():
+    assert osm.bbbike_city((2.0, 42.0, 2.1, 42.1), INDEX)["name"] == "Small"
+    assert osm.bbbike_city((5.0, 45.0, 5.1, 45.1), INDEX)["name"] == "Big"
+    assert osm.bbbike_city((8.5, 48.5, 8.6, 48.6), INDEX)["name"] == "Big"
+    assert osm.bbbike_city((20.0, 0.0, 20.1, 0.1), INDEX) is None
+
+
+@pytest.fixture
+def box_site(tmp_path, monkeypatch):
+    """A config for one drawn box and stand-ins for every source."""
+    monkeypatch.setattr(osm, "raw_dir", lambda cfg, source: tmp_path)
+    monkeypatch.setattr(osm, "record", lambda *a, **k: None)
+    calls = []
+    monkeypatch.setattr(
+        osm, "cut_extract", lambda src, *a, **k: calls.append(("cut", src.name)) or 1
+    )
+    cfg = {
+        "osm": {"extracts": {"b": "overpass"}, "overpass": SPEC},
+        "sites": {"b": {"bbox": [2.0, 42.0, 2.1, 42.1]}},
+    }
+    return cfg, calls, tmp_path
+
+
+def test_held_extract_comes_first(box_site, monkeypatch):
+    cfg, calls, tmp = box_site
+    monkeypatch.setattr(osm, "held_extract", lambda cfg, bbox: tmp / "Region.osm.pbf")
+    assert osm.fetch_box("b", cfg, tmp / "b.osm.pbf", INDEX) == "held:Region.osm.pbf"
+    assert calls == [("cut", "Region.osm.pbf")]
+
+
+def test_bbbike_city_is_downloaded_once_then_cut(box_site, monkeypatch):
+    cfg, calls, tmp = box_site
+    monkeypatch.setattr(osm, "held_extract", lambda cfg, bbox: None)
+    fetched = []
+
+    def fake_download(url, dest, **kw):
+        fetched.append(url)
+        dest.write_bytes(b"pbf")
+
+    monkeypatch.setattr(osm, "download", fake_download)
+    monkeypatch.setattr(osm, "fetch_overpass", lambda *a, **k: pytest.fail("Overpass"))
+    for _ in range(2):
+        assert osm.fetch_box("b", cfg, tmp / "b.osm.pbf", INDEX) == "bbbike:Small"
+    assert fetched == ["https://bbbike.invalid/Small/Small.osm.pbf"]
+    assert (tmp / "bbbike_cache" / "Small.osm.pbf").exists()
+    assert calls == [("cut", "Small.osm.pbf")] * 2
+
+
+def test_overpass_when_no_extract_covers_the_box(box_site, monkeypatch):
+    cfg, _, tmp = box_site
+    cfg["sites"]["b"]["bbox"] = [20.0, 0.0, 20.1, 0.1]
+    monkeypatch.setattr(osm, "held_extract", lambda cfg, bbox: None)
+    monkeypatch.setattr(osm, "config_routes", lambda s: [], raising=False)
+    monkeypatch.setattr(
+        osm, "fetch_overpass", lambda *a, **k: (SPEC["endpoints"][1], "query")
+    )
+    assert osm.fetch_box("b", cfg, tmp / "b.osm.pbf", INDEX) == (
+        "overpass:overpass.kumi.systems"
+    )
+
+
+def test_a_clear_error_when_nothing_answers(box_site, monkeypatch):
+    cfg, _, tmp = box_site
+    monkeypatch.setattr(osm, "held_extract", lambda cfg, bbox: None)
+
+    def broken(url, dest, **kw):
+        raise DownloadError("HTTP 503")
+
+    monkeypatch.setattr(osm, "download", broken)
+
+    def no_overpass(*a, **k):
+        raise osm.OverpassFailed("all down")
+
+    monkeypatch.setattr(osm, "fetch_overpass", no_overpass)
+    with pytest.raises(osm.NoMapSource, match="No map source answered for this area"):
+        osm.fetch_box("b", cfg, tmp / "b.osm.pbf", INDEX)
+
+
+def test_overpass_stops_starting_endpoints_after_its_budget(tmp_path):
+    fetch, calls = fake_fetch([DownloadError("HTTP 504")] * 3)
+    spec = {**SPEC, "budget_s": -1}
+    with pytest.raises(osm.OverpassFailed, match="out of time"):
+        osm.fetch_overpass(BBOX, tmp_path / "b.osm.pbf", spec, [], fetch=fetch)
+    assert calls == []

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import time
 from pathlib import Path
@@ -26,8 +27,11 @@ from typing import Any
 
 import osmium
 import requests
+import shapely
+import yaml
 
 from src.ingest.common import (
+    REPO_ROOT,
     USER_AGENT,
     DownloadError,
     download,
@@ -129,14 +133,18 @@ def fetch_overpass(
     query = overpass_query(bbox, spec, routes, detail_bbox)
     xml = dest.with_name(dest.name.replace(".osm.pbf", "") + ".osm")
     problems = []
+    start = time.monotonic()
     for endpoint in spec["endpoints"]:
+        if time.monotonic() - start > spec.get("budget_s", 120):
+            problems.append(f"{endpoint}: skipped, out of time")
+            continue
         try:
             fetch(
                 endpoint,
                 xml,
                 method="POST",
                 data={"data": query},
-                timeout=spec["timeout_s"] + 30,
+                timeout=spec["timeout_s"] + 10,
                 retries=spec.get("retries", 1),
                 backoff=spec.get("backoff_s", 5.0),
             )
@@ -298,21 +306,71 @@ def cut_extract(
     return n
 
 
-def fetch_box(site: str, cfg: dict[str, Any], dest: Path) -> None:
-    """A drawn box's extract: cut from a held extract that covers it, or fetched from
-    Overpass, whichever `osm.overpass.prefer_held_extract` puts first; the other is the
-    fallback."""
+NO_SOURCE = (
+    "No map source answered for this area. Try a city centre, or again in a minute."
+)
+
+
+class NoMapSource(RuntimeError):
+    """No held extract, BBBike city or Overpass server could give the box's OSM data."""
+
+
+def bbbike_cities(path: Path | None = None) -> dict[str, Any]:
+    """configs/bbbike_cities.yaml (src/sites/bbbike_index.py): url_template and cities."""
+    path = path or REPO_ROOT / "configs" / "bbbike_cities.yaml"
+    if not path.exists():
+        return {"cities": []}
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def bbbike_city(bbox, index: dict[str, Any]) -> dict[str, Any] | None:
+    """The smallest BBBike city whose boundary contains bbox, else None."""
+    box = shapely.box(*bbox)
+    found = []
+    for city in index.get("cities", []):
+        if not covers(city["bbox"], bbox):
+            continue
+        shape = shapely.MultiPolygon([shapely.Polygon(r) for r in city["poly"]])
+        if shape.contains(box):
+            found.append((shape.area, city["name"], city))
+    return min(found, key=lambda t: t[:2])[2] if found else None
+
+
+def bbbike_extract(
+    cfg: dict[str, Any], city: dict[str, Any], index, fetch=None
+) -> Path:
+    """The city's extract in the shared cache (data/raw/osm/bbbike_cache/), fetched once."""
+    cache = raw_dir(cfg, SOURCE) / cfg["osm"].get("bbbike_cache", "bbbike_cache")
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"{city['name']}.osm.pbf"
+    if not path.exists():
+        url = index["url_template"].format(name=city["name"])
+        (fetch or download)(url, path, timeout=600, retries=2, backoff=5.0)
+        record(cache, path, url, license="ODbL-1.0 (extract by BBBike.org)")
+    return path
+
+
+def fetch_box(
+    site: str, cfg: dict[str, Any], dest: Path, index: dict[str, Any] | None = None
+) -> str:
+    """A drawn box's extract, from the first source that has it; returns the source.
+
+    In order: a held extract that covers the box (`held:<file>`); the BBBike city whose
+    boundary contains it, downloaded once to a shared cache (`bbbike:<city>`); Overpass,
+    trying each endpoint (`overpass:<host>`). Raises NoMapSource when none answers.
+    """
     from src.features.osm_tables import config_routes, simulation_settings
 
     out = raw_dir(cfg, SOURCE)
     s, spec = cfg["sites"][site], cfg["osm"]["overpass"]
     bbox, detail = s["bbox"], s.get("osm_detail_bbox")
-    held = held_extract(cfg, bbox)
+    index = bbbike_cities() if index is None else index
 
-    def cut() -> None:
+    def cut(src: Path, source: str) -> str:
         t = time.perf_counter()
         n = cut_extract(
-            held,
+            src,
             bbox,
             dest,
             detail,
@@ -320,32 +378,50 @@ def fetch_box(site: str, cfg: dict[str, Any], dest: Path) -> None:
             selector_keys(spec["selectors"]),
         )
         log.info(
-            "cut %d objects from %s in %.0f s", n, held.name, time.perf_counter() - t
+            "cut %d objects from %s in %.0f s", n, src.name, time.perf_counter() - t
         )
-        record(out, dest, f"file:{held.name}", bbox=bbox, license="ODbL-1.0")
+        record(
+            out, dest, f"file:{src.name}", bbox=bbox, source=source, license="ODbL-1.0"
+        )
+        return source
 
-    if held is not None and spec.get("prefer_held_extract", True):
-        cut()
-        return
+    problems = []
+    if held := held_extract(cfg, bbox):
+        return cut(held, f"held:{held.name}")
+    if city := bbbike_city(bbox, index):
+        try:
+            return cut(bbbike_extract(cfg, city, index), f"bbbike:{city['name']}")
+        except (DownloadError, RuntimeError, OSError) as e:
+            log.warning("BBBike %s failed: %s", city["name"], e)
+            problems.append(f"BBBike {city['name']}: {e}")
     try:
         endpoint, query = fetch_overpass(
             bbox, dest, spec, config_routes(simulation_settings()), detail
         )
-    except OverpassFailed:
-        if held is None:
-            raise
-        log.warning("Overpass failed: cutting %s from %s", dest.name, held.name)
-        cut()
-        return
+    except OverpassFailed as e:
+        problems.append(str(e))
+        log.error("no map source for %s: %s", site, "; ".join(problems))
+        raise NoMapSource(NO_SOURCE) from e
+    source = f"overpass:{endpoint.split('/')[2]}"
     record(
         out,
         dest,
         endpoint,
         bbox=bbox,
         detail_bbox=detail,
+        source=source,
         query_sha256=hashlib.sha256(query.encode()).hexdigest(),
         license="ODbL-1.0",
     )
+    return source
+
+
+def box_source(cfg: dict[str, Any], site: str) -> str | None:
+    """The source fetch_box recorded for the site's extract."""
+    manifest = raw_dir(cfg, SOURCE) / "MANIFEST.json"
+    if not manifest.exists():
+        return None
+    return json.loads(manifest.read_text()).get(f"{site}.osm.pbf", {}).get("source")
 
 
 def run(site: str, refresh: bool = False, cfg: dict[str, Any] | None = None) -> Path:

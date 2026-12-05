@@ -129,7 +129,7 @@ def test_a_failed_stage_stops_the_build_with_a_message(site_dir, lookup):
 def test_overpass_failure_reads_as_a_sentence(site_dir, lookup):
     from src.ingest.osm import OverpassFailed
 
-    with pytest.raises(b.BuildFailed, match="try again in a minute"):
+    with pytest.raises(b.BuildFailed, match="No map source answered"):
         b.build_site(
             NEU,
             lookup=lookup,

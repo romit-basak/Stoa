@@ -187,6 +187,8 @@ osm:
     # BBBike has no Boston extract; CambridgeMa (lat 42.18-42.59, lon -71.30 to -70.82) covers NEU.
     neu_boston: https://download.bbbike.org/osm/bbbike/CambridgeMa/CambridgeMa.osm.pbf
     nyc: https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf
+  # Shared cache of BBBike city extracts for drawn boxes, under data/raw/osm/.
+  bbbike_cache: bbbike_cache
   # Sites drawn as a box (src/sites) set their extract to `overpass`: one query for the box
   # plus its metric buffer, written as .osm.pbf (src/ingest/osm.py). Endpoints are tried in
   # order. The selectors cover what the extract (src/features/osm_extract.py), the serving
@@ -194,19 +196,23 @@ osm:
   # green space, transit and entrances; route relations for the forecast's lines are added
   # without their members.
   overpass:
+    # Overpass is the last source for a box (src/ingest/osm.py, fetch_box): a held extract
+    # that covers it comes first, then the BBBike city whose boundary contains it
+    # (configs/bbbike_cities.yaml), downloaded once to data/raw/osm/bbbike_cache/.
+    # overpass-api.de allows light use (one query per drawn box is well inside it). Kumi
+    # Systems' instance is now run by Private.coffee, which offers it free for any project;
+    # both names reach the same servers, so they fail together.
     endpoints:
       - https://overpass-api.de/api/interpreter
       - https://overpass.kumi.systems/api/interpreter
-    timeout_s: 90
+      - https://overpass.private.coffee/api/interpreter
+    timeout_s: 40
     maxsize_bytes: 1073741824
-    # Each endpoint gets one more try after a busy answer (429, 5xx), then the next one.
+    # Each endpoint gets one more try after a busy answer (429, 5xx), then the next one;
+    # no endpoint is started after budget_s seconds.
     retries: 1
-    backoff_s: 5
-    # A box inside an extract already held (a configured site's, or one saved under
-    # data/raw/osm/fallback/) is cut from it first: about 15 s for an 85 MB city extract,
-    # against 40 to 110 s from a busy public Overpass server. Overpass is then the fallback,
-    # and the only source for boxes no held extract covers.
-    prefer_held_extract: true
+    backoff_s: 3
+    budget_s: 120
     # Over the whole bbox: the network (metrics need all of it), transit (distances up to
     # built_form.max_distance_m) and green space (distances likewise).
     selectors:

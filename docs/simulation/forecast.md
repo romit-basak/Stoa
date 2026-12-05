@@ -15,7 +15,7 @@ Code: `src/simulation/forecast.py` (the method) and `src/simulation/forecast_run
    - walk and bike: graph nodes about 1 km (walk) or 1.5 km (bike) along the network from the nearest gate, equal shares.
 
    The shares must add up to 1. If the user gives only part ("30% by train"), the rest has to be asked for, not guessed (core rule 3).
-3. **To where:** each access point's walkers go to the nearest confirmed gate, over up to 10 noisy shortest paths, with shorter paths favoured.
+3. **To where:** each access point's walkers go to the nearest confirmed gate, over up to 10 noisy shortest paths, with shorter paths favoured. A gate confirmed with a role is used on arrival (`entry`), on departure (`exit`) or both; arrivals route to the entry gates and departures from the exit gates, and a gate with no role is used both ways.
 4. **When:** arrivals at the gates follow a curve between gates opening and the start, rising towards the start, with 10% arriving in the 30 minutes after it. Departures follow a curve over the hour after the end, most in the first 15 minutes. A segment further out is passed earlier on the way in and later on the way out, at 1.3 m/s.
 5. **On top of what:** with `--model-uri`, the flow model's prediction for the same segments and hours, with every event flag off, so the event crowd isn't counted twice.
 
@@ -34,7 +34,7 @@ The access-point weights, catchment radii, walking ring, speed, and the arrival 
 `spec.json` is a stored `EventSpec` with the venue and gates confirmed. The walkers route on the spec's site's own graph (`forecast.routing_edges`). Outputs go to `data/simulation/forecast/<spec name>/`:
 - `blocks.parquet`: walkers per segment and 5-minute block, to and from the venue;
 - `hourly.parquet`: event walkers per segment and hour, plus the background and its 80% range;
-- `routes.parquet`: each route's access point, length and walkers;
+- `routes.parquet`: each route's phase (arrival or departure), access point, length, walkers and segments in order;
 - `access.csv`: each access point's mode and share of the crowd;
 - `meta.json`: the spec, the model and the assumptions.
 
@@ -279,6 +279,14 @@ Outputs: `data/simulation/forecast_validation/<venue>/frozen_<train access>_<rad
 python -m src.simulation.forecast_validate --model-uri <rich variant folder> --shares frozen --venue mcg [--train-access by_line]
 python -m src.simulation.forecast_validate --model-uri <rich variant folder> --shares frozen --venue marvel [--sensor-radius 1000] [--train-access distance|by_line]
 ```
+
+## In the API: the planner's tool and the Explore map (5 December 2026)
+
+`run_walkers` and `POST /agent/sessions/{sid}/walkers` run this on the scenario's confirmed event (`src/agents/forecast_walkers.py`). Since 5 December:
+- **Any site.** The walkers route on the served site's own graph. Before, the API loaded Melbourne's routing graph whatever the site (`SiteLayers.area` called `load_graph` without the site).
+- **On, unvalidated.** `walkers.enabled` is true for the Explore demo and `validated` stays false: the check above used settings the tool doesn't run. Every walker bundle says so in plain words: a narrow pass at Marvel Stadium (0.397 against 0.416), weak at the MCG, where the walkers sent 11% to 15% of the river-path crowd, scenic routes missed, and no place outside Melbourne checked.
+- **Animation.** The forecast keeps each route's segments and nodes, and how many walkers set off on it in each 5-minute block (an arrival leaves its access point length / speed before it reaches the gate; a departure leaves the gate on the departure curve). Blocks start early enough for the longest route. `GET .../bundles/{bid}/animation` turns them into WGS84 lines, per-block starts and per-segment walkers ([explore_api.md](../api/explore_api.md)). Each phase's starts add up to the crowd, and each segment's blocks add up to its walker total.
+- **Local knowledge.** A confirmed adjustment whose conditions hold at a phase's busiest hour (the hour by which half of that phase's walkers have passed the gates) multiplies its segments' route cost by 1 / its effect in that phase: a "fewer" statement makes them costlier, a "more" statement cheaper, and the routes' shares favour the lower cost. The effect is the same fixed level the flow model's figures use. Turning it into a route cost is an assumption, and the bundle's caveats say so; the background isn't adjusted.
 
 ## Limits
 

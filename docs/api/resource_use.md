@@ -101,9 +101,25 @@ In the image (`ENV`; the deploy replaces the service's variables with the thread
 - `NUMBA_THREADING_LAYER=omp`, so the image fails at startup if numba can't use OpenMP;
 - `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` equal to `--cpu`. Whether Python inside Cloud Run sees the allocated vCPUs or the host's cores as `os.cpu_count()` wasn't checked; if it sees the host's, numba and LightGBM start more threads than there are vCPUs and slow each other down.
 
+## On Cloud Run (5 December 2026)
+
+Measured on the live service (`stoa-api`, revision `stoa-api-00046-quv`, release `rich-v4_portable-v3_te219fd26`; 4 vCPU, 8 GiB, the settings below) from a laptop on the US east coast, between 02:01 and 02:12 UTC. A `/health` round trip took 0.12 s, so the times are nearly all server time. Each precomputed call was made 20 times in a row on one warm instance; a closure was made twice, each on a new sensor segment in a new session, then the same run repeated. The request logs give the same server latency (about 4.5 s for the 100-segment `/predict`).
+
+| Endpoint | Median (s) | p95 (s) | Max (s) | Laptop, 2 threads: median / p95 (s) |
+|---|---|---|---|---|
+| `/predict`, 1 segment x 168 h | 2.97 | 3.34 | 3.49 | 0.55 / 0.61 |
+| `/predict`, 100 segments x 168 h | 4.64 | 4.91 | 5.01 | 1.06 / 1.24 |
+| `/run`, 50 segments x 7 h, no edits | 3.07 | 3.56 | 3.63 | 0.52 / 0.67 |
+| Closure, then `/run` (recompute) | 197 and 208 (2 calls) | | | 126 / 178 |
+| The same run again (edit cache) | 10.0 and 11.4 | | | 2.9 / 3.2 |
+
+- **Precomputed calls miss the 2 s target on Cloud Run** (criterion 9): p95 3.3 to 4.9 s, about four to five times the laptop's. Where the time goes wasn't measured. Candidates to check: how many vCPUs the container actually gets for LightGBM's threads, the sandbox's overhead, and the feature build per request. A profile on a deployed revision would tell them apart.
+- **A closure took 3.3 to 3.5 minutes**, within the service's 900 s timeout and inside the 2 to 4 minutes assumed for Cloud Run. The image's numba cache is built for a generic CPU (above); no compile was needed, but the code runs without host-specific instructions.
+- The build's own warm-up on the GitHub runner took 88.5 s for a closure and 71.9 s for an entrance (the deploy log).
+
 ## What wasn't measured
 
-- Cloud Run itself: the 1.5 to 2 factor is an assumption. Measure one closure on the deployed revision (the API logs "network edit: ..." with each radius's time) and correct the table.
+- Cloud Run under concurrent requests, and a cold start's first request (the instance was warm for every call above).
 - Thread caps on macOS limit thread counts only; the runs couldn't be pinned to cores or kept apart from other jobs (see "How it was measured").
 - The 1-thread and 4-thread heavy rows have 1 and 2 calls, not 5, to fit the time available; the light rows have 5.
 - The LLM (`/messages`), which calls Vertex AI and was off.

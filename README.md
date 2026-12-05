@@ -419,7 +419,7 @@ What this shows:
 - **The model beats both baselines** by 13 to 16% (Space Syntax) and about 20% (betweenness), so every run clears the 10% gate the team set on 16 November. Resampling the 49 spatial groups puts each seed's gain over Space Syntax at roughly 5 to 25% (95% range). The original 15% target sits inside that uncertainty: one seed passes it and two don't ([docs/models/accuracy_target.md](docs/models/accuracy_target.md)).
 - **Most of the remaining error is each sensor's overall level**, not its daily and weekly pattern. Calibrating on four weeks of a sensor's counts cuts log MAE from 0.865 to 0.603, and rank correlation rises from 0.53 to 0.95. That's the plan in CLAUDE.md ("Generalization"): the general model learns the pattern, and local counts set the volume. A single site-wide scale doesn't help in Melbourne (the calibration curve chart), because the model already trained there and has no city-wide offset to remove.
 - **Unfamiliar precincts.** The rich model holds up on the holdout precincts (0.881 against 0.865 on the folds). The portable model drops to 1.067, so features only Melbourne has carry part of that transfer.
-- The intervals hit 78% coverage on the folds. On the holdout precincts they're too narrow: 64% for rich and 60% for portable (`coverage80_holdout`), which is the cost of moving to a new area.
+- The intervals hit 78% coverage on the folds. On the holdout precincts they're too narrow: the current champions' intervals hold 0.658 (rich v4) and 0.590 (portable v3) of hours (`coverage80_holdout`, [docs/models/holdout_precincts.md](docs/models/holdout_precincts.md)), which is the cost of moving to a new area.
 
 ![Candidates, baselines and the bias check behind the selection](docs/models/figures/model_comparison_rich.png)
 
@@ -445,9 +445,11 @@ The portable model, trained only on Melbourne, was scored on NYC DOT's bi-annual
 - **It compresses New York's range.** Midtown's busiest blocks come out 6 to 12 times too low and quiet outer-borough streets 4 to 6 times too high. Midtown's volumes per sidewalk are close to Melbourne's busiest sensors, so the model isn't extrapolating; its features don't pick out those blocks as busy. One city-wide scale can't fix that spread.
 - **So the write-up can't claim the model works in other cities as it stands** (CLAUDE.md, core rule 10). What it supports: a learned model transfers its ranking of streets better than Space Syntax, and absolute volumes in a new city need more than a few counts.
 
-### The registered model
+### The first registered models (v1)
 
-The models in the registry come from the first `stoa_train` run on the team's GCP VM, on 16 November 2026: run `ci__20261116T005046`, data version `961075e6`, code `607c7b1`, with `tune` on. All six gate checks passed, and both variants were registered as `stoa-flow-rich` v1 and `stoa-flow-portable` v1, alias `champion`. The team got the "model registered" email at 03:58 UTC.
+This section and the next are history: the models that serve now are rich v4 and portable v3 ([The current champions](#the-current-champions)).
+
+The first models in the registry came from the first `stoa_train` run on the team's GCP VM, on 16 November 2026: run `ci__20261116T005046`, data version `961075e6`, code `607c7b1`, with `tune` on. All six gate checks passed, and both variants were registered as `stoa-flow-rich` v1 and `stoa-flow-portable` v1, alias `champion`. The team got the "model registered" email at 03:58 UTC.
 
 | | Rich | Portable |
 |---|---|---|
@@ -504,10 +506,36 @@ The second `stoa_train` run on the VM, `ci__20261116T043438` (16 November 2026, 
 | Worst slice (quiet sensors), times overall WAPE (gate: 2.25) | 1.64 | 1.65 |
 | WAPE calibrated to 28 days of each sensor's counts | 0.424 | 0.419 |
 
-- **v2 is essentially v1, scored on a harder test.** Both final models are fitted on every fold sensor, with the same data and the same parameters (rich LightGBM's are the 12 November values, which v1's search also picked; portable's come from v1's search). Their holdout-precinct scores match to three decimals (0.878 and 1.017). The buffer changes only the folds that score them: dropping each test sensor's neighbours from training raises the model's fold error a little (rich 0.874 to 0.877) and Space Syntax's a lot (0.980 to 1.024). The gain over Space Syntax goes from 10.8% to 14.3% (rich) and from 10.3% to 13.3% (portable). A check on raw log MAE across two fold plans can't see that. Comparing each model's gain over the Space Syntax run scored on its own folds would. Moving `champion` to v2 by hand, or changing the check to use gains, is for the team to decide. Until then v1 serves.
+- **v2 is essentially v1, scored on a harder test.** Both final models are fitted on every fold sensor, with the same data and the same parameters (rich LightGBM's are the 12 November values, which v1's search also picked; portable's come from v1's search). Their holdout-precinct scores match to three decimals (0.878 and 1.017). The buffer changes only the folds that score them: dropping each test sensor's neighbours from training raises the model's fold error a little (rich 0.874 to 0.877) and Space Syntax's a lot (0.980 to 1.024). The gain over Space Syntax goes from 10.8% to 14.3% (rich) and from 10.3% to 13.3% (portable). A check on raw log MAE across two fold plans can't see that. Comparing each model's gain over the Space Syntax run scored on its own folds would, and since 21 November the check does that (`6eb2401`). v2 was never promoted; the next retrain replaced v1 directly.
 - **XGBoost was more accurate for rich** (0.868, which would also have beaten v1's 0.874). It was on the shortlist with LightGBM, within 3%, and LightGBM had the smaller worst slice, so selection after the bias check picked LightGBM.
 - **The intervals are too narrow in the holdout precincts.** The margins that widen the final models' intervals are fitted on the location folds. In the holdout precincts, which this code is the first to score for coverage, the intervals hold 64% (rich) and 60% (portable) of hours, not 80%. Intervals for an area unlike the training sensors should be read as too narrow.
 - **Mitigations.** Calibration cuts WAPE from 0.639 to 0.424 (rich). Weighting sensors equally lowers rich's worst slice from 1.64 to 1.52 for 1.2% more log MAE. For portable, weighting the volume tiers equally lowers it from 1.65 to 1.44 for 0.7% more log MAE, with WAPE unchanged (0.643 against 0.645). That's the cheapest trade any weighting has given so far ([docs/bias/model_bias.md](docs/bias/model_bias.md)).
+
+### The current champions
+
+Two later `stoa_train` runs on the VM, both on buffered folds with the same LightGBM parameters per variant, replaced v1:
+- **22 November 2026** (code `029a275`, the first with the champion check that compares gains over each model's own Space Syntax run). Both variants were promoted: `stoa-flow-rich` v3 and `stoa-flow-portable` v3, trained on counts to 21 November (Melbourne dates).
+- **30 November 2026** (code `9e5e456`). Rich v4 (counts to 29 November) replaced rich v3. Portable v4 didn't pass the champion check against portable v3 (log MAE 0.891 against 0.879), so it is registered as `challenger` and portable v3 stays the champion.
+
+The serving release is `rich-v4_portable-v3_t0a0bad2d`. From the two runs' MLflow metrics (rich v4 run `4d7fe217`, portable v3 run `5652ec10`):
+
+| | Rich v4 | Portable v3 |
+|---|---|---|
+| Selected | LightGBM | LightGBM |
+| log MAE, location folds | 0.881 | 0.879 |
+| Below Space Syntax (1.023) | **13.8%** (gate: 10%) | **14.0%** |
+| Below betweenness (1.090) | 19.1% | 19.3% |
+| WAPE | 0.639 | 0.634 |
+| Sensor rank correlation, uncalibrated / calibrated | 0.54 / 0.95 | 0.59 / 0.95 |
+| 80% interval coverage, location folds (gate: 0.75 to 0.85) | 0.775 | 0.779 |
+| 80% interval coverage, holdout precincts (not gated) | 0.658 | 0.590 |
+| log MAE, holdout precincts | 0.883 | 0.996 |
+| log MAE, event days / other days | 0.911 / 0.876 | 0.905 / 0.873 |
+| log MAE after the Metro Tunnel opened | 0.850 | 0.844 |
+| Worst slice (quiet sensors), times overall WAPE (gate: 2.25) | 1.72 | 1.55 |
+| WAPE calibrated to 28 days of each sensor's counts | 0.419 | 0.419 |
+
+The holdout precincts, broken down by precinct, sensor and choice of calibration sensor, are in [docs/models/holdout_precincts.md](docs/models/holdout_precincts.md). The portable model loses more there than rich (0.996 against 0.883), mostly in North Melbourne and at the UniMelb edge, and both over-predict 13 of the 14 holdout sensors.
 
 ### Hyperparameter tuning
 
@@ -594,7 +622,7 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 ### Registry, promotion and rollback
 
 `registry.py` uses the MLflow model registry, with one registered model per variant (`stoa-flow-rich`, `stoa-flow-portable`):
-- **What's registered** is the selected run's bundle (`src/models/flow/bundle.py`): the mean model, the two quantile models and the interval margins as one MLflow model. `mlflow.pyfunc.load_model("models:/stoa-flow-rich@challenger").predict(features)` returns `predicted`, `lower` and `upper` for each segment-hour, the count and bounds of the Predictions interface in CLAUDE.md. The current champions, v1, were registered by code from before the bundle and hold the mean model only, so they return `predicted` alone; v2 (`challenger`) is a bundle.
+- **What's registered** is the selected run's bundle (`src/models/flow/bundle.py`): the mean model, the two quantile models and the interval margins as one MLflow model. `mlflow.pyfunc.load_model("models:/stoa-flow-rich@champion").predict(features)` returns `predicted`, `lower` and `upper` for each segment-hour, the count and bounds of the Predictions interface in CLAUDE.md. The current champions, rich v4 and portable v3, are bundles. Only v1 of each, registered by code from before the bundle, holds the mean model alone and returns `predicted` only.
 - **Gate.** `--check` compares the latest selected run of each variant with the Space Syntax run on the same data version and fold plan. The rich variant must pass; the portable one is registered only if it passes.
 - **Promotion.** `--promote` registers a model that passed the gate and moves the `champion` alias to it, unless its `log_mae_cv` is worse than the current champion's (`gates.champion_tolerance`, 0). Then it's registered as `challenger`, the champion keeps serving, and the run's email says so. This is the automatic rollback: a worse retrain is kept for inspection but never served. A tie replaces the champion, since the new model saw newer data. If the champion was scored on another fold plan or data version, the check compares each model's `log_mae_cv` divided by its own Space Syntax baseline's, since a harder fold plan raises both.
 - **Rollback by hand.** `--rollback --variant rich` moves `champion` back to the version it replaced. Each champion records its predecessor, so rollback can be repeated one version at a time. With `--variant both`, nothing changes unless both variants can roll back.
@@ -612,7 +640,7 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 ### Where the model stands
 
 - **The gate.** The team set it at 10% below Space Syntax on 16 November 2026, down from the original 15%. On the buffered folds both variants clear it on every seed: rich 14.3% to 15.5%, portable 13.1% to 13.8%. At seed 7 both also pass the other two checks (coverage 0.782 and 0.780; worst slice 1.70 and 1.67, limit 2.25).
-- **What's registered.** `stoa-flow-rich` v1 and `stoa-flow-portable` v1 are the champions, from the first `stoa_train` run on the GCP VM (16 November 2026, [The registered model](#the-registered-model)): 10.8% and 10.3% below Space Syntax on unbuffered folds, all gate checks passed. v2 of each, from the buffered retrain the same night ([The buffered retrain](#the-buffered-retrain)), is 14.3% and 13.3% below Space Syntax and passed every gate check, but is registered as `challenger`: its raw log MAE is slightly higher than v1's, which was scored on the easier unbuffered folds. The seed study above is in the side experiment `stoa-flow-buffer`.
+- **What's registered.** `stoa-flow-rich` v4 and `stoa-flow-portable` v3 are the champions ([The current champions](#the-current-champions)): 13.8% and 14.0% below Space Syntax on buffered folds, all gate checks passed, from the retrains of 30 and 22 November 2026. They serve as release `rich-v4_portable-v3_t0a0bad2d`. Earlier versions: v1 (16 November, unbuffered folds, [The first registered models](#the-first-registered-models-v1)), v2 (the buffered retrain the same night, never promoted, [The buffered retrain](#the-buffered-retrain)), rich v3 (22 November, replaced by v4) and portable v4 (30 November, `challenger`). The seed study above is in the side experiment `stoa-flow-buffer`.
 - **Outside Melbourne.** On NYC's counts the portable model (v3) ranks streets at 0.37 (goal 0.6), better than Space Syntax (0.21), and 5 local counts barely help ([In New York](#in-new-york-the-cross-city-test)).
 - **Next for the model:** features that carry scale between cities (residential and job density, transit ridership), and calibration finer than one city-wide scale.
 

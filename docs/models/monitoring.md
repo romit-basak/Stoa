@@ -13,11 +13,13 @@ The score is compared with the same model's `log_mae_holdout`, which `select` lo
 
 Only the hours are new, so a rise means the city changed, not the test. The other 104 sensors were in training: their error on new hours would look better than it is.
 
-A backtest confirmed the measurement. Run on the champions' own data, the method gives exactly the logged values: 0.8804 for rich and 0.9959 for portable.
+A backtest confirmed the measurement. Run on the champions' own data, the method gives exactly the logged values: 0.8804 for rich v3 and 0.9959 for portable v3, the champions when it ran (29 November 2026).
 
 ## The thresholds and why
 
-The error moves from month to month even when nothing is wrong. To set the thresholds, we scored the v3 champions on every 28-day window of the holdout sensors, stepped weekly from 2013 to November 2026, and divided each window by the training-time value.
+The error moves from month to month even when nothing is wrong. To set the thresholds, we scored the champions of 29 November, rich v3 and portable v3, on every 28-day window of the holdout sensors, stepped weekly from 2013 to November 2026, and divided each window by the training-time value.
+
+Rich v4 replaced rich v3 on 30 November. The thresholds are ratios to each model's own training-time value (0.8832 for rich v4), so they carry over, but the backtest wasn't rerun on v4. Rich v4 has the same parameters and features as v3 and 8 more days of counts, so the ratios should move little.
 
 ![28-day holdout log MAE over the training-time value, rich and portable](figures/decay_ratio_28d.png)
 
@@ -75,7 +77,7 @@ To show a trigger in a demo, lower `max_increase` and `min_days` and run the che
 
 ## Limits
 
-- **The first live result is months away.** The v3 champions were trained on counts up to 20 November 2026, so the first window with 21 days of new counts and weather ends in mid-December. That falls in the summer break, and every 28-day window touches it until one starts on 1 February, so the first window that can trigger a retrain ends around 1 March 2027.
+- **The first live result is months away.** The current champions were trained on counts up to 29 November 2026 (rich v4) and 21 November 2026 (portable v3), so the first windows with 21 days of new counts and weather end in mid to late December. That falls in the summer break, and every 28-day window touches it until one starts on 1 February, so the first window that can trigger a retrain ends around 1 March 2027.
 - **The backtest overlaps training time.** The champion trained on the other sensors over the same years. Truly new months may drift more, so treat +20% as a lower bound and recheck it after a few live months.
 - **The sensor set has changed over time.** The full set of 14 holdout sensors has existed only since April 2025 (sensor 180), and the training-time value pools 2013–2026. If sensors are added or lost, the ratio's centre moves.
 - **Two weeks in a row was a review decision, not backtested.** Because of it, a real shift is acted on a week later.

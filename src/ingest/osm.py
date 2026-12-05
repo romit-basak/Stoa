@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -202,22 +203,47 @@ def held_extract(cfg: dict[str, Any], bbox) -> Path | None:
     return None
 
 
-def cut_extract(src: Path, bbox, dest: Path) -> int:
+SELECTOR_KEY = re.compile(r'\[\s*"?([^\]"~=!]+)')
+
+
+def selector_keys(selectors: list[str]) -> set[str]:
+    """The tag keys Overpass selectors test ('nwr[landuse~"..."]' -> landuse)."""
+    return {m.group(1).strip() for sel in selectors for m in SELECTOR_KEY.finditer(sel)}
+
+
+def cut_extract(
+    src: Path,
+    bbox,
+    dest: Path,
+    detail_bbox=None,
+    detail_keys: set[str] | frozenset = frozenset(),
+    network_keys: set[str] | frozenset = frozenset(),
+) -> int:
     """Copy from src the tagged nodes and the ways with a node in bbox, and the relations
     with a member among them, plus every node and way they reference. Returns the objects
-    selected. Untagged nodes never reach Python (only their locations), which keeps a pass
-    over a city extract short."""
-    lon_min, lat_min, lon_max, lat_max = bbox
+    written.
 
-    def inside(loc) -> bool:
-        return (
-            loc.valid()
-            and lon_min <= loc.lon <= lon_max
-            and lat_min <= loc.lat <= lat_max
-        )
+    As with Overpass's detail selectors, an object tagged only with detail keys (a building,
+    a shop) is kept only within detail_bbox when one is given. Untagged nodes never reach
+    Python (only their locations), which keeps a pass over a city extract short."""
+
+    def within(b):
+        def test(loc) -> bool:
+            return loc.valid() and b[0] <= loc.lon <= b[2] and b[1] <= loc.lat <= b[3]
+
+        return test
+
+    inside = within(bbox)
+    near = within(detail_bbox) if detail_bbox else inside
+
+    def detail_only(tags) -> bool:
+        keys = {t.k for t in tags}
+        return bool(keys & detail_keys) and not keys & network_keys
 
     nodes: set[int] = set()
+    near_nodes: set[int] = set()
     ways: set[int] = set()
+    near_ways: set[int] = set()
     tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.unlink(missing_ok=True)
     n = 0
@@ -234,20 +260,36 @@ def cut_extract(src: Path, bbox, dest: Path) -> int:
         overwrite=True,
         remove_tags=False,
     ) as writer:
+        # Most of a city extract lies outside the box, so the bbox test comes first and
+        # the tag test only for what passes it.
         for obj in objects:
             if obj.is_node():
-                keep = inside(obj.location)
-                if keep:
-                    nodes.add(obj.id)
+                if not inside(obj.location):
+                    continue
+                nodes.add(obj.id)
+                is_near = near(obj.location)
+                if is_near:
+                    near_nodes.add(obj.id)
+                keep = is_near or not detail_only(obj.tags)
             elif obj.is_way():
-                keep = any(inside(nd.location) for nd in obj.nodes)
-                if keep:
-                    ways.add(obj.id)
+                if not any(inside(nd.location) for nd in obj.nodes):
+                    continue
+                ways.add(obj.id)
+                is_near = any(near(nd.location) for nd in obj.nodes)
+                if is_near:
+                    near_ways.add(obj.id)
+                # An untagged way is written only if a relation needs it (back reference).
+                keep = bool(obj.tags) and (is_near or not detail_only(obj.tags))
             else:
-                keep = any(
-                    (m.type == "w" and m.ref in ways)
-                    or (m.type == "n" and m.ref in nodes)
-                    for m in obj.members
+                members = [(m.type, m.ref) for m in obj.members]
+                if not any(
+                    (t == "w" and r in ways) or (t == "n" and r in nodes)
+                    for t, r in members
+                ):
+                    continue
+                keep = not detail_only(obj.tags) or any(
+                    (t == "w" and r in near_ways) or (t == "n" and r in near_nodes)
+                    for t, r in members
                 )
             if keep:
                 writer.add(obj)
@@ -269,7 +311,14 @@ def fetch_box(site: str, cfg: dict[str, Any], dest: Path) -> None:
 
     def cut() -> None:
         t = time.perf_counter()
-        n = cut_extract(held, bbox, dest)
+        n = cut_extract(
+            held,
+            bbox,
+            dest,
+            detail,
+            selector_keys(spec.get("detail_selectors", [])),
+            selector_keys(spec["selectors"]),
+        )
         log.info(
             "cut %d objects from %s in %.0f s", n, held.name, time.perf_counter() - t
         )

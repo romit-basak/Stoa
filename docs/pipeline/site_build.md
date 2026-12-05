@@ -9,6 +9,34 @@ Melbourne's graph and features are built by the daily `stoa_pipeline`, which als
 
 Tasks: pull OSM, DEM, WorldCover, weather, calendars and the site's extra layers (`sites.<site>.extra_ingest` in `configs/data.yaml`); run the OSM stages (extract, graph, features, shade; each skipped when nothing it reads changed); write the small tables serving reads in place of the extract (`src/features/osm_tables.py`: venue outlines, transit lines, walker destinations; [osm_features.md](../features/osm_features.md#tables-for-serving-without-the-extract)), then the gazetteer, which reads the venue outlines from them; check the segment table; version the data. A site is configured in five places, and `tests/test_site_config.py` checks they agree: `sites`, `osm.extracts`, `worldcover.tiles` and `calendars.holidays` in `configs/data.yaml`, and `sites` in `configs/features.yaml`.
 
+## Sites from a drawn box (`src/sites/`)
+
+Explore lets a visitor draw a box of at most 1 km² anywhere and get a site built from it, with no hand-edited config. `python -m src.sites.build --bbox minLon,minLat,maxLon,maxLat` (or `build_site(bbox, progress=...)` in-process) does it:
+
+1. `src/sites/derive.py` writes the site record. The id is `box-` and 8 hex characters of a hash of the box rounded to 4 decimal places, so the same box drawn again is the same site. The area is geodesic; boxes over 1 km², across the antimeridian or beyond 80 degrees of latitude are refused with a sentence saying why. The build extent is the box plus 1,700 m (the largest metric radius plus 100 m), so segments in the box get exact network metrics. The UTM zone and time zone (timezonefinder) are computed. A Nominatim reverse lookup of the box's centre (cached, at most one request a second, the project's generic client name) gives the country and subdivision for public holidays, the DEM and a short label. If the lookup fails, the site has no holidays and its record says so. The DEM is USGS 3DEP at 10 m in the US, the GA 5 m DEM in Australia and SRTM 1 arc-second elsewhere. The site is served with the portable model only.
+2. The record is written to `$STOA_SITE_DIR/<site_id>/site.yaml` (default `data/sites/`, git-ignored). `load_config()` and `load_features_config()` merge it into the five places `tests/test_site_config.py` checks, plus the site's surroundings paths. A record only adds keys, so it can't change a configured site. With no records, the configs are exactly the files.
+3. The stages run in the order of the contract's `stage` list: osm, dem, landcover, weather, calendars, extract, graph, features, shade, tables, venues, gazetteer, checks. DEM, land cover, weather and calendars run in threads while OSM is fetched. A failed DEM, land cover or weather pull is marked skipped and the column stays missing; any other failure stops the build with a message for a person. Weather is only the last 30 days of the archive, because serving predicts from the Open-Meteo forecast. `venues` calls `src.features.osm_tables.detect_venues(site)` once it exists.
+4. `site.yaml` holds the record with its metering (area, segments in the box, build seconds); `build.json` holds the stages and their seconds. The layers go where any site's go.
+
+For OSM, a held extract that covers the build extent (a configured site's pinned extract, or a BBBike city extract saved in `data/raw/osm/fallback/`) is cut first, in one pass in which untagged nodes never reach Python, then a pass for the nodes and ways they reference. Otherwise one Overpass query fetches what the stages read, with a fallback endpoint. Both keep buildings and POIs only within 500 m of the box (`osm.overpass.detail_m`): POIs count within 400 m along the network and buildings within 25 m. The one approximation is shade from towers more than 500 m away at a sun under 10 degrees. Everything is written as `.osm.pbf`, so every reader stays the same.
+
+Overpass against BBBike, NEU box, 5 December 2026: the same box built from Overpass and from the BBBike CambridgeMa extract gave the same 2,182 in-box segments, with the same ids and geometry. Over the whole build extent, 4 of about 27,900 segments differed: OSM edits made between the BBBike snapshot (28 November) and the live Overpass data. In-box metrics agree to a median relative difference of 0.03%. Angular choice at 1,600 m differs by more than 1% on 252 segments, since the edits change routes through them.
+
+Times measured on 5 December 2026 (laptop, 10 cores, numba kernels cached; OSM cut from BBBike city extracts held in `fallback/`, because the public Overpass servers were overloaded or broken that day):
+
+| Stage (seconds) | NEU Boston | Paris, 4th arrondissement | Shibuya, Tokyo |
+|---|---|---|---|
+| osm | 11.0 | 34.1 | 14.5 |
+| dem, landcover, weather, calendars (in parallel with osm) | 1.2, 1.3, 0.9, 0.1 | 15.1, 1.2, 0.9, 0.1 | 14.5, 1.2, 0.9, 0.1 |
+| extract, graph | 2.5, 1.8 | 7.4, 6.8 | 2.1, 1.2 |
+| features | 20.1 | 85.9 | 10.6 |
+| shade | 2.3 | 6.6 | 5.2 |
+| tables, gazetteer, checks | 0.7, 0.4, 0.8 | 1.4, 0.4, 0.9 | 0.6, 0.2, 0.8 |
+| **Total** | **39.5** | **143.5** | **35.2** |
+| Segments in the box / in the build | 2,182 / 27,936 | 4,227 / 56,404 | 2,694 / 19,676 |
+
+All segment checks pass. Paris's time is mostly angular choice at 1,600 m over the dense buffer. The NEU box fetched from Overpass took 108 s for the osm stage alone (one 504 and a retry), so a box no held extract covers depends on how busy the public servers are.
+
 ## Segment checks (`src/pipeline/validate_segments.py`)
 
 Errors fail the task, so a broken table is never versioned: the columns and types in `src/features/schema.py`; unique `segment_id`; betweenness and reach present for every segment in the metric graph; reach that never shrinks as the radius grows; lengths, coverage, counts and distances in range. A warning: under 80% of segment length in the main connected network. The report is `data/processed/validation/<site>/segments_validation.json`.

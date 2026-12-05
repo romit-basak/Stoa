@@ -183,3 +183,21 @@ def test_extract_without_a_header_box(tmp_path):
     pbf = tmp_path / "region.osm.pbf"
     osm.xml_to_pbf(xml, pbf)
     assert osm.extract_box(pbf) is None
+
+
+def test_cut_keeps_buildings_and_pois_only_near_the_box(tmp_path):
+    xml = tmp_path / "region.osm"
+    xml.write_text(MULTI)
+    region = tmp_path / "region.osm.pbf"
+    osm.xml_to_pbf(xml, region)
+    box = tmp_path / "box.osm.pbf"
+    detail = osm.selector_keys(SPEC["detail_selectors"])
+    network = osm.selector_keys(SPEC["selectors"])
+    assert "building" in detail and "highway" in network
+    # The whole region is in bbox, but only the path's corner is in the detail box.
+    osm.cut_extract(
+        region, BBOX, box, (2.0005, 48.0005, 2.0025, 48.0025), detail, network
+    )
+    got = {(o.type_str(), o.id) for o in osmium.FileProcessor(str(box))}
+    assert {("w", 10), ("n", 7), ("r", 20)} <= got
+    assert not {("w", 11), ("w", 12), ("r", 19)} & got

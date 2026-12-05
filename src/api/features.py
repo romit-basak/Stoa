@@ -27,6 +27,7 @@ portable model only, and its predictions are an unvalidated transfer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from src.api import event_inputs as ei
+from src.api.timing import stage
 from src.features import counts_hourly as ch
 from src.features import training_frame as tf
 from src.features.common import load_features_config
@@ -153,6 +156,57 @@ class SiteTables:
     calendar_covers: dict[str, tuple[str, str]] = field(default_factory=dict)
     variants: tuple[str, ...] = VARIANTS
 
+    # Read once per instance, on first use. Not dataclass fields, so the scenario engine's
+    # edited copies (src/scenarios/closures.py), which point fcfg at their own venue
+    # distances, read theirs instead of inheriting these.
+    @cached_property
+    def events(self) -> ei.EventInputs | None:
+        """event_inputs.event_inputs for this site: the event log expanded to venue hours
+        and days, and the venue distances. Rebuilding them took most of a request's time."""
+        return ei.event_inputs(self.site, self.data_cfg, self.fcfg)
+
+    @cached_property
+    def _shade_by_segment(
+        self,
+    ) -> tuple[pd.DataFrame, dict[str, tuple[int, int]]] | None:
+        """The shade table sorted by segment, and each segment's (start, stop) rows in it."""
+        if self.shade is None:
+            return None
+        table = self.shade.sort_values("segment_id", kind="stable").reset_index(
+            drop=True
+        )
+        seg = table["segment_id"].to_numpy(dtype=object)
+        starts = np.flatnonzero(np.r_[True, seg[1:] != seg[:-1]])
+        stops = np.r_[starts[1:], len(seg)]
+        return table, dict(zip(seg[starts], zip(starts.tolist(), stops.tolist())))
+
+    def shade_rows(self, segment: pd.Series) -> pd.DataFrame | None:
+        """The shade table's rows for these segments: what shade_columns keeps of the whole
+        table (1.7 million rows for Melbourne), found by position instead of a scan."""
+        if self._shade_by_segment is None:
+            return None
+        table, spans = self._shade_by_segment
+        parts = [np.arange(*spans[s]) for s in segment.dropna().unique() if s in spans]
+        pos = np.concatenate(parts) if parts else np.empty(0, dtype=np.int64)
+        return table.iloc[pos].reset_index(drop=True)
+
+    @cached_property
+    def _columns(self) -> dict[str, tuple[list[str], list[str]]]:
+        # training_frame's column lists re-read the configs on every call.
+        return {
+            v: (
+                tf.row_features(v) + tf.derived_features(v),
+                tf.segment_features(v),
+            )
+            for v in VARIANTS
+        }
+
+    def columns(self, variant: str) -> tuple[list[str], list[str]]:
+        """(row and derived feature columns, segment feature columns) for a variant."""
+        if variant not in self._columns:
+            raise ValueError(f"unknown variant {variant!r}: one of {VARIANTS}")
+        return self._columns[variant]
+
     @classmethod
     def load(cls, site: str | None = None) -> SiteTables:
         """The tables for `site` (default the training site, counts_hourly.site).
@@ -266,12 +320,12 @@ def build_features(
     unknown = [s for s in dict.fromkeys(segment_ids) if s not in tables.segments.index]
     if unknown:
         raise UnknownSegments(unknown)
-    rows = grid(list(segment_ids), localize(hours, tables.timezone))
-    return (
-        rows,
-        features_for_rows(tables, rows, weather, variant),
-        sources(tables, rows, weather),
-    )
+    with stage("features"):
+        rows = grid(list(segment_ids), localize(hours, tables.timezone))
+        x = features_for_rows(tables, rows, weather, variant)
+        with stage("features.sources"):
+            src = sources(tables, rows, weather)
+    return rows, x, src
 
 
 def features_for_rows(
@@ -280,37 +334,53 @@ def features_for_rows(
     """Features for rows with segment_id, ts_local and ts_utc (the parity test calls this
     with training rows)."""
     cfg = tables.fcfg["counts_hourly"]
-    time = ch.time_features(
-        rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
-    )
-    time = mask_uncovered(time, tables.calendar_covers)
-    wx = ch.weather_for_counts(rows["ts_utc"], weather, cfg["weather_interval_vars"])
+    # Time and weather depend on the hour only, so they're built once per distinct hour and
+    # repeated for each segment (a request is segments x hours).
+    codes, _ = pd.factorize(rows["ts_utc"])
+    hours = rows.iloc[np.unique(codes, return_index=True)[1]].reset_index(drop=True)
+    with stage("features.time"):
+        time = ch.time_features(
+            hours, tables.holidays, tables.school, tables.uni, tables.center, cfg
+        )
+        time = mask_uncovered(time, tables.calendar_covers)
+        time = time.iloc[codes].set_axis(rows.index)
+    with stage("features.weather"):
+        wx = ch.weather_for_counts(
+            hours["ts_utc"], weather, cfg["weather_interval_vars"]
+        )
+        wx = wx.iloc[codes].set_axis(rows.index)
     seg = rows["segment_id"]
-    steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
-    steep.index = rows.index
-    shade = tf.shade_columns(
-        seg,
-        time["sun_elevation_deg"],
-        time["sun_azimuth_deg"],
-        tables.feats,
-        table=tables.shade,
-    )
-    events = tf.event_columns(
-        rows["ts_local"], seg, tables.site, tables.data_cfg, tables.fcfg
-    )
-    table = pd.concat([time, wx, steep, shade, events], axis=1)
-
-    row_cols = tf.row_features(variant) + tf.derived_features(variant)
-    out = table[row_cols].astype("float32")
-    seg_cols = tf.segment_features(variant)
-    segs = tables.segments.reindex(seg.to_numpy())[seg_cols]
-    if "recent_station_dist_m" in segs.columns:
-        # As training_frame.design_matrix: before the Metro Tunnel opened, its stations
-        # weren't there.
-        before = ~time["post_metro_tunnel"].to_numpy(dtype=bool)
-        segs.loc[before, "recent_station_dist_m"] = tables.station_cap_m
-    segs.index = rows.index
-    return pd.concat([out, segs.astype("float32")], axis=1)
+    with stage("features.shade"):
+        steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
+        steep.index = rows.index
+        shade = tf.shade_columns(
+            seg,
+            time["sun_elevation_deg"],
+            time["sun_azimuth_deg"],
+            tables.feats,
+            table=tables.shade_rows(seg),
+        )
+    with stage("features.events"):
+        events = ei.event_columns(
+            rows["ts_local"],
+            seg,
+            tables.site,
+            tables.data_cfg,
+            tables.fcfg,
+            inputs=tables.events,
+        )
+    with stage("features.segments"):
+        table = pd.concat([time, wx, steep, shade, events], axis=1)
+        row_cols, seg_cols = tables.columns(variant)
+        out = table[row_cols].astype("float32")
+        segs = tables.segments.reindex(seg.to_numpy())[seg_cols]
+        if "recent_station_dist_m" in segs.columns:
+            # As training_frame.design_matrix: before the Metro Tunnel opened, its stations
+            # weren't there.
+            before = ~time["post_metro_tunnel"].to_numpy(dtype=bool)
+            segs.loc[before, "recent_station_dist_m"] = tables.station_cap_m
+        segs.index = rows.index
+        return pd.concat([out, segs.astype("float32")], axis=1)
 
 
 def sources(

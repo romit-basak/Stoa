@@ -127,7 +127,7 @@ def test_wiring(dag):
     # The decay check is last and only runs on data that passed validate.
     assert upstream("check_decay") == {"validate", "build_dashboard"}
     # The drift monitor also runs last, and both monitors feed the one shared trigger.
-    assert upstream("drift_decision") == {"build_dashboard"}
+    assert upstream("drift_decision") == {"validate", "build_dashboard"}
     assert upstream("request_retrain") == {"check_decay", "drift_decision"}
     assert upstream("retrain") == {"request_retrain"}
 
@@ -169,3 +169,11 @@ def test_a_task_skipped_for_missing_credentials_never_skips_the_rest(dag):
 def test_dvc_push_skips_without_credentials(dag):
     # Must match SKIP_EXIT_CODE in src/pipeline/dvc_push.py.
     assert 99 in dag.get_task("dvc_push").skip_on_exit_code
+
+
+def test_one_failure_never_silences_a_monitor_or_its_request(dag):
+    # A failed simulation or dashboard doesn't skip the monitors, as long as validate
+    # passed; a failed monitor doesn't drop the other monitor's retrain request.
+    for task_id in ("drift_decision", "check_decay"):
+        assert dag.get_task(task_id).trigger_rule == "all_done_min_one_success", task_id
+    assert dag.get_task("request_retrain").trigger_rule == "all_done"

@@ -61,6 +61,19 @@ ENTRANCE_CAVEAT = (
     "in the area it affects is kept fixed (an assumption): it changes how people spread, not "
     "how many come. Treat the changes as estimates."
 )
+PATH_CAVEAT = (
+    "An added path is a new walking segment along the line confirmed on the map, joined to "
+    "the network at its ends. Its features and the network features around it are "
+    "recomputed; its surroundings, surface and lighting are copied from the path its nearer "
+    "end joins, and its width is unknown. It adds no destination of its own. The number of "
+    "trips in the area it affects is kept fixed (an assumption): it changes how people "
+    "spread, not how many come. Treat the changes as estimates."
+)
+DETECTED_PATH_CAVEAT = (
+    "A detected path is a model candidate from aerial imagery that a planner confirmed. The "
+    "detection is not validated on the ground, and the flow model never saw detected paths "
+    "in training."
+)
 EXPLAIN_CAVEAT = (
     "These effects describe how the model arrived at its number, not what makes people walk "
     "there. Each is relative to the model's average prediction, and they multiply: the "

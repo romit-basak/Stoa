@@ -35,6 +35,18 @@ sources within the radius of the edit, on both graphs, and the counts on the who
 graph. The new segments take the features that don't depend on the network (surroundings,
 slope, shade) from the path they join, and the link takes that path's surface and lighting;
 its other tags are a footway's.
+
+Adding a path joins a line at both ends. The user draws the line on the map, or confirms a
+path that segmentation detected in aerial imagery (a model candidate, never added without
+that confirmation). Each end joins the way an entrance's point does, and an end with no open
+path within `max_link_m` is left as a dead end; a path that joins nothing at either end is
+refused. The path is one new segment (`path-<n>`) running from where its first end joins,
+along the line, to where its last end joins; segments it splits become `<segment>.p<n>a` and
+`<segment>.p<n>b`. It takes its surroundings, surface and lighting from the segment its
+nearer end joins and is tagged `highway=path`. `is_detected` stays False even for a detected
+candidate: no Melbourne training segment has it set, so the model has learned nothing for
+True. The path joins the network only at its two ends. Where it crosses a street on the way,
+it passes over it as a bridge would.
 """
 
 from __future__ import annotations
@@ -71,7 +83,7 @@ from src.features.network_metrics import (
     primal_csr,
 )
 from src.ingest.common import REPO_ROOT, load_config
-from src.scenarios.new_ids import ENTRANCE_ID, is_new_id, piece_ids
+from src.scenarios.new_ids import ENTRANCE_ID, PATH_ID, is_new_id, piece_ids
 
 PRIMAL = [
     "betweenness",
@@ -99,13 +111,18 @@ class Edit:
 
     `close` and `reopen` take segment ids. `add_entrance` takes the point the user confirmed
     on the map (`point`, [lon, lat]) and `ref`, the new link's segment id (`entrance-<n>`).
+    `add_path` takes a line of two or more points (`line`, [lon, lat] each), `ref`, the new
+    path's segment id (`path-<n>`), and `candidate_id` when the line is a detected path the
+    planner confirmed (src/models/segmentation; only kept as a label here).
     """
 
-    kind: Literal["close", "reopen", "add_entrance"]
+    kind: Literal["close", "reopen", "add_entrance", "add_path"]
     segment_ids: tuple[str, ...] = ()
     point: tuple[float, float] | None = None
     ref: str | None = None
     label: str | None = None
+    line: tuple[tuple[float, float], ...] | None = None
+    candidate_id: str | None = None
 
 
 # The link's own tags; everything else that doesn't depend on the network comes from the path
@@ -136,9 +153,19 @@ LINK_TAGS: dict[str, Any] = {
 }
 MIN_LINK_M = 1.0  # a point on the path itself still gets a link this long
 
+# An added path's own tags: a link's, as a mapped `highway=path`. `is_detected` stays False
+# even for a detected candidate: every Melbourne training row has False, so the model has
+# learned nothing from it, and True would claim knowledge it doesn't have.
+PATH_TAGS: dict[str, Any] = {**LINK_TAGS, "highway": "path"}
+
 
 class EntranceTooFar(ValueError):
     """No open walkable path near enough to join an entrance to."""
+
+
+class PathNotJoined(EntranceTooFar):
+    """An added path that doesn't join the network at either end, or whose two ends join the
+    same point."""
 
 
 @dataclass
@@ -175,7 +202,7 @@ def closed_after(edits: Sequence[Edit]) -> frozenset[str]:
             closed |= set(e.segment_ids)
         elif e.kind == "reopen":
             closed -= set(e.segment_ids)
-        elif e.kind != "add_entrance":
+        elif e.kind not in ("add_entrance", "add_path"):
             raise ValueError(f"unknown edit kind {e.kind!r}")
     return frozenset(closed)
 
@@ -195,6 +222,10 @@ class NetworkState:
         gpd.GeoDataFrame
     )  # the stored edges' columns plus kind, entrance, template, label
     nodes: gpd.GeoDataFrame  # new nodes: node_id, geometry
+    # Each added path's two ends, in the line's order: joins (the segment or piece it joins,
+    # None for a free end), split (whether it split that segment), gap_m (from the drawn end
+    # to where it joins).
+    path_ends: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def removed(self) -> frozenset[str]:
@@ -214,6 +245,10 @@ class NetworkState:
         """Each entrance's link id -> the segment it joins (a piece if it split one)."""
         links = self.added[self.added["kind"] == "link"]
         return dict(zip(links["segment_id"], links["joins"]))
+
+    def paths(self) -> dict[str, list[dict[str, Any]]]:
+        """Each added path's id -> its two ends (see `path_ends`)."""
+        return dict(self.path_ends)
 
 
 def entrance_settings(fcfg: dict[str, Any]) -> dict[str, float]:
@@ -235,11 +270,13 @@ def network_after(
 ) -> NetworkState:
     """Apply the edits in order to the stored graph's structure.
 
-    `edges` is the stored graph (site CRS). An entrance joins only an open segment that
-    `attachable` marks (the API's segments in the metric graph, so the link is in both
-    graphs), or a piece of one. Points are [lon, lat] in `point_crs` (None: already in the
-    edges' CRS). Unknown ids raise UnknownSegments; a point too far from any open path raises
-    EntranceTooFar. `tree` is an STRtree over `edges.geometry`, to reuse between calls.
+    `edges` is the stored graph (site CRS). An entrance or a path's end joins only an open
+    segment that `attachable` marks (the API's segments in the metric graph, so the new
+    segment is in both graphs), or a piece of one. Points are [lon, lat] in `point_crs` (None:
+    already in the edges' CRS). Unknown ids raise UnknownSegments; a point too far from any
+    open path raises EntranceTooFar, and a path that joins nothing, or joins one point at
+    both ends, PathNotJoined. `tree` is an STRtree over `edges.geometry`, to reuse between
+    calls.
     """
     ids = edges["segment_id"].to_numpy()
     pos = pd.Series(np.arange(len(ids)), index=ids)
@@ -249,6 +286,7 @@ def network_after(
     split: dict[str, tuple[str, str]] = {}
     new: dict[str, dict[str, Any]] = {}
     nodes: list[tuple[int, Point]] = []
+    path_ends: dict[str, list[dict[str, Any]]] = {}
 
     def leaves(s: str) -> list[str]:
         if s in split:
@@ -258,23 +296,17 @@ def network_after(
     def row(s: str) -> dict[str, Any]:
         return new[s] if s in new else edges.iloc[int(pos[s])].to_dict()
 
-    for e in edits:
-        if e.kind in ("close", "reopen"):
-            unknown = [s for s in e.segment_ids if s not in pos.index and s not in new]
-            if unknown:
-                raise UnknownSegments(unknown)
-            hit = {x for s in e.segment_ids for x in leaves(s)}
-            closed = closed | hit if e.kind == "close" else closed - hit
-            continue
-        if e.kind != "add_entrance":
-            raise ValueError(f"unknown edit kind {e.kind!r}")
-        if e.point is None or e.ref is None or not ENTRANCE_ID.match(e.ref):
-            raise ValueError("add_entrance needs a point and a ref 'entrance-<n>'")
-        if e.ref in new or e.ref in pos.index:
-            raise ValueError(f"{e.ref} is already in the network")
-        p = Point(e.point)
+    def project(pts: Sequence[tuple[float, float]]) -> list[Point]:
+        out = [Point(x) for x in pts]
         if point_crs is not None:
-            p = gpd.GeoSeries([p], crs=point_crs).to_crs(edges.crs).iloc[0]
+            out = list(gpd.GeoSeries(out, crs=point_crs).to_crs(edges.crs))
+        return out
+
+    def attach(p: Point, ref: str, label: str | None) -> dict[str, Any]:
+        """Join `p` to the network as graph.routing_graph joins an entrance: the nearest
+        node within node_snap_m, else the nearest open path within max_link_m, split at the
+        closest point. Returns where it joins (node, at, joins, split, gap_m), or {"far": d},
+        the distance to the nearest open path (None: none within reach)."""
         reach = max(settings["node_snap_m"], settings["max_link_m"])
         cands = [
             ids[i]
@@ -287,9 +319,7 @@ def network_after(
             if r["kind"] == "piece" and s not in closed and s not in split
         ]
         if not cands:
-            raise EntranceTooFar(
-                f"no open walkable path within {settings['max_link_m']:.0f} m of that point"
-            )
+            return {"far": None}
         geoms = {s: row(s)["geometry"] for s in cands}
         # The nearest node first, as graph.routing_graph joins entrances.
         ends = []
@@ -299,48 +329,94 @@ def network_after(
         dists = [(p.distance(pt), str(s), int(n), pt) for pt, n, s in ends]
         d_node, s_node, n_node, pt_node = min(dists, key=lambda t: t[:3])
         if d_node <= settings["node_snap_m"]:
-            target, end, joins = n_node, pt_node, s_node
-        else:
-            d_seg, joins = min((geoms[s].distance(p), str(s)) for s in cands)
-            if d_seg > settings["max_link_m"]:
-                raise EntranceTooFar(
-                    f"that point is {d_seg:.0f} m from the nearest open walkable path; "
-                    f"an entrance joins one within {settings['max_link_m']:.0f} m"
-                )
-            line, parent = geoms[joins], row(joins)
-            frac = line.project(p, normalized=True)
-            if frac <= 0.0 or frac >= 1.0:
-                at_u = frac <= 0.0
-                target = int(parent["u"] if at_u else parent["v"])
-                end = Point(line.coords[0] if at_u else line.coords[-1])
-            else:
-                target = -(len(nodes) + 1)
-                end = line.interpolate(frac, normalized=True)
-                nodes.append((target, end))
-                pieces = piece_ids(joins, e.ref)
-                for k, (pid, f0, f1, a, b) in enumerate(
-                    (
-                        (pieces[0], 0.0, frac, int(parent["u"]), target),
-                        (pieces[1], frac, 1.0, target, int(parent["v"])),
-                    )
-                ):
-                    g = substring(line, f0, f1, normalized=True)
-                    new[pid] = {
-                        **parent,
-                        "segment_id": pid,
-                        "u": a,
-                        "v": b,
-                        "geometry": g,
-                        "length_m": g.length,
-                        "kind": "piece",
-                        "entrance": e.ref,
-                        "template": parent.get("template") or joins,
-                        "label": e.label,
-                        "joins": None,
-                        "part": k,
-                    }
-                split[joins] = pieces
-                joins = pieces[0]
+            return {
+                "node": n_node,
+                "at": pt_node,
+                "joins": s_node,
+                "split": False,
+                "gap_m": d_node,
+            }
+        d_seg, joins = min((geoms[s].distance(p), str(s)) for s in cands)
+        if d_seg > settings["max_link_m"]:
+            return {"far": d_seg}
+        line, parent = geoms[joins], row(joins)
+        frac = line.project(p, normalized=True)
+        if frac <= 0.0 or frac >= 1.0:
+            at_u = frac <= 0.0
+            return {
+                "node": int(parent["u"] if at_u else parent["v"]),
+                "at": Point(line.coords[0] if at_u else line.coords[-1]),
+                "joins": joins,
+                "split": False,
+                "gap_m": d_seg,
+            }
+        target = -(len(nodes) + 1)
+        end = line.interpolate(frac, normalized=True)
+        nodes.append((target, end))
+        pieces = piece_ids(joins, ref)
+        for k, (pid, f0, f1, a, b) in enumerate(
+            (
+                (pieces[0], 0.0, frac, int(parent["u"]), target),
+                (pieces[1], frac, 1.0, target, int(parent["v"])),
+            )
+        ):
+            g = substring(line, f0, f1, normalized=True)
+            new[pid] = {
+                **parent,
+                "segment_id": pid,
+                "u": a,
+                "v": b,
+                "geometry": g,
+                "length_m": g.length,
+                "kind": "piece",
+                "entrance": ref,
+                "template": parent.get("template") or joins,
+                "label": label,
+                "joins": None,
+                "part": k,
+            }
+        split[joins] = pieces
+        return {
+            "node": target,
+            "at": end,
+            "joins": pieces[0],
+            "split": True,
+            "gap_m": d_seg,
+        }
+
+    def check_ref(e: Edit, pattern: Any, what: str) -> None:
+        if e.ref is None or not pattern.match(e.ref):
+            prefix = pattern.pattern.strip("^$").split("-")[0]
+            raise ValueError(f"{e.kind} needs {what} and a ref '{prefix}-<n>'")
+        if e.ref in new or e.ref in pos.index:
+            raise ValueError(f"{e.ref} is already in the network")
+
+    for e in edits:
+        if e.kind in ("close", "reopen"):
+            unknown = [s for s in e.segment_ids if s not in pos.index and s not in new]
+            if unknown:
+                raise UnknownSegments(unknown)
+            hit = {x for s in e.segment_ids for x in leaves(s)}
+            closed = closed | hit if e.kind == "close" else closed - hit
+            continue
+        if e.kind == "add_path":
+            if e.line is None or len(e.line) < 2:
+                raise ValueError("add_path needs a line of two or more points")
+            check_ref(e, PATH_ID, "a line")
+            new[e.ref] = add_path(
+                e, project(e.line), settings, attach, row, nodes, path_ends
+            )
+            continue
+        if e.kind != "add_entrance":
+            raise ValueError(f"unknown edit kind {e.kind!r}")
+        if e.point is None:
+            raise ValueError("add_entrance needs a point and a ref 'entrance-<n>'")
+        check_ref(e, ENTRANCE_ID, "a point")
+        [p] = project([e.point])
+        got = attach(p, e.ref, e.label)
+        if "far" in got:
+            raise EntranceTooFar(too_far(got["far"], settings, "an entrance"))
+        target, end, joins = got["node"], got["at"], got["joins"]
         entrance_node = -(len(nodes) + 1)
         nodes.append((entrance_node, p))
         link = LineString([p, end])
@@ -379,7 +455,91 @@ def network_after(
         geometry=[g for _, g in nodes],
         crs=edges.crs,
     )
-    return NetworkState(frozenset(closed), split, added, node_gdf)
+    return NetworkState(frozenset(closed), split, added, node_gdf, path_ends)
+
+
+def too_far(d: float | None, settings: dict[str, float], what: str) -> str:
+    """Why a point can't be joined: no open path within reach (d None), or the nearest is d m
+    away."""
+    m = settings["max_link_m"]
+    if d is None:
+        return f"no open walkable path within {m:.0f} m of that point"
+    return (
+        f"that point is {d:.0f} m from the nearest open walkable path; {what} joins one "
+        f"within {m:.0f} m"
+    )
+
+
+def add_path(
+    e: Edit,
+    pts: list[Point],
+    settings: dict[str, float],
+    attach: Any,
+    row: Any,
+    nodes: list[tuple[int, Point]],
+    path_ends: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """The row of an added path (network_after). Each end joins as an entrance's point does
+    (`attach`); an end with no open path within max_link_m is left as a free dead end on a new
+    node. The path runs from where its first end joins, along the line, to where its last end
+    joins. It takes its surroundings from the segment its nearer end joins (`template`)."""
+    if LineString(pts).length <= 0:
+        raise ValueError("an added path needs two distinct points")
+    ends = []
+    for p in (pts[0], pts[-1]):
+        got = attach(p, e.ref, e.label)
+        if "far" in got:
+            got = {"node": None, "at": p, "joins": None, "split": False, "gap_m": 0.0}
+        ends.append(got)
+    if all(x["joins"] is None for x in ends):
+        raise PathNotJoined(
+            f"neither end of that path is within {settings['max_link_m']:.0f} m of an open "
+            "walkable path; draw it so at least one end meets a path"
+        )
+    for x in ends:
+        if x["node"] is None:
+            x["node"] = -(len(nodes) + 1)
+            nodes.append((x["node"], x["at"]))
+    if ends[0]["node"] == ends[1]["node"]:
+        raise PathNotJoined(
+            "both ends of that path join the network at the same point; draw it between "
+            "two different places"
+        )
+    coords: list[tuple[float, ...]] = []
+    for c in [ends[0]["at"], *pts, ends[1]["at"]]:
+        xy = (c.x, c.y)
+        if not coords or Point(coords[-1]).distance(c) > 1e-9:
+            coords.append(xy)
+    geom = LineString(coords)
+    joined = [x for x in ends if x["joins"] is not None]
+    near = min(joined, key=lambda x: x["gap_m"])["joins"]
+    base = row(near)
+    path_ends[e.ref] = [
+        {
+            "joins": x["joins"],
+            "split": bool(x["split"]),
+            "gap_m": float(x["gap_m"]),
+        }
+        for x in ends
+    ]
+    return {
+        **base,
+        **PATH_TAGS,
+        "segment_id": e.ref,
+        "way_id": -1,
+        "k": 0,
+        "u": int(ends[0]["node"]),
+        "v": int(ends[1]["node"]),
+        "geometry": geom,
+        "length_m": max(geom.length, MIN_LINK_M),
+        "bearing_deg": axial_bearing(list(geom.coords)),
+        "kind": "path",
+        "entrance": e.ref,
+        "template": base.get("template") or near,
+        "label": e.label,
+        "joins": near,
+        "part": None,
+    }
 
 
 # --------------------------------------------------------------------------------------------
@@ -841,8 +1001,8 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         notes.append(
             f"{len(reopened)} segment(s) reopened that weren't closed: no change"
         )
-    entrances = [e for e in edits if e.kind == "add_entrance"]
-    if not closed_after(edits) and not entrances:
+    additions = [e for e in edits if e.kind in ("add_entrance", "add_path")]
+    if not closed_after(edits) and not additions:
         return EditedTables(**base, closed=frozenset(), notes=notes)
 
     t0 = time.perf_counter()
@@ -919,11 +1079,19 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         )
         steepness, shade = copied_rows(tables, state.added)
         notes.append(
-            "New segments (an entrance's link, the pieces of a path it splits) take the "
-            "features that don't depend on the network (buildings, greenery, land cover, "
-            "slope, shade) from the path they join, and the link takes its surface and "
-            "lighting; its network features are recomputed."
+            "New segments (an entrance's link, an added path, the pieces of a path either "
+            "one splits) take the features that don't depend on the network (buildings, "
+            "greenery, land cover, slope, shade) from the path they join, and a link or an "
+            "added path takes its surface and lighting; their network features are "
+            "recomputed."
         )
+        if state.path_ends:
+            notes.append(
+                "An added path is tagged as a mapped highway=path with is_detected false, "
+                "even when it is a detected candidate: no training segment is detected, so "
+                "the model has learned nothing from it. It joins the network at its two ends "
+                "only."
+            )
 
     fcfg = tables.fcfg
     if venue is not None:
@@ -942,8 +1110,8 @@ def apply_edits(tables: SiteTables, edits: Sequence[Edit]) -> EditedTables:
         )
     if state.split:
         notes.append(
-            "A segment split by an entrance keeps its row but is out of the network; its "
-            "pieces are predicted instead."
+            "A segment split by an entrance or a path's end keeps its row but is out of the "
+            "network; its pieces are predicted instead."
         )
     log.info(
         "%d closed, %d new segment(s): %d values changed on %d segments in %.1f s",

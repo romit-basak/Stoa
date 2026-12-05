@@ -399,12 +399,15 @@ def create_app(
     def agent_deps() -> agent_routes.AgentDeps:
         """The agent's runtime and map, built on first use from the loaded tables and model."""
         if state.get("agent") is None:
-            m = ready().get("rich")
+            # The site's first served variant: rich for Melbourne, portable for a site
+            # served with the portable model only (sites.<site>.serve_variants).
+            variant = state["tables"].variants[0]
+            m = ready().get(variant)
             if m is None:
-                raise HTTPException(503, "the rich model isn't loaded")
+                raise HTTPException(503, f"the {variant} model isn't loaded")
             from src.agents.runtime import FlowRuntime
 
-            runtime = FlowRuntime(state["tables"], m, "rich", state.get("weather"))
+            runtime = FlowRuntime(state["tables"], m, variant, state.get("weather"))
             state["agent"] = agent_routes.AgentDeps(
                 runtime=runtime,
                 map=agent_routes.GraphMapData(runtime),

@@ -219,3 +219,170 @@ def test_new_ids_cant_collide_with_osm_ones():
     )
     assert cl.is_new_id("entrance-3") and cl.is_new_id("12558458-1.e3b")
     assert not cl.is_new_id("12558458-1") and not cl.is_new_id("xing-1-2")
+
+
+# --------------------------------------------------------------------------------------------
+# Adding a path
+# --------------------------------------------------------------------------------------------
+
+
+def node_xy(edges, node):
+    e = edges[edges["u"] == node]
+    if len(e):
+        return e.geometry.iloc[0].coords[0]
+    return edges[edges["v"] == node].geometry.iloc[0].coords[-1]
+
+
+def along_off(edges, segment_id, frac, offset):
+    """A point `offset` metres to the side of a segment, `frac` of the way along it."""
+    line = edges.set_index("segment_id").geometry[segment_id]
+    (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
+    m = line.interpolate(frac, normalized=True)
+    dx, dy = x1 - x0, y1 - y0
+    norm = (dx**2 + dy**2) ** 0.5
+    return (m.x - dy / norm * offset, m.y + dx / norm * offset)
+
+
+def path(line, ref="path-1", **kw):
+    return cl.Edit("add_path", line=tuple(tuple(p) for p in line), ref=ref, **kw)
+
+
+def test_a_path_between_two_nodes_matches_a_full_recompute():
+    edges = grid().assign(highway="footway", is_detected=False)
+    # A diagonal shortcut across two blocks, from near node 20 to near node 40.
+    a, b = node_xy(edges, 20), node_xy(edges, 40)
+    mid = ((a[0] + b[0]) / 2 + 20, (a[1] + b[1]) / 2)
+    line = [(a[0] + 2, a[1] + 3), mid, (b[0] - 4, b[1] + 1)]
+    state, upd = check_against_full(edges, [path(line, candidate_id="seg-abc")])
+    assert state.split == {}
+    p = state.added.set_index("segment_id").loc["path-1"]
+    assert (p["u"], p["v"]) == (20, 40) and p["kind"] == "path"
+    assert p["highway"] == "path" and not p["is_detected"]
+    # From node to node through the drawn points.
+    assert p.geometry.coords[0] == pytest.approx(a) and p.geometry.coords[-1] == (
+        pytest.approx(b)
+    )
+    assert len(p.geometry.coords) == 5
+    ends = state.paths()["path-1"]
+    assert [x["split"] for x in ends] == [False, False]
+    assert ends[0]["gap_m"] == pytest.approx(13**0.5)
+    assert len(upd) > 0
+
+
+def test_a_path_that_splits_two_segments_matches_a_full_recompute():
+    edges = grid()
+    line = [along_off(edges, "s40", 0.5, 8), along_off(edges, "s100", 0.4, -6)]
+    state, _ = check_against_full(edges, [path(line, ref="path-3")])
+    assert state.split == {
+        "s40": ("s40.p3a", "s40.p3b"),
+        "s100": ("s100.p3a", "s100.p3b"),
+    }
+    p = state.added.set_index("segment_id").loc["path-3"]
+    # The nearer end (6 m off s100) gives the template.
+    assert p["template"] == "s100" and p["joins"] == "s100.p3a"
+    assert [x["joins"] for x in state.paths()["path-3"]] == ["s40.p3a", "s100.p3a"]
+    assert all(cl.is_new_id(s) for s in state.added["segment_id"])
+
+
+def test_a_path_with_one_free_end_matches_a_full_recompute():
+    edges = grid()
+    start = along_off(edges, "s40", 0.5, 12)
+    x0 = edges.total_bounds[0]
+    line = [start, (x0 - 100.0, start[1])]
+    state, _ = check_against_full(edges, [path(line)])
+    first, last = state.paths()["path-1"]
+    assert first["joins"] == "s40.p1a" and last["joins"] is None
+    # Two new nodes: where it splits s40, and its free end.
+    assert len(state.nodes) == 2
+    p = state.added.set_index("segment_id").loc["path-1"]
+    assert p["v"] < 0 and p.geometry.coords[-1] == pytest.approx(line[-1])
+
+
+def test_a_path_with_both_ends_on_one_segment_matches_a_full_recompute():
+    edges = grid()
+    line = [
+        along_off(edges, "s40", 0.25, 8),
+        along_off(edges, "s40", 0.5, 25),
+        along_off(edges, "s40", 0.75, 8),
+    ]
+    state, _ = check_against_full(edges, [path(line)])
+    # The first end splits s40; the second splits the piece it falls on.
+    assert state.split["s40"] == ("s40.p1a", "s40.p1b")
+    assert state.split["s40.p1b"] == ("s40.p1b.p1a", "s40.p1b.p1b")
+    p = state.added.set_index("segment_id").loc["path-1"]
+    assert p["template"] == "s40"
+    assert set(state.in_graph()["segment_id"]) == {
+        "s40.p1a",
+        "s40.p1b.p1a",
+        "s40.p1b.p1b",
+        "path-1",
+    }
+
+
+def test_paths_closures_and_entrances_together_match_a_full_recompute():
+    edges = grid()
+    edits = [
+        cl.Edit("close", ("s41",)),
+        path([along_off(edges, "s40", 0.5, 8), along_off(edges, "s100", 0.5, 8)]),
+        cl.Edit("add_entrance", point=midpoint_off(edges, "s70", 9), ref="entrance-2"),
+        # Closing a segment a path's end split closes its pieces.
+        cl.Edit("close", ("s100",)),
+    ]
+    state, _ = check_against_full(edges, edits)
+    assert {"s41", "s100.p1a", "s100.p1b"} <= state.closed
+    assert "path-1" in set(state.in_graph()["segment_id"])
+
+
+def test_undoing_a_path_matches_a_full_recompute_without_it():
+    from src.agents.runtime import engine_edits
+    from src.agents.scenario import Scenario
+
+    edges = grid()
+    line = [along_off(edges, "s40", 0.5, 8), along_off(edges, "s100", 0.5, 8)]
+    s = (
+        Scenario(scenario_id="scn-1", site="test")
+        .apply_edit("close", ("s41",))
+        .add_path(tuple(line), "path-1", "Courtyard path")
+        .apply_edit("close", ("s40.p1a", "s70"))
+    )
+    with_path = cl.network_after(edges, engine_edits(s.edits), SETTINGS, point_crs=None)
+    assert "s40.p1a" in with_path.closed
+    undone = s.remove_path("path-1")
+    assert [e.segment_ids for e in undone.edits] == [("s41",), ("s70",)]
+    state, _ = check_against_full(edges, engine_edits(undone.edits))
+    assert state.added.empty and state.closed == {"s41", "s70"}
+
+
+def test_a_path_that_joins_nothing_or_one_point_is_refused():
+    edges = grid()
+    x0, y0 = edges.total_bounds[:2]
+    with pytest.raises(cl.PathNotJoined, match="neither end"):
+        cl.network_after(
+            edges,
+            [path([(x0 - 200, y0 - 200), (x0 - 100, y0 - 200)])],
+            SETTINGS,
+            point_crs=None,
+        )
+    a = node_xy(edges, 40)
+    with pytest.raises(cl.PathNotJoined, match="same point"):
+        cl.network_after(
+            edges,
+            [path([(a[0] + 2, a[1]), (a[0] - 50, a[1] - 40), (a[0], a[1] + 3)])],
+            SETTINGS,
+            point_crs=None,
+        )
+    with pytest.raises(ValueError, match="path-<n>"):
+        cl.network_after(
+            edges, [path([a, (0, 0)], ref="entrance-1")], SETTINGS, point_crs=None
+        )
+
+
+def test_path_ids_are_new_ids_and_know_their_edit():
+    from src.scenarios.new_ids import made_by, owner
+
+    assert cl.piece_ids("12558458-1", "path-2") == ("12558458-1.p2a", "12558458-1.p2b")
+    assert cl.is_new_id("path-2") and cl.is_new_id("12558458-1.p2b")
+    assert made_by("s40.p1b.e2a", "path-1") and made_by("s40.p1b.e2a", "entrance-2")
+    assert not made_by("s40.p11a", "path-1") and not made_by("s40.e1a", "path-1")
+    assert owner("s40.p1b.e2a") == "entrance-2" and owner("path-4") == "path-4"
+    assert owner("s40") is None

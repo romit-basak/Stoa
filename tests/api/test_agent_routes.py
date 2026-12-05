@@ -116,6 +116,9 @@ class FakeMap:
     def venues(self):
         return [{"venue": "marvel", "name": "Marvel Stadium", "capacity": None}]
 
+    def detected_paths(self):
+        return []
+
 
 def u(value, evidence):
     return {"value": value, "source": "user_text", "evidence": evidence}

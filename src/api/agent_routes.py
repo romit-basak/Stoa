@@ -32,9 +32,10 @@ from src.agents.event_spec import (
 )
 from src.agents.fields import Source, Sourced
 from src.agents.places import ConfirmedPlace, Place, PlaceQuery
-from src.scenarios.new_ids import is_new_id
+from src.scenarios.new_ids import is_new_id, owner
 
 MAX_MAP_FEATURES = 5000
+MAX_LINE_POINTS = 500
 MAX_RUN_SEGMENTS = tools.MAX_SEGMENTS
 OSM_ID = ("node/", "way/", "relation/")
 
@@ -67,6 +68,10 @@ class MapData(Protocol):
         ...
 
     def venues(self) -> list[dict[str, Any]]: ...
+
+    def detected_paths(self) -> list[dict[str, Any]]:
+        """GeoJSON features of the site's detected path candidates; [] when it has none."""
+        ...
 
 
 @dataclass
@@ -151,15 +156,46 @@ class PlaceConfirm(_Body):
         return self
 
 
+Line = list[tuple[float, float]]
+
+
+def check_line(line: Line | None) -> Line | None:
+    """Two to MAX_LINE_POINTS [lon, lat] points, in range, not all the same."""
+    if line is None:
+        return None
+    if not 2 <= len(line) <= MAX_LINE_POINTS:
+        raise ValueError(f"a line has 2 to {MAX_LINE_POINTS} [lon, lat] points")
+    if any(not (-180 <= x <= 180 and -90 <= y <= 90) for x, y in line):
+        raise ValueError("a line's points are [lon, lat] in degrees")
+    if len(set(line)) < 2:
+        raise ValueError("a line needs two different points")
+    return line
+
+
 class Annotation(_Body):
-    kind: Literal["close", "reopen", "entrance", "gate", "parking", "rideshare", "note"]
+    kind: Literal[
+        "close", "reopen", "entrance", "path", "gate", "parking", "rideshare", "note"
+    ]
     segment_ids: list[str] | None = None
     point: tuple[float, float] | None = Field(None, description="[lon, lat]")
+    line: Line | None = Field(
+        None, description="path: the line drawn on the map, [lon, lat] points"
+    )
+    candidate_id: str | None = Field(
+        None,
+        description="path: a detected path the user picked (GET /map/detected_paths)",
+    )
     label: str | None = None
     text: str | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> Annotation:
+        check_line(self.line)
+        if self.kind == "path":
+            if (self.line is None) == (self.candidate_id is None):
+                raise ValueError("a path needs exactly one of line or candidate_id")
+        elif self.line is not None or self.candidate_id is not None:
+            raise ValueError(f"{self.kind} takes no line or candidate_id")
         if self.kind in ("close", "reopen") and not self.segment_ids:
             raise ValueError(f"{self.kind} needs segment_ids")
         if (
@@ -182,6 +218,21 @@ class CompareBody(_Body):
 class PointBody(_Body):
     point: tuple[float, float] = Field(description="[lon, lat]")
     label: str | None = None
+
+
+class LineBody(_Body):
+    """A line the user drew, or a detected path they picked: exactly one."""
+
+    line: Line | None = Field(None, description="[lon, lat] points")
+    candidate_id: str | None = None
+    label: str | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> LineBody:
+        check_line(self.line)
+        if (self.line is None) == (self.candidate_id is None):
+            raise ValueError("give line or candidate_id")
+        return self
 
 
 class Endpoint(_Body):
@@ -239,6 +290,13 @@ class Walkers(_Body):
             raise ValueError("give segment_ids or bbox, not both")
         return self
 
+
+DETECTED_PATHS_NOTE = (
+    "Detected paths are a segmentation model's candidates from aerial imagery (each "
+    "feature names its imagery and date): lines that look walkable but aren't in "
+    "OpenStreetMap. They are not checked on the ground. "
+    "None is part of a scenario until a planner picks it and confirms it."
+)
 
 # Pins drawn on the map, as event places.
 PIN_FIELDS = {"gate": "gates", "parking": "parking", "rideshare": "rideshare"}
@@ -384,6 +442,16 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
     @r.get("/map/venues")
     def map_venues() -> dict[str, Any]:
         return {"venues": get_deps().map.venues()}
+
+    @r.get("/map/detected_paths")
+    def map_detected_paths() -> dict[str, Any]:
+        """Paths detected in aerial imagery that OSM doesn't have: model candidates for a
+        planner to check, never part of a scenario until one is picked and confirmed."""
+        return {
+            "type": "FeatureCollection",
+            "features": get_deps().map.detected_paths(),
+            "caveats": [DETECTED_PATHS_NOTE],
+        }
 
     # ---------------------------------------------------------------- sessions
 
@@ -595,6 +663,25 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
                 f"about {distance_text(prev['link_m'])}"
                 + (", splitting that path in two" if prev["split"] else ""),
             )
+        elif body.kind == "path":
+            line, label = path_line(a, body.line, body.candidate_id, body.label)
+            ref = sess.new_id("path")
+            try:
+                prev = sess.runtime.path_preview(s.edits, line, ref)
+            except (ValueError, LookupError) as e:
+                raise HTTPException(422, str(e)) from e
+            s = s.add_path(tuple(line), ref, label, body.candidate_id)
+            sess.register(ref)
+            record.update(
+                ref=ref,
+                line=[list(p) for p in line],
+                summary=tools.path_summary(
+                    "the line drawn on the map"
+                    if body.candidate_id is None
+                    else f"{label} (found in aerial imagery, not checked on the ground)",
+                    prev,
+                ).replace("Add a path", "Path", 1),
+            )
         elif body.kind in PIN_FIELDS:
             if s.event is None:
                 raise HTTPException(
@@ -634,6 +721,8 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
             s = s.apply_edit(undo, tuple(rec["segment_ids"]))
         elif rec["kind"] == "entrance":
             s = s.remove_entrance(rec["ref"])
+        elif rec["kind"] == "path":
+            s = s.remove_path(rec["ref"])
         elif rec["kind"] in PIN_FIELDS and s.event is not None:
             name = PIN_FIELDS[rec["kind"]]
             point = tuple(rec["point"])
@@ -744,6 +833,33 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         pid = a.session.confirm_point(body.point, body.label)
         return {"point_id": pid, **a.session.places[pid]}
 
+    def path_line(
+        a: AgentSession, line: Line | None, candidate_id: str | None, label: str | None
+    ) -> tuple[list[tuple[float, float]], str]:
+        """The line for a path: the one drawn, or a detected candidate's (404 if unknown)."""
+        if candidate_id is None:
+            return [tuple(p) for p in line or []], label or "drawn path"
+        got = a.session.runtime.detected_line(candidate_id)
+        if got is None:
+            raise HTTPException(404, f"no detected path {candidate_id} at this site")
+        return [tuple(p) for p in got], label or f"detected path {candidate_id}"
+
+    @r.post("/agent/sessions/{sid}/lines")
+    def add_line(sid: str, body: LineBody) -> dict[str, Any]:
+        """A line the user drew, or a detected path they picked, for the agent's add_path.
+        Nothing is added to the scenario until the agent proposes it and the user confirms."""
+        a = sessions().get(sid)
+        line, label = path_line(a, body.line, body.candidate_id, body.label)
+        lid = a.session.confirm_line(line, label, body.candidate_id)
+        p = a.session.places[lid]
+        return {
+            "line_id": lid,
+            "label": p["label"],
+            "kind": p["kind"],
+            "line": [list(x) for x in p["line"]],
+            "candidate_id": p["candidate_id"],
+        }
+
     def endpoint_id(a: AgentSession, e: Endpoint) -> str:
         """An id the route tool knows, from what the user picked in the UI."""
         sess = a.session
@@ -799,33 +915,48 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e
 
-    @r.get("/agent/sessions/{sid}/entrances")
-    def entrances(sid: str) -> dict[str, Any]:
-        """The scenario's new segments (entrance links and the pieces of split paths)."""
-        a = sessions().get(sid)
+    def new_segments(a: AgentSession, kind: str) -> dict[str, Any]:
+        """The new segments that the scenario's entrances or paths made, as GeoJSON."""
         s = a.session.scenarios[a.scenario_id]
-        if not s.entrances():
+        edits = s.entrances() if kind == "entrance" else s.paths()
+        if not edits:
             return {"type": "FeatureCollection", "features": []}
         geoms = a.session.runtime.new_geometries(s.edits)
-        labels = {e.ref: e.label for e in s.entrances()}
+        by_ref = {e.ref: e for e in edits}
         features = []
         for x, g in geoms.items():
-            link = x.startswith("entrance-")
-            ent = x if link else f"entrance-{x.rsplit('.e', 1)[1][:-1]}"
-            features.append(
-                {
-                    "type": "Feature",
-                    "geometry": g,
-                    "properties": {
-                        "segment_id": x,
-                        "label": a.session.runtime.segment_label(x),
-                        "kind": "link" if link else "piece",
-                        "entrance": ent,
-                        "entrance_label": labels.get(ent),
-                    },
-                }
-            )
+            ref = owner(x)
+            if ref not in by_ref:
+                continue
+            props: dict[str, Any] = {
+                "segment_id": x,
+                "label": a.session.runtime.segment_label(x),
+            }
+            if kind == "entrance":
+                props.update(
+                    kind="link" if x == ref else "piece",
+                    entrance=ref,
+                    entrance_label=by_ref[ref].label,
+                )
+            else:
+                props.update(
+                    kind="path" if x == ref else "piece",
+                    path=ref,
+                    path_label=by_ref[ref].label,
+                    candidate_id=by_ref[ref].candidate_id,
+                )
+            features.append({"type": "Feature", "geometry": g, "properties": props})
         return {"type": "FeatureCollection", "features": features}
+
+    @r.get("/agent/sessions/{sid}/entrances")
+    def entrances(sid: str) -> dict[str, Any]:
+        """The scenario's entrance links and the pieces of the segments they split."""
+        return new_segments(sessions().get(sid), "entrance")
+
+    @r.get("/agent/sessions/{sid}/paths")
+    def paths(sid: str) -> dict[str, Any]:
+        """The scenario's added paths and the pieces of the segments their ends split."""
+        return new_segments(sessions().get(sid), "path")
 
     @r.post("/agent/sessions/{sid}/run")
     def run(sid: str, body: Run) -> dict[str, Any]:
@@ -1026,6 +1157,26 @@ class GraphMapData:
             "point": [row.point.x, row.point.y],
             "osm": self._venue_osm(place_id),
         }
+
+    def detected_paths(self):
+        from shapely.geometry import mapping
+
+        d = self.runtime.detected_paths()
+        props = [c for c in d.columns if c != "geometry"]
+        return [
+            {
+                "type": "Feature",
+                "geometry": mapping(g),
+                "properties": {
+                    **{
+                        c: (v.item() if hasattr(v, "item") else v)
+                        for c, v in zip(props, vals)
+                    },
+                    "status": "candidate",
+                },
+            }
+            for g, *vals in zip(d.geometry, *(d[c] for c in props))
+        ]
 
     def venues(self):
         g = self.gazetteer()

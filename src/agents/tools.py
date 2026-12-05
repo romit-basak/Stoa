@@ -39,8 +39,10 @@ from src.agents.bundle import (
     ADJUSTMENTS_NOT_DERIVED,
     AMENITY_CAVEAT,
     CLOSURE_CAVEAT,
+    DETECTED_PATH_CAVEAT,
     ENTRANCE_CAVEAT,
     EXPLAIN_CAVEAT,
+    PATH_CAVEAT,
     PLANNING_CAVEAT,
     Bundle,
     Figure,
@@ -117,7 +119,7 @@ class Runtime(Protocol):
     ) -> WalkerRun:
         """The forecast mode's walkers for a confirmed spec (src/agents/forecast_walkers.py)."""
 
-    # The graph tools (query_graph, explain, edit_graph's add_entrance).
+    # The graph tools (query_graph, explain, edit_graph's add_entrance and add_path).
     def route(
         self,
         edits: Sequence[NetworkEdit],
@@ -131,6 +133,20 @@ class Runtime(Protocol):
         self, edits: Sequence[NetworkEdit], point: tuple[float, float], ref: str
     ) -> dict[str, Any]:
         """joins, joins_label, link_m, split; raises EntranceTooFar."""
+        ...
+
+    def path_preview(
+        self,
+        edits: Sequence[NetworkEdit],
+        line: Sequence[tuple[float, float]],
+        ref: str,
+    ) -> dict[str, Any]:
+        """length_m, and ends: per end joins, joins_label, gap_m, split (joins None for a
+        free dead end); raises PathNotJoined."""
+        ...
+
+    def detected_line(self, candidate_id: str) -> list[tuple[float, float]] | None:
+        """A detected path candidate's line ([lon, lat] points), or None."""
         ...
 
     def explain(
@@ -156,8 +172,9 @@ class Session:
     calls: int = 0
     runs: int = 0
     log: list[dict[str, Any]] = field(default_factory=list)
-    # Places the session knows, by id: find_places candidates (confirmed False) and places
-    # and points the user confirmed on the map (confirmed True). label, point [lon, lat].
+    # Places the session knows, by id: find_places candidates (confirmed False) and places,
+    # points, drawn lines and detected paths the user confirmed on the map (confirmed True).
+    # label, point [lon, lat]; lines also line ([lon, lat] points) and candidate_id.
     places: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The edits each run used, so explain can rebuild its features.
     run_edits: dict[str, list[NetworkEdit]] = field(default_factory=dict)
@@ -199,7 +216,7 @@ class Session:
         s = self.scenarios[scenario_id].confirm(change_id, strength)
         self.scenarios[scenario_id] = s
         c = s.change(change_id)
-        if c.kind == "add_entrance":
+        if c.kind in ("add_entrance", "add_path"):
             self.register(c.payload["ref"])
         return s
 
@@ -216,6 +233,27 @@ class Session:
         }
         self.register(pid)
         return pid
+
+    def confirm_line(
+        self,
+        line: Sequence[tuple[float, float]],
+        label: str | None = None,
+        candidate_id: str | None = None,
+    ) -> str:
+        """A line the user drew on the map, or a detected path candidate they picked there;
+        its id for the tools (ln-<n>, or the candidate's own id)."""
+        lid = candidate_id or self.new_id("ln")
+        self.places[lid] = {
+            "label": label
+            or (f"detected path {candidate_id}" if candidate_id else "drawn path"),
+            "point": tuple(line[0]),
+            "line": tuple(tuple(p) for p in line),
+            "kind": "detected_path" if candidate_id else "line",
+            "candidate_id": candidate_id,
+            "confirmed": True,
+        }
+        self.register(lid)
+        return lid
 
     def confirm_place(
         self, place_id: str, label: str, point: tuple[float, float] | None
@@ -264,27 +302,46 @@ class FindPlaces(_Args):
 
 class EditGraph(_Args):
     scenario_id: str
-    action: Literal["close", "reopen", "add_entrance"]
+    action: Literal["close", "reopen", "add_entrance", "add_path"]
     segment_ids: list[str] = Field(
         default=[],
         max_length=MAX_SEGMENTS,
-        description="Segments to close or reopen; empty for add_entrance",
+        description="Segments to close or reopen; empty for add_entrance and add_path",
     )
     point_id: str | None = Field(
         None,
         description="add_entrance only: a point the user confirmed on the map (pt-...)",
     )
+    line_id: str | None = Field(
+        None,
+        description="add_path only: a line the user drew on the map (ln-...)",
+    )
+    candidate_id: str | None = Field(
+        None,
+        description="add_path only: a detected path the user picked on the map (seg-...)",
+    )
 
     @model_validator(mode="after")
     def _shape(self) -> EditGraph:
+        line = self.line_id is not None or self.candidate_id is not None
         if self.action == "add_entrance":
-            if self.point_id is None or self.segment_ids:
+            if self.point_id is None or self.segment_ids or line:
                 raise ValueError(
                     "add_entrance takes point_id (a point the user confirmed on the map) "
                     "and no segment_ids"
                 )
-        elif not self.segment_ids or self.point_id is not None:
-            raise ValueError(f"{self.action} takes segment_ids and no point_id")
+        elif self.action == "add_path":
+            if (
+                (self.line_id is None) == (self.candidate_id is None)
+                or self.segment_ids
+                or self.point_id is not None
+            ):
+                raise ValueError(
+                    "add_path takes one of line_id (a line the user drew on the map) or "
+                    "candidate_id (a detected path the user picked), and no segment_ids"
+                )
+        elif not self.segment_ids or self.point_id is not None or line:
+            raise ValueError(f"{self.action} takes segment_ids and no point_id or line")
         return self
 
 
@@ -343,6 +400,15 @@ def get_scenario(session: Session, a: GetScenario) -> dict[str, Any]:
             {"ref": e.ref, "label": e.label, "point": list(e.point or ())}
             for e in s.entrances()
         ],
+        "paths": [
+            {
+                "ref": e.ref,
+                "label": e.label,
+                "candidate_id": e.candidate_id,
+                "line": [list(p) for p in e.line or ()],
+            }
+            for e in s.paths()
+        ],
         "adjustments": [
             {
                 "statement": x.statement,
@@ -380,6 +446,8 @@ def edit_graph(session: Session, a: EditGraph) -> dict[str, Any]:
     s = _scenario(session, a.scenario_id)
     if a.action == "add_entrance":
         return add_entrance(session, s, a.point_id or "")
+    if a.action == "add_path":
+        return add_path(session, s, a.line_id, a.candidate_id)
     closed = s.closed()
     if a.action == "close":
         already = [x for x in a.segment_ids if x in closed]
@@ -554,6 +622,7 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
     if s.entrances():
         caveats.append(ENTRANCE_CAVEAT)
         labels.append("entrance")
+    caveats += path_caveats(s, labels)
     if s.adjustments:
         notes, effects = adjustment_notes(use, pred)
         caveats += adj_notes + notes
@@ -843,6 +912,82 @@ def add_entrance(session: Session, s: Scenario, point_id: str) -> dict[str, Any]
     return _proposed(session, s, change)
 
 
+def add_path(
+    session: Session, s: Scenario, line_id: str | None, candidate_id: str | None
+) -> dict[str, Any]:
+    """edit_graph's add_path: a pending path along a line the user drew on the map, or along
+    a detected path the user picked there. A detected path is a model candidate: it is added
+    only through this pending change, which the user confirms."""
+    rt = session.runtime
+    p = session.places.get(line_id if line_id is not None else candidate_id or "")
+    if line_id is not None and (
+        p is None or not p.get("confirmed") or p.get("line") is None
+    ):
+        raise ToolError(
+            f"{line_id} isn't a line the user drew on the map. A path goes only where "
+            "the user draws it: ask them to draw it, then use its line_id."
+        )
+    # A detected path the user picked can arrive as either id.
+    cid = (p or {}).get("candidate_id") or candidate_id
+    if cid is None:
+        line, label = p["line"], p["label"]
+        what = "the line drawn on the map"
+        if label != "drawn path":
+            what = f"{label} ({what})"
+    else:
+        line = p["line"] if p and p.get("line") else rt.detected_line(cid)
+        if line is None:
+            raise ToolError(f"{cid} isn't a detected path at this site")
+        label = p["label"] if p else f"detected path {cid}"
+        what = f"{label} (found in aerial imagery, not checked on the ground)"
+    ref = session.new_id("path")
+    try:
+        prev = rt.path_preview(s.edits, [tuple(x) for x in line], ref)
+    except (ValueError, LookupError) as e:
+        raise ToolError(
+            f"{e}. Ask the user to redraw the path so its ends meet walkable paths."
+        ) from None
+    change = Change(
+        change_id=session.new_id("chg"),
+        kind="add_path",
+        summary=path_summary(what, prev),
+        payload={
+            "line": [list(x) for x in line],
+            "label": label,
+            "ref": ref,
+            "candidate_id": cid,
+        },
+    )
+    return _proposed(session, s, change)
+
+
+def path_summary(what: str, prev: dict[str, Any]) -> str:
+    """'Add <what>, about 45 m long, from <end> to <end>', from a path preview."""
+
+    def end(x: dict[str, Any]) -> str:
+        if x["joins"] is None:
+            return "a dead end (no walkable path within reach)"
+        return x["joins_label"] + (", splitting it" if x["split"] else "")
+
+    a, b = prev["ends"]
+    return (
+        f"Add a path along {what}, about {distance_text(prev['length_m'])} long, "
+        f"from {end(a)}{',' if a['split'] else ''} to {end(b)}"
+    )
+
+
+def path_caveats(s: Scenario, labels: list[str]) -> list[str]:
+    """The caveats a run under added paths carries; adds its labels."""
+    if not s.paths():
+        return []
+    labels.append("path")
+    out = [PATH_CAVEAT]
+    if any(e.candidate_id for e in s.paths()):
+        out.append(DETECTED_PATH_CAVEAT)
+        labels.append("detected_path")
+    return out
+
+
 def _endpoint(session: Session, ref: str) -> tuple[dict[str, Any], PlaceRef]:
     """A route endpoint for the runtime, and how a bundle names it."""
     if ref in session.places:
@@ -954,6 +1099,8 @@ def query_graph(session: Session, a: QueryGraph) -> dict[str, Any]:
         labels.append("closure")
     if s.entrances():
         labels.append("entrance")
+    if s.paths():
+        labels.append("path")
     bundle = Bundle(
         bundle_id=session.new_id("res"),
         kind="route",
@@ -1097,7 +1244,8 @@ TOOLS: dict[str, Tool] = {
     "get_scenario": Tool(
         get_scenario,
         GetScenario,
-        "The scenario: event, closures, adjustments, pending changes.",
+        "The scenario: event, closures, entrances, added paths, adjustments, pending "
+        "changes.",
     ),
     "find_places": Tool(
         find_places,
@@ -1108,10 +1256,11 @@ TOOLS: dict[str, Tool] = {
     "edit_graph": Tool(
         edit_graph,
         EditGraph,
-        "Propose closing or reopening segments, or adding an entrance (a new walking link) "
-        "at a point the user confirmed on the map (point_id). Use only IDs from earlier "
-        "results or the user's map picks; never place an entrance yourself. The user "
-        "confirms before anything changes.",
+        "Propose closing or reopening segments, adding an entrance (a new walking link) "
+        "at a point the user confirmed on the map (point_id), or adding a path along a line "
+        "the user drew (line_id) or a detected path the user picked on the map "
+        "(candidate_id). Use only IDs from earlier results or the user's map picks; never "
+        "place an entrance or a path yourself. The user confirms before anything changes.",
     ),
     "set_event_fields": Tool(
         set_event_fields,
@@ -1171,6 +1320,8 @@ ID_FIELDS = (
     "bundle_id",
     "segment_id",
     "point_id",
+    "line_id",
+    "candidate_id",
     "origin",
     "destination",
 )

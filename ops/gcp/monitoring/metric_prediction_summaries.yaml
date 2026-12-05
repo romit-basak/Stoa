@@ -1,0 +1,19 @@
+# Log-based counter: one per prediction_summary the API logs (src/api/prediction_log.py), by
+# variant, endpoint and release. __SERVICE__ is filled in by ops/gcp/monitoring_setup.sh.
+description: Predictions the Stoa API served (one prediction_summary per /predict, /storefronts/compare or agent run).
+filter: >-
+  resource.type="cloud_run_revision"
+  AND resource.labels.service_name="__SERVICE__"
+  AND jsonPayload.message="prediction_summary"
+metricDescriptor:
+  metricKind: DELTA
+  valueType: INT64
+  unit: "1"
+  labels:
+    - key: variant
+    - key: endpoint
+    - key: release
+labelExtractors:
+  variant: EXTRACT(jsonPayload.variant)
+  endpoint: EXTRACT(jsonPayload.endpoint)
+  release: EXTRACT(jsonPayload.release)

@@ -1,0 +1,25 @@
+# Log-based distribution of each prediction_summary's mean log1p(predicted), by variant and
+# endpoint, in the same 0.5-wide buckets from 0 to 11 as the logged histogram
+# (prediction_drift.histogram in configs/validation.yaml). __SERVICE__ is filled in by
+# ops/gcp/monitoring_setup.sh.
+description: Mean log1p(predicted pedestrians per hour) of each Stoa API prediction.
+filter: >-
+  resource.type="cloud_run_revision"
+  AND resource.labels.service_name="__SERVICE__"
+  AND jsonPayload.message="prediction_summary"
+metricDescriptor:
+  metricKind: DELTA
+  valueType: DISTRIBUTION
+  unit: "1"
+  labels:
+    - key: variant
+    - key: endpoint
+valueExtractor: EXTRACT(jsonPayload.mean_log_pred)
+labelExtractors:
+  variant: EXTRACT(jsonPayload.variant)
+  endpoint: EXTRACT(jsonPayload.endpoint)
+bucketOptions:
+  linearBuckets:
+    numFiniteBuckets: 22
+    width: 0.5
+    offset: 0

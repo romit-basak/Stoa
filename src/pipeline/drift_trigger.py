@@ -83,8 +83,14 @@ def psi(
         edges = np.concatenate([[-np.inf], edges, [np.inf]])
         ref_share = np.histogram(ref, edges)[0] / len(ref)
         cur_share = np.histogram(cur, edges)[0] / len(cur)
-    ref_share = np.clip(ref_share, 1e-4, None)
-    cur_share = np.clip(cur_share, 1e-4, None)
+    return psi_shares(ref_share, cur_share)
+
+
+def psi_shares(ref_share: np.ndarray, cur_share: np.ndarray) -> float:
+    """PSI from each bin's share on the two sides, with the same floor as `psi`. Also used
+    on the API's logged histograms (src/pipeline/prediction_drift.py)."""
+    ref_share = np.clip(np.asarray(ref_share, float), 1e-4, None)
+    cur_share = np.clip(np.asarray(cur_share, float), 1e-4, None)
     return float(np.sum((cur_share - ref_share) * np.log(cur_share / ref_share)))
 
 

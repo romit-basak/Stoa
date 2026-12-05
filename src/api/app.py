@@ -25,6 +25,9 @@ Settings (environment):
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
 
+Logs are JSON lines on stdout, and every prediction logs one `prediction_summary` record
+(src/api/prediction_log.py, docs/api/deployment.md "Logs and monitoring").
+
 Predictions are planning guidance (CLAUDE.md core rule 7): a forecast of passersby with a
 range, not a count anyone measured.
 """
@@ -42,7 +45,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes, storefronts
+from src.api import agent_routes, prediction_log, storefronts
 from src.api import model as model_mod
 from src.api.features import (
     BadHours,
@@ -151,6 +154,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        prediction_log.configure()  # JSON lines on stdout, for Cloud Logging
         site = os.environ.get("STOA_SITE") or None
         state["tables"] = tables or SiteTables.load(site)
         state["weather"] = weather or ForecastWeather(
@@ -286,6 +290,15 @@ def create_app(
         except WeatherUnavailable as e:
             raise HTTPException(503, str(e)) from e
         out = m.predict(x)
+        prediction_log.log_prediction(
+            out,
+            endpoint="/predict",
+            variant=req.variant,
+            model_version=m.label,
+            site=tables.site,
+            segments=int(rows["segment_id"].nunique()),
+            hours=len(hours),
+        )
         hour = rows["ts_local"].dt.strftime("%Y-%m-%dT%H:%M")
         preds = [
             Prediction(
@@ -357,7 +370,13 @@ def create_app(
         tables: SiteTables = state["tables"]
         st = storefront_tables_()
 
-        predict = storefronts.model_predictor(tables, m, weather_for, req.variant)
+        predict = prediction_log.logged(
+            storefronts.model_predictor(tables, m, weather_for, req.variant),
+            endpoint="/storefronts/compare",
+            variant=req.variant,
+            model_version=m.label,
+            site=tables.site,
+        )
 
         st_ = tables.steepness
         try:

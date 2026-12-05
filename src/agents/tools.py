@@ -493,6 +493,16 @@ def run_prediction(session: Session, a: RunPrediction) -> dict[str, Any]:
         else pd.DataFrame(columns=["segment_id", "hour", "predicted", "lower", "upper"])
     )
     rt = session.runtime
+    from src.api.prediction_log import log_prediction
+
+    log_prediction(
+        pred,
+        endpoint="agent.run_prediction",
+        variant=getattr(rt, "variant", None),
+        model_version=rt.model_label,
+        site=s.site,
+        edited=bool(s.edits),
+    )
     figures: list[Figure] = []
     places: list[PlaceRef] = []
     for seg, g in pred.groupby("segment_id", sort=False):

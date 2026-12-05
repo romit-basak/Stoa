@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 from fastapi import FastAPI
@@ -144,3 +145,45 @@ def test_site_tables_read_event_inputs_once_and_copies_read_their_own(tables):  
     assert rich_rows and rich_segs
     with pytest.raises(ValueError):
         tables.columns("nope")
+
+
+def test_hour_features_built_once_per_hour_match_building_them_per_row(tables):  # noqa: F811
+    """features_for_rows builds time and weather per distinct hour and repeats them; the
+    result must equal building them on every row, in any row order."""
+    from src.api.features import features_for_rows, grid, localize
+    from src.features import counts_hourly as ch
+
+    hours = [
+        pd.Timestamp("2026-11-24 06:00") + pd.Timedelta(hours=i) for i in range(30)
+    ]
+    rows = grid(["100-0", "100-1", "200-0"], localize(hours, tables.timezone))
+    rows = rows.sample(frac=1.0, random_state=3)  # shuffled, index kept
+    weather = fake_weather(tables.data_cfg).table()
+    got = features_for_rows(tables, rows, weather, "rich")
+    cfg = tables.fcfg["counts_hourly"]
+    time = ch.time_features(
+        rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
+    )
+    wx = ch.weather_for_counts(rows["ts_utc"], weather, cfg["weather_interval_vars"])
+    assert got.index.equals(rows.index)
+    for col in ("hour_local", "weekday", "sun_elevation_deg", "is_public_holiday"):
+        if col in got.columns:
+            assert np.array_equal(got[col].to_numpy(), time[col].to_numpy("float32")), (
+                col
+            )
+    for col in wx.columns:
+        if col in got.columns:
+            pd.testing.assert_series_equal(got[col], wx[col], check_names=False)
+
+
+def test_large_responses_are_gzipped_for_clients_that_ask(tables):  # noqa: F811
+    app = create_app(tables, {"rich": loaded()}, fake_weather(tables.data_cfg))
+    hours = [f"2026-11-2{d}T{h:02d}:00" for d in (4, 5) for h in range(24)]
+    body = {"segment_ids": ["100-0", "100-1", "200-0"], "hours": hours}
+    with TestClient(app) as c:
+        zipped = c.post("/predict", json=body, headers={"Accept-Encoding": "gzip"})
+        plain = c.post("/predict", json=body, headers={"Accept-Encoding": "identity"})
+    assert zipped.headers.get("content-encoding") == "gzip"
+    assert "content-encoding" not in plain.headers
+    assert zipped.json() == plain.json()
+    assert "server-timing" in zipped.headers

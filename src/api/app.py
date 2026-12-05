@@ -50,6 +50,7 @@ from typing import Any, Literal
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from src.api import agent_routes, prediction_log, storefronts, timing
@@ -233,7 +234,7 @@ def create_app(
         )
         state["models"] = models if models is not None else load_models()
         # Read the event log and column lists now rather than on the first request.
-        _ = state["tables"].events
+        _ = state["tables"].events, state["tables"].shade_rows(pd.Series([], dtype=str))
         yield
 
     app = FastAPI(
@@ -254,6 +255,10 @@ def create_app(
         allow_headers=["*"],
         expose_headers=["Server-Timing"],
     )
+    # A 16,800-row /predict is 2.4 MB of JSON and about 0.25 MB gzipped; level 5 takes
+    # tens of milliseconds and saves a few hundred on the wire (docs/api/resource_use.md).
+    # Only for clients that ask for it (Accept-Encoding: gzip).
+    app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=5)
     # Outermost, so its total covers the other middleware too (src/api/timing.py).
     app.add_middleware(timing.ServerTiming)
 

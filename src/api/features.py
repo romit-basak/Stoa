@@ -165,6 +165,21 @@ class SiteTables:
         return tf.event_inputs(self.site, self.data_cfg, self.fcfg)
 
     @cached_property
+    def _shade_by_segment(self) -> pd.DataFrame | None:
+        if self.shade is None:
+            return None
+        return self.shade.set_index("segment_id").sort_index()
+
+    def shade_rows(self, segment: pd.Series) -> pd.DataFrame | None:
+        """The shade table's rows for these segments: what shade_columns keeps of the whole
+        table (1.7 million rows for Melbourne), found by index instead of a scan."""
+        table = self._shade_by_segment
+        if table is None:
+            return None
+        wanted = table.index.intersection(pd.Index(segment.dropna().unique()))
+        return table.loc[wanted].rename_axis("segment_id").reset_index()
+
+    @cached_property
     def _columns(self) -> dict[str, tuple[list[str], list[str]]]:
         # training_frame's column lists re-read the configs on every call.
         return {
@@ -308,15 +323,21 @@ def features_for_rows(
     """Features for rows with segment_id, ts_local and ts_utc (the parity test calls this
     with training rows)."""
     cfg = tables.fcfg["counts_hourly"]
+    # Time and weather depend on the hour only, so they're built once per distinct hour and
+    # repeated for each segment (a request is segments x hours).
+    codes, _ = pd.factorize(rows["ts_utc"])
+    hours = rows.iloc[np.unique(codes, return_index=True)[1]].reset_index(drop=True)
     with stage("features.time"):
         time = ch.time_features(
-            rows, tables.holidays, tables.school, tables.uni, tables.center, cfg
+            hours, tables.holidays, tables.school, tables.uni, tables.center, cfg
         )
         time = mask_uncovered(time, tables.calendar_covers)
+        time = time.iloc[codes].set_axis(rows.index)
     with stage("features.weather"):
         wx = ch.weather_for_counts(
-            rows["ts_utc"], weather, cfg["weather_interval_vars"]
+            hours["ts_utc"], weather, cfg["weather_interval_vars"]
         )
+        wx = wx.iloc[codes].set_axis(rows.index)
     seg = rows["segment_id"]
     with stage("features.shade"):
         steep = tables.steepness.reindex(seg.to_numpy())[STEEPNESS]
@@ -326,7 +347,7 @@ def features_for_rows(
             time["sun_elevation_deg"],
             time["sun_azimuth_deg"],
             tables.feats,
-            table=tables.shade,
+            table=tables.shade_rows(seg),
         )
     with stage("features.events"):
         events = tf.event_columns(

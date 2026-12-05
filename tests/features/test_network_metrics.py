@@ -1,10 +1,12 @@
 import heapq
+import threading
 from itertools import combinations, pairwise
 
 import networkx as nx
 import numpy as np
 import pytest
 
+from src.features import network_metrics as nm
 from src.features.network_metrics import (
     angular_metrics,
     dual_csr,
@@ -186,3 +188,29 @@ def test_results_do_not_depend_on_thread_count(jittered_grid):
     np.testing.assert_allclose(
         a.drop(columns="segment_id"), b.drop(columns="segment_id")
     )
+
+
+def test_network_metrics_waits_for_other_parallel_kernels(monkeypatch):
+    """Two threads never launch the parallel kernels at once (numba's workqueue layer aborts)."""
+    seen = []
+    monkeypatch.setattr(nm, "dual_csr", lambda edges: None)
+    monkeypatch.setattr(
+        nm, "primal_metrics", lambda *a: seen.append("primal") or a[0][["segment_id"]]
+    )
+    monkeypatch.setattr(nm, "angular_metrics", lambda *a: a[0][["segment_id"]])
+    edges, nodes = line(3)
+    nodes = nodes.assign(degree=1)
+    done = threading.Event()
+
+    def run():
+        nm.network_metrics(edges, nodes, {"radii_m": [100], "workers": 1})
+        done.set()
+
+    with nm.KERNEL_LOCK:
+        t = threading.Thread(target=run)
+        t.start()
+        assert not done.wait(0.3)
+        assert seen == []
+    assert done.wait(5)
+    t.join()
+    assert seen == ["primal"]

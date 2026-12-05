@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
-import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
@@ -42,11 +41,13 @@ from src.agents.adjustment_spec import AdjustmentSpec
 from src.agents.event_spec import EventSpec
 from src.agents.places import PlaceQuery
 from src.agents.scenario import NetworkEdit
+from src.features.network_metrics import KERNEL_LOCK
 from src.ingest.common import REPO_ROOT
 from src.scenarios.new_ids import is_new_id
 
-# One closure-engine recompute at a time per process (FlowRuntime.edited_tables).
-_RECOMPUTE = threading.Lock()
+# One closure-engine recompute at a time per process (FlowRuntime.edited_tables), shared
+# with the site builds' network metrics, whose kernels can't run beside these either.
+_RECOMPUTE = KERNEL_LOCK
 
 
 class FlowRuntime:

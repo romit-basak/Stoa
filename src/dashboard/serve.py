@@ -3,6 +3,9 @@
 Usage:
     python -m src.dashboard.serve [--dir data/dashboard] [--host 127.0.0.1] [--port 8501]
     STOA_DASHBOARD_GCS=gs://stoa-dvc-data/dashboard python -m src.dashboard.serve --host 0.0.0.0
+
+The Explore page is served at /explore from the files next to this module. Its API
+addresses come from STOA_EXPLORE_CONFIG, a JSON string (docs/dashboard/explore.md).
 """
 
 from __future__ import annotations
@@ -13,9 +16,20 @@ import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIR = REPO_ROOT / "data" / "dashboard"
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+# Explore page files, served from the package so the image needs no build step for them.
+EXPLORE_ROUTES = {
+    "/explore": ("explore.html", "text/html; charset=utf-8"),
+    "/explore/": ("explore.html", "text/html; charset=utf-8"),
+    "/explore.html": ("explore.html", "text/html; charset=utf-8"),
+    "/explore.js": ("explore.js", "text/javascript; charset=utf-8"),
+    "/explore.css": ("explore.css", "text/css; charset=utf-8"),
+}
 
 WAITING_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -49,6 +63,42 @@ WAITING_HTML = """<!DOCTYPE html>
 """
 
 
+def build_api_config(api_url: str, explore_raw: str | None) -> dict:
+    """Return the `/api-config.json` body: `api_url` plus the Explore entries.
+
+    `explore_raw` is the STOA_EXPLORE_CONFIG JSON. A bad value is ignored with a warning
+    so the existing dashboard keeps working; `api_url` from the flag or STOA_API_URL wins.
+    """
+    extra: dict = {}
+    if explore_raw and explore_raw.strip():
+        try:
+            parsed = json.loads(explore_raw)
+        except json.JSONDecodeError as exc:
+            print(f"warning: STOA_EXPLORE_CONFIG is not valid JSON: {exc}", flush=True)
+            parsed = {}
+        if isinstance(parsed, dict):
+            extra = parsed
+        else:
+            print("warning: STOA_EXPLORE_CONFIG must be a JSON object", flush=True)
+    config: dict = {"api_url": api_url or str(extra.get("api_url") or "").rstrip("/")}
+    sites = extra.get("sites")
+    if isinstance(sites, dict):
+        clean = {}
+        for key, site in sites.items():
+            if isinstance(site, dict) and site.get("url"):
+                clean[str(key)] = {
+                    "url": str(site["url"]).rstrip("/"),
+                    "label": str(site.get("label") or key),
+                }
+        if clean:
+            config["sites"] = clean
+    if extra.get("sandbox_url"):
+        config["sandbox_url"] = str(extra["sandbox_url"]).rstrip("/")
+    if extra.get("replay_url"):
+        config["replay_url"] = str(extra["replay_url"]).rstrip("/") + "/"
+    return config
+
+
 def sync_from_gcs(gcs_uri: str, dest_dir: Path) -> int:
     """Download built dashboard files from a `gs://bucket/prefix` URI into `dest_dir`."""
     if not gcs_uri.startswith("gs://"):
@@ -79,11 +129,32 @@ class StoaDashboardHandler(SimpleHTTPRequestHandler):
 
     gcs_source: str | None = None
     api_url: str = ""
+    explore_config: str | None = None
     serve_root: Path = DEFAULT_DIR
 
+    def _send_explore_file(self, name: str, content_type: str) -> None:
+        path = PACKAGE_DIR / name
+        if not path.exists():
+            path = self.serve_root / name
+        if not path.exists():
+            self.send_error(404, f"{name} is not in this image")
+            return
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
-        if self.path == "/api-config.json":
-            body = json.dumps({"api_url": self.api_url}).encode("utf-8")
+        route = urlsplit(self.path).path
+        if route in EXPLORE_ROUTES:
+            self._send_explore_file(*EXPLORE_ROUTES[route])
+            return
+        if route == "/api-config.json":
+            config = build_api_config(self.api_url, self.explore_config)
+            body = json.dumps(config).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -145,6 +216,7 @@ def main() -> None:
 
     StoaDashboardHandler.gcs_source = gcs_source
     StoaDashboardHandler.api_url = api_url
+    StoaDashboardHandler.explore_config = os.environ.get("STOA_EXPLORE_CONFIG")
     StoaDashboardHandler.serve_root = serve_dir
     handler = partial(StoaDashboardHandler, directory=str(serve_dir))
     server = ThreadingHTTPServer((args.host, args.port), handler)

@@ -11,23 +11,30 @@ first), so a session lives on one API instance and is lost on a restart.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+import numpy as np
+import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.agents import forecast_walkers, intake, tools
-from src.agents.adjustment_spec import AdjustmentSpec
+from src.agents import forecast_walkers, intake, knowledge, tools
+from src.agents.adjustment_spec import AdjustmentSpec, Conditions
 from src.agents.bundle import PLANNING_CAVEAT, distance_text
 from src.agents.event_spec import (
     PLACE_FIELDS,
     PLACE_LIST_FIELDS,
     EventSpec,
+    Kind,
+    Mode,
     agents_config,
+    default_arrival_modes,
+    kind_hours,
     missing,
 )
 from src.agents.fields import Source, Sourced
@@ -106,6 +113,8 @@ class AgentDeps:
     map: MapData
     site: str
     generate: Callable[[str], str] | None = None  # None: no language model here
+    # The local-knowledge parser's model (src/agents/knowledge.py); None: the form only.
+    generate_knowledge: Callable[[str], str] | None = None
     max_chars: int = 2000
     max_sessions: int = 200
     sessions: SessionStore = field(init=False)
@@ -268,7 +277,9 @@ class Run(_Body):
     bbox: tuple[float, float, float, float] | None = None
     date: dt.date
     from_hour: int = Field(ge=0, le=23)
-    to_hour: int = Field(ge=1, le=24)
+    to_hour: int = Field(
+        ge=1, le=24, description="The hour after the last: 24 for a full day"
+    )
 
     @model_validator(mode="after")
     def _where(self) -> Run:
@@ -291,11 +302,128 @@ class Walkers(_Body):
         return self
 
 
+LonLat = tuple[float, float]
+
+
+class VenueRef(_Body):
+    """The venue: a map point, or a listed or detected venue (GET /map/venues)."""
+
+    point: LonLat | None = Field(None, description="[lon, lat]")
+    place_id: str | None = None
+    label: str | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> VenueRef:
+        if (self.point is None) == (self.place_id is None):
+            raise ValueError("give the venue's point or its place_id")
+        return self
+
+
+class GateIn(_Body):
+    point: LonLat = Field(description="[lon, lat]")
+    role: Literal["entry", "exit", "both"] = "both"
+    label: str | None = None
+
+
+class EventForm(_Body):
+    """The Explore page's event form (docs/api/explore_api.md). Typed values are the user's
+    own; points are map picks; what's left out gets a labelled default."""
+
+    name: str | None = Field(None, max_length=200)
+    kind: Kind | None = Field(
+        None, description="Sets the default end when end is left out"
+    )
+    date: dt.date
+    gates_open: dt.time | None = None
+    start: dt.time
+    end: dt.time | None = None
+    crowd: int = Field(ge=1, le=500_000)
+    venue: VenueRef | None = None
+    gates: list[GateIn] = Field(min_length=1, max_length=50)
+    arrival_modes: dict[Mode, float] | None = None
+
+    @model_validator(mode="after")
+    def _shares(self) -> EventForm:
+        for t in (self.gates_open, self.start, self.end):
+            if t is not None and t.tzinfo is not None:
+                raise ValueError("times are the site's local clock, with no UTC offset")
+        if self.arrival_modes is not None:
+            shares = self.arrival_modes.values()
+            if any(not 0 <= x <= 1 for x in shares):
+                raise ValueError("each arrival share is between 0 and 1")
+            if abs(sum(shares) - 1) > 0.006:
+                raise ValueError(
+                    f"the arrival shares add up to {sum(shares):.0%}; they must add up "
+                    "to 100%"
+                )
+        return self
+
+
+class KnowledgeForm(_Body):
+    """The no-LLM form: segments picked on the map, more or fewer, and when. The strength
+    picked in the form is echoed back; the change stays pending until the user confirms
+    it with that strength (POST .../changes/{change_id}/confirm)."""
+
+    statement: str | None = Field(None, max_length=2000)
+    segment_ids: list[str] = Field(min_length=1, max_length=2000)
+    direction: Literal["fewer", "more"]
+    from_hour: int | None = Field(None, ge=0, le=23)
+    to_hour: int | None = Field(
+        None, ge=1, le=24, description="The hour after the last"
+    )
+    day_type: Literal["weekday", "weekend"] | None = None
+    light: Literal["dark", "daylight"] | None = None
+    weather: Literal["rain", "dry", "hot", "cold"] | None = None
+    event_phase: Literal["pre", "during", "post"] | None = None
+    strength: Literal["slight", "moderate", "strong"] | None = None
+    label: str | None = Field(None, max_length=200)
+
+    @model_validator(mode="after")
+    def _hours(self) -> KnowledgeForm:
+        if (self.from_hour is None) != (self.to_hour is None):
+            raise ValueError("give both from_hour and to_hour, or neither")
+        if self.from_hour is not None and self.from_hour == self.to_hour:
+            raise ValueError("from_hour and to_hour must differ")
+        return self
+
+    def conditions(self) -> Conditions | None:
+        c: dict[str, Any] = {
+            k: getattr(self, k)
+            for k in ("day_type", "light", "weather", "event_phase")
+            if getattr(self, k) is not None
+        }
+        whole_day = (self.from_hour, self.to_hour) == (0, 24)
+        if self.from_hour is not None and not whole_day:
+            c["hours"] = (self.from_hour, self.to_hour)
+        return Conditions(**c) if c else None
+
+
+class KnowledgeBody(_Body):
+    text: str | None = Field(None, min_length=1)
+    form: KnowledgeForm | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> KnowledgeBody:
+        if (self.text is None) == (self.form is None):
+            raise ValueError("give text or form")
+        return self
+
+
 DETECTED_PATHS_NOTE = (
     "Detected paths are a segmentation model's candidates from aerial imagery (each "
     "feature names its imagery and date): lines that look walkable but aren't in "
     "OpenStreetMap. They are not checked on the ground. "
     "None is part of a scenario until a planner picks it and confirms it."
+)
+
+KNOWLEDGE_DOWN = (
+    "The statement parser isn't available. Use the form instead: pick the segments, more "
+    "or fewer, an hour range and a strength."
+)
+DETECTED_VENUES_NOTE = (
+    "Detected venues come from OpenStreetMap outlines and their mapped entrances. They are "
+    "suggestions: nothing is used until you confirm the venue and its gates in the event "
+    "form, and no capacity is known, so give the crowd size."
 )
 
 # Pins drawn on the map, as event places.
@@ -441,7 +569,23 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
 
     @r.get("/map/venues")
     def map_venues() -> dict[str, Any]:
-        return {"venues": get_deps().map.venues()}
+        """The site's listed venues (configs/events.yaml, within the site's box); on a site
+        with none, the venues detected from OpenStreetMap, as proposals to confirm. Both
+        as a list (`venues`) and as GeoJSON features."""
+        m = get_deps().map
+        features = getattr(m, "venue_features", list)()
+        return {
+            "venues": m.venues(),
+            "type": "FeatureCollection",
+            "features": features,
+            "caveats": [DETECTED_VENUES_NOTE]
+            if any(f["properties"].get("detected") for f in features)
+            else [],
+        }
+
+    @r.get("/site")
+    def site() -> dict[str, Any]:
+        return site_info(get_deps())
 
     @r.get("/map/detected_paths")
     def map_detected_paths() -> dict[str, Any]:
@@ -960,11 +1104,13 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
 
     @r.post("/agent/sessions/{sid}/run")
     def run(sid: str, body: Run) -> dict[str, Any]:
+        """A prediction run. A box covers at most MAX_RUN_SEGMENTS segments, or more on a
+        small site (configs/agents.yaml explore.small_site_run_segments)."""
         deps = get_deps()
         a = sessions().get(sid)
         if body.bbox is not None:
             try:
-                ids = deps.map.segment_ids_in(body.bbox, MAX_RUN_SEGMENTS)
+                ids = deps.map.segment_ids_in(body.bbox, run_cap(deps))
             except TooMany as e:
                 raise HTTPException(413, str(e)) from e
         else:
@@ -973,17 +1119,12 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
             raise HTTPException(422, "no segments to run")
         try:
             a.session.confirm_segments(ids)
-            return tools.run_prediction(
-                a.session,
-                tools.RunPrediction(
-                    scenario_id=a.scenario_id,
-                    segment_ids=ids,
-                    date=body.date,
-                    from_hour=body.from_hour,
-                    to_hour=body.to_hour,
-                ),
+            return tools.predict_run(
+                a.session, a.scenario_id, ids, body.date, body.from_hour, body.to_hour
             )
         except tools.ToolError as e:
+            raise HTTPException(422, str(e)) from e
+        except ValueError as e:  # hours the weather doesn't cover (BadHours)
             raise HTTPException(422, str(e)) from e
 
     @r.post("/agent/sessions/{sid}/walkers")
@@ -1030,7 +1171,457 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e
 
+    # ---------------------------------------------------------------- explore
+
+    @r.post("/agent/sessions/{sid}/event")
+    def event_form(sid: str, body: EventForm) -> dict[str, Any]:
+        """The session's event from the Explore form (no LLM). Typed values are the user's
+        (user_text), points are map picks, and gaps get labelled defaults."""
+        deps = get_deps()
+        a = sessions().get(sid)
+        venue = None
+        if body.venue is not None and body.venue.place_id is not None:
+            p = deps.map.place(body.venue.place_id)
+            if p is None:
+                raise HTTPException(404, f"no place {body.venue.place_id}")
+            label = body.venue.label or p["name"]
+            point = tuple(p["point"]) if p.get("point") else None
+            venue = map_place_dict(label, "venue", point, p.get("osm"))
+            a.session.confirm_place(body.venue.place_id, label, point)
+        elif body.venue is not None:
+            venue = map_place_dict(
+                body.venue.label or "venue", "venue", body.venue.point
+            )
+        try:
+            spec = form_spec(body, deps.site, venue)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        sess = a.session
+        sess.start_turn(spec.text)
+        s = sess.scenarios[a.scenario_id]
+        sess.scenarios[a.scenario_id] = s.model_copy(update={"event": spec})
+        view = scenario_view(a)
+        view["questions"] = intake.questions(spec)
+        return view
+
+    @r.post("/agent/sessions/{sid}/knowledge")
+    def add_knowledge(sid: str, body: KnowledgeBody) -> dict[str, Any]:
+        """One local-knowledge statement as a pending adjustment (rule 11: the parser picks
+        the places, direction and conditions; the user picks the strength). With `form`,
+        no LLM: the segments, direction and hours come from the page's form."""
+        deps = get_deps()
+        a = sessions().get(sid)
+        sess = a.session
+        s = sess.scenarios[a.scenario_id]
+        if body.form is not None:
+            f = body.form
+            try:
+                sess.confirm_segments(f.segment_ids)
+            except tools.ToolError as e:
+                raise HTTPException(404, str(e)) from e
+            label = f.label or ", ".join(
+                sorted({deps.runtime.segment_label(x) for x in f.segment_ids})
+            )
+            try:
+                spec = knowledge.form_spec(
+                    deps.site,
+                    f.segment_ids,
+                    label,
+                    f.direction,
+                    f.conditions(),
+                    statement=f.statement,
+                )
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
+            sess.start_turn(spec.text)
+            out = tools.propose_adjustment_spec(sess, s, spec)
+            return {
+                "change_id": out["change_id"],
+                "status": "pending",
+                "strength": f.strength,
+                "statement": spec.statement,
+                "direction": f.direction,
+                "conditions": knowledge.conditions_dict(spec),
+                "places": [
+                    {
+                        "index": 0,
+                        "mention": label,
+                        "segment_ids": list(f.segment_ids),
+                        "candidates": [],
+                    }
+                ],
+                "questions": [],
+            }
+        text = body.text or ""
+        if deps.generate_knowledge is None:
+            raise HTTPException(503, KNOWLEDGE_DOWN)
+        try:
+            ex = knowledge.extract(text, deps.generate_knowledge, deps.max_chars)
+        except intake.ModelUnavailable as e:
+            raise HTTPException(503, KNOWLEDGE_DOWN) from e
+        except ValueError as e:  # NotAStatement, or too long
+            raise HTTPException(422, str(e)) from e
+        sess.start_turn(text)
+        try:
+            args = tools.ProposeAdjustment.model_validate(
+                {
+                    "scenario_id": a.scenario_id,
+                    "adjustment": ex.model_dump(mode="json"),
+                },
+                context={"text": sess.text},
+            )
+            out = tools.propose_adjustment(sess, args)
+        except (tools.ToolError, ValueError) as e:
+            raise HTTPException(422, str(e)) from e
+        places = []
+        questions = []
+        for i, q in enumerate(ex.places):
+            found = tools.find_places(
+                sess, tools.FindPlaces(scenario_id=a.scenario_id, query=q.value)
+            )
+            cands = []
+            for c in found["candidates"]:
+                segs = getattr(deps.map, "place_segments", lambda _: None)(
+                    c["place_id"]
+                )
+                cands.append(
+                    {
+                        "place_id": c["place_id"],
+                        "label": c["name"],
+                        "kind": c.get("kind"),
+                        "segment_ids": segs,
+                    }
+                )
+            if not any(c["segment_ids"] for c in cands):
+                questions.append(
+                    f'Which segments is "{q.value.mention}"? Pick them on the map.'
+                )
+            places.append(
+                {
+                    "index": i,
+                    "mention": q.value.mention,
+                    "segment_ids": None,
+                    "candidates": cands,
+                }
+            )
+        return {
+            "change_id": out["change_id"],
+            "status": "pending",
+            "statement": ex.statement,
+            "direction": ex.direction.value,
+            "conditions": knowledge.conditions_dict(ex),
+            "places": places,
+            "questions": questions,
+        }
+
+    @r.delete("/agent/sessions/{sid}/adjustments/{index}")
+    def remove_adjustment(sid: str, index: int) -> dict[str, Any]:
+        """Take a confirmed adjustment out of the scenario (its position in the scenario's
+        `adjustments`). Later runs no longer apply it; past bundles keep what they said."""
+        a = sessions().get(sid)
+        s = a.session.scenarios[a.scenario_id]
+        if not 0 <= index < len(s.adjustments):
+            raise HTTPException(404, f"no adjustment {index}")
+        kept = [x for i, x in enumerate(s.adjustments) if i != index]
+        a.session.scenarios[a.scenario_id] = s.model_copy(update={"adjustments": kept})
+        return scenario_view(a)
+
+    @r.get("/agent/sessions/{sid}/bundles/{bid}/animation")
+    def animation(sid: str, bid: str) -> dict[str, Any]:
+        """What the map animates: a run's hourly figures, or a forecast's routes and
+        5-minute walkers. Kept for the session's latest few runs."""
+        a = sessions().get(sid)
+        b = bundle(a, bid)
+        frame = a.session.frames.get(bid)
+        if b.kind not in ("prediction", "forecast"):
+            raise HTTPException(422, "only runs and walker forecasts are animated")
+        if frame is None:
+            raise HTTPException(
+                410, "this result's animation data is no longer kept: run it again"
+            )
+        if b.kind == "prediction":
+            return run_animation(b, frame)
+        return forecast_animation(b, frame)
+
     return r
+
+
+# --------------------------------------------------------------------------------------------
+# Explore (docs/api/explore_api.md): site information, the event form, local knowledge and
+# the animation payloads
+# --------------------------------------------------------------------------------------------
+
+
+def explore_config() -> dict[str, Any]:
+    return agents_config().get("explore", {}) or {}
+
+
+def training_site() -> str:
+    from src.features.common import load_features_config
+
+    return load_features_config()["counts_hourly"]["site"]
+
+
+def site_record(site: str) -> dict[str, Any]:
+    from src.ingest.common import load_config
+
+    return load_config()["sites"].get(site, {}) or {}
+
+
+def site_info(deps: AgentDeps) -> dict[str, Any]:
+    """GET /site: the site served, its box and whether its results are validated here."""
+    rec = site_record(deps.site)
+    rt = deps.runtime
+    tables = getattr(rt, "tables", None)
+    validated = deps.site == training_site()
+    cfg = explore_config()
+    segments = len(tables.segments) if tables is not None else None
+    return {
+        "site": deps.site,
+        "label": rec.get("label") or deps.site.replace("_", " ").title(),
+        "bbox": rec.get("bbox"),
+        "center": rec.get("center"),
+        "timezone": rec.get("timezone"),
+        "variant": getattr(rt, "variant", None),
+        "validated": validated,
+        "caveats": [] if validated else [cfg["unvalidated_caveat"]],
+        "counts": {"segments": segments},
+    }
+
+
+def run_cap(deps: AgentDeps) -> int:
+    """The most segments a /run box may cover: the tool's cap, or more on a small site (a
+    drawn box), where a box of a few streets can hold more than that."""
+    cfg = explore_config()
+    tables = getattr(deps.runtime, "tables", None)
+    small = cfg.get("small_site_max_segments")
+    if tables is not None and small and len(tables.segments) <= small:
+        return max(MAX_RUN_SEGMENTS, int(cfg.get("small_site_run_segments", 0)))
+    return MAX_RUN_SEGMENTS
+
+
+FORM_EVIDENCE = "entered in the event form"
+
+
+def form_text(body: EventForm) -> str:
+    """The spec's text for a form: the typed values, so each value's evidence is in it."""
+    parts = [f"{k}={v}" for k, v in body.model_dump(exclude_none=True).items()]
+    return f"{FORM_EVIDENCE}: " + "; ".join(
+        p for p in parts if not p.startswith(("venue=", "gates="))
+    )
+
+
+def typed(value: Any) -> dict[str, Any]:
+    return {"value": value, "source": "user_text", "evidence": FORM_EVIDENCE}
+
+
+def map_place_dict(
+    label: str, kind: str, point: LonLat | None, osm: str | None = None, **extra: Any
+) -> dict[str, Any]:
+    confirmed = {"label": label, "point": point, "osm": osm, **extra}
+    return {
+        "value": {
+            "query": {"mention": label, "kind": kind},
+            "confirmed": {k: v for k, v in confirmed.items() if v is not None},
+        },
+        "source": "map",
+        "evidence": "placed on the map",
+    }
+
+
+def form_spec(body: EventForm, site: str, venue: dict[str, Any] | None) -> EventSpec:
+    """The event spec from the page's form. `venue` is the resolved venue place (a map
+    point or a listed or detected venue), or None for the centre of the gates."""
+    cfg = explore_config().get("event_form", {})
+    data: dict[str, Any] = {
+        "site": {"value": site, "source": "map", "evidence": "the map's site"},
+        "text": form_text(body),
+        "date": typed(body.date.isoformat()),
+        "start": typed(body.start.strftime("%H:%M")),
+        "expected_crowd": typed(body.crowd),
+        "gates": [
+            map_place_dict(g.label or f"Gate {i + 1}", "gate", g.point, role=g.role)
+            for i, g in enumerate(body.gates)
+        ],
+    }
+    if body.kind is not None:
+        data["kind"] = typed(body.kind)
+    if body.arrival_modes is not None:
+        data["arrival_modes"] = typed(dict(body.arrival_modes))
+    if body.gates_open is not None:
+        data["gates_open"] = typed(body.gates_open.strftime("%H:%M"))
+    else:
+        mins = int(cfg["gates_open_minutes_before"])
+        data["gates_open"] = {
+            "value": {"minutes": mins, "direction": "before", "anchor": "start"},
+            "source": "default",
+            "evidence": f"gates open {mins} minutes before the start: "
+            + cfg["gates_open_reason"],
+        }
+    if body.end is not None:
+        data["end"] = typed(body.end.strftime("%H:%M"))
+    else:
+        if body.kind is not None:
+            hours = float(kind_hours()[body.kind])
+            why = (
+                f"configs/features.yaml events.default_hours.{body.kind} ({hours:g} h)"
+            )
+        else:
+            hours = float(cfg["default_hours"])
+            why = cfg["default_hours_reason"]
+        data["end"] = {
+            "value": {
+                "minutes": round(hours * 60),
+                "direction": "after",
+                "anchor": "start",
+            },
+            "source": "default",
+            "evidence": f"ends {hours:g} hours after the start: {why}",
+        }
+    if venue is not None:
+        data["venue"] = venue
+    else:
+        lon = sum(g.point[0] for g in body.gates) / len(body.gates)
+        lat = sum(g.point[1] for g in body.gates) / len(body.gates)
+        data["venue"] = {
+            "value": {
+                "query": {"mention": "centre of the gates", "kind": "venue"},
+                "confirmed": {"label": "centre of the gates", "point": (lon, lat)},
+            },
+            "source": "default",
+            "evidence": "no venue given: the centre of the gates placed on the map",
+        }
+    spec = EventSpec.model_validate(data)
+    return default_arrival_modes(spec)
+
+
+def run_animation(b: Any, frame: pd.DataFrame) -> dict[str, Any]:
+    """A run's per-hour figures per segment (model and, with statements, adjusted)."""
+    hours = sorted(pd.to_datetime(frame["hour"]).unique()) if len(frame) else []
+    keys = [pd.Timestamp(h) for h in hours]
+    f = frame.assign(hour=pd.to_datetime(frame["hour"]))
+    out = []
+    for seg, g in f.groupby("segment_id", sort=False):
+        g = g.set_index("hour").reindex(keys)
+
+        def col(c: str, g=g) -> list[float | None]:
+            return [None if pd.isna(v) else round(float(v), 1) for v in g[c]]
+
+        adjusted = None
+        if "adjusted" in g and not (g["adjusted"] == g["predicted"]).all():
+            adjusted = col("adjusted")
+        out.append(
+            {
+                "segment_id": seg,
+                "total": col("predicted"),
+                "low": col("lower"),
+                "high": col("upper"),
+                "adjusted": adjusted,
+            }
+        )
+    return {
+        "kind": "run",
+        "bundle_id": b.bundle_id,
+        "hours": [k.isoformat() for k in keys],
+        "segments": out,
+        "unit": "people per hour",
+        "caveats": b.caveats,
+    }
+
+
+def forecast_animation(b: Any, run: Any) -> dict[str, Any]:
+    """A walker forecast's routes, 5-minute starts and per-segment walkers, for dots moving
+    along the routes over a choropleth. Every number is the forecast's own."""
+    if run.routes is None or run.blocks is None or not run.block_times:
+        raise HTTPException(
+            409, "this forecast has no animation data: run the walkers again"
+        )
+    cfg = explore_config()
+    cap = int(cfg.get("max_dots", 3000))
+    keep = int(cfg.get("routes_per_access_point", 2))
+    times = [pd.Timestamp(t) for t in run.block_times]
+    routes, folded = fold_routes(run.routes[run.routes["walkers"] > 1e-9], keep)
+    ppd = forecast_walkers.people_per_dot(routes, run.block_minutes, run.speed_mps, cap)
+    mode_of = dict(zip(run.access["name"], run.access["mode"]))
+    route_out = []
+    for r in routes.itertuples(index=False):
+        coords = [[round(x, 5), round(y, 5)] for x, y in r.coordinates]
+        route_out.append(
+            {
+                "route_id": r.route_id,
+                "phase": r.phase,
+                "access": {"name": r.destination, "mode": mode_of.get(r.destination)},
+                "gate": None if pd.isna(r.gate) else int(r.gate),
+                "length_m": round(float(r.length_m), 1),
+                "geometry": {"type": "LineString", "coordinates": coords}
+                if len(coords) >= 2
+                else None,
+                "starts": [compact(x) for x in r.starts],
+            }
+        )
+    blocks = run.blocks.assign(
+        walkers=run.blocks["to_venue"] + run.blocks["from_venue"],
+        block=pd.to_datetime(run.blocks["block"]),
+    )
+    segments = []
+    for seg, g in blocks.groupby("segment_id", sort=False):
+        series = g.set_index("block")["walkers"].reindex(times, fill_value=0.0)
+        segments.append({"segment_id": seg, "walkers": [compact(x) for x in series]})
+    notes = [
+        (
+            f"Each dot stands for {ppd} expected walker{'s' if ppd != 1 else ''} on a "
+            "sampled route. No individual is tracked."
+        )
+    ]
+    if folded:
+        notes.append(
+            f"To keep the map light, each access point shows its {keep} busiest "
+            "routes; walkers on its other routes are drawn on its busiest one (the "
+            "segment shading still counts every route)."
+        )
+    return {
+        "kind": "forecast",
+        "bundle_id": b.bundle_id,
+        "block_minutes": run.block_minutes,
+        "blocks": [t.isoformat() for t in times],
+        "hours": b.hours,
+        "speed_mps": run.speed_mps,
+        "people_per_dot": ppd,
+        "routes": route_out,
+        "segments": segments,
+        "routes_folded": folded,
+        "caveats": [*notes, *b.caveats],
+    }
+
+
+def compact(x: float) -> float | int:
+    """A walker count for the animation, to 3 decimals, with zero as 0 (a lighter
+    payload)."""
+    v = round(float(x), 3)
+    return 0 if v == 0 else v
+
+
+def fold_routes(routes: pd.DataFrame, keep: int) -> tuple[pd.DataFrame, int]:
+    """At most `keep` routes per phase and access point, the busiest; the others' walkers
+    and starts are added to that access point's busiest route, so totals are unchanged.
+    Returns the routes and how many were folded."""
+    if routes.empty or keep < 1:
+        return routes, 0
+    kept, folded = [], 0
+    for _, g in routes.groupby(["phase", "destination"], sort=False):
+        g = g.sort_values("walkers", ascending=False, kind="stable")
+        top, rest = g.iloc[:keep].copy(), g.iloc[keep:]
+        if len(rest):
+            folded += len(rest)
+            first = top.index[0]
+            top.at[first, "walkers"] = float(top.at[first, "walkers"]) + float(
+                rest["walkers"].sum()
+            )
+            top.at[first, "starts"] = np.asarray(top.at[first, "starts"]) + np.sum(
+                np.vstack([np.asarray(x) for x in rest["starts"]]), axis=0
+            )
+        kept.append(top)
+    return pd.concat(kept), folded
 
 
 # --------------------------------------------------------------------------------------------
@@ -1123,8 +1714,10 @@ class GraphMapData:
         if place_id.startswith(OSM_ID):
             return place_id
         if place_id.startswith("venue/"):
-            venues = events_venues()
-            return venues.get(place_id.split("/", 1)[1], {}).get("osm")
+            rest = place_id.split("/", 1)[1]
+            if rest.startswith(OSM_ID):  # a detected venue: venue/way/123
+                return rest
+            return events_venues().get(rest, {}).get("osm")
         return None
 
     def _feature(self, row) -> dict[str, Any]:
@@ -1178,19 +1771,131 @@ class GraphMapData:
             for g, *vals in zip(d.geometry, *(d[c] for c in props))
         ]
 
-    def venues(self):
+    def _in_site(self, x: float, y: float) -> bool:
+        bbox = site_record(self.runtime.site).get("bbox")
+        if not bbox:
+            return True
+        return bbox[0] <= x <= bbox[2] and bbox[1] <= y <= bbox[3]
+
+    def listed_venues(self) -> list[dict[str, Any]]:
+        """The venues of configs/events.yaml that this site's gazetteer has, inside the
+        site's box (the list is global, so other sites' venues are left out)."""
         g = self.gazetteer()
         out = []
         for key, v in events_venues().items():
             pid = f"venue/{key}"
-            row = g.loc[pid] if pid in g.index else None
+            if pid not in g.index:
+                continue
+            row = g.loc[pid]
+            if not self._in_site(row.point.x, row.point.y):
+                continue
             out.append(
                 {
                     "venue": key,
+                    "place_id": pid,
                     "name": v.get("name"),
                     "osm": v.get("osm"),
                     "capacity": v.get("capacity"),
-                    "point": [row.point.x, row.point.y] if row is not None else None,
+                    "point": [row.point.x, row.point.y],
+                    "detected": False,
                 }
             )
         return out
+
+    def detected(self):
+        """The site's detected venues in WGS84, or None (src/features/osm_tables.py)."""
+        if not hasattr(self, "_detected"):
+            from src.features.common import site_settings
+            from src.features.osm_tables import detected_venues
+
+            try:
+                d = detected_venues(site_settings(self.runtime.site))
+            except KeyError:  # a site the features config doesn't know
+                d = None
+            self._detected = d.to_crs(4326) if d is not None and len(d) else None
+        return self._detected
+
+    def venues(self):
+        """The listed venues; on a site with none, the detected ones (proposals)."""
+        listed = self.listed_venues()
+        if listed:
+            return listed
+        d = self.detected()
+        if d is None:
+            return []
+        out = []
+        for r in d.itertuples():
+            pt = r.geometry.representative_point()
+            out.append(
+                {
+                    "venue": r.place_id,
+                    "place_id": r.place_id,
+                    "name": r.name,
+                    "osm": r.osm,
+                    "capacity": None,
+                    "point": [round(pt.x, 6), round(pt.y, 6)],
+                    "detected": True,
+                    "gates": json.loads(r.gates),
+                }
+            )
+        return out
+
+    def venue_features(self) -> list[dict[str, Any]]:
+        """GET /map/venues as GeoJSON: listed venues as points; on a site with none, the
+        detected outlines with their proposed gates."""
+        from shapely.geometry import mapping
+
+        listed = self.listed_venues()
+        if listed:
+            return [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": v["point"]},
+                    "properties": {
+                        "place_id": v["place_id"],
+                        "label": v["name"],
+                        "detected": False,
+                        "gates": [],
+                    },
+                }
+                for v in listed
+            ]
+        d = self.detected()
+        if d is None:
+            return []
+        return [
+            {
+                "type": "Feature",
+                "geometry": mapping(r.geometry.simplify(0.00001)),
+                "properties": {
+                    "place_id": r.place_id,
+                    "label": r.name,
+                    "detected": True,
+                    "osm": r.osm,
+                    "tag": r.tag,
+                    "gates": json.loads(r.gates),
+                },
+            }
+            for r in d.itertuples()
+        ]
+
+    def place_segments(self, place_id: str, limit: int = 500) -> list[str] | None:
+        """The served segments of a gazetteer place: a street's own segments, else those
+        within `explore.place_segment_m` of the place. None when it has none."""
+        g = self.runtime.gazetteer()
+        row = g[g["place_id"] == place_id]
+        if row.empty:
+            return None
+        e = self.edges()
+        if place_id.startswith("street/"):
+            name = place_id.split("/", 1)[1]
+            ids = e.loc[e["name"] == name, "segment_id"].tolist()
+        else:
+            reach = float(explore_config().get("place_segment_m", 30))
+            shape = row.geometry.iloc[0]
+            if getattr(self, "_edges_site", None) is None:
+                self._edges_site = e.to_crs(g.crs)
+            near = self._edges_site
+            near = near.iloc[near.sindex.query(shape.buffer(reach))]
+            ids = near.loc[near.distance(shape) <= reach, "segment_id"].tolist()
+        return ids[:limit] or None

@@ -248,6 +248,9 @@ def create_app(
     )
     cors_raw = os.environ.get("STOA_CORS_ORIGINS", default_origins).strip()
     allow_origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+    # The map's animation and chokepoint payloads run to MBs of JSON; gzip cuts them
+    # about ten-fold. Only for clients that ask for it (Accept-Encoding).
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
@@ -465,6 +468,7 @@ def create_app(
             m = ready().get(variant)
             if m is None:
                 raise HTTPException(503, f"the {variant} model isn't loaded")
+            from src.agents import knowledge
             from src.agents.runtime import FlowRuntime
 
             runtime = FlowRuntime(state["tables"], m, variant, state.get("weather"))
@@ -473,6 +477,7 @@ def create_app(
                 map=agent_routes.GraphMapData(runtime),
                 site=state["tables"].site,
                 generate=gemini_generate(),
+                generate_knowledge=knowledge.gemini_generate(),
             )
         return state["agent"]
 

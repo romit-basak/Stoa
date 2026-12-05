@@ -86,7 +86,7 @@ GOOGLE_APPLICATION_CREDENTIALS=$PWD/.secrets/stoa-airflow-dvc.json \
 open http://localhost:8000/docs
 ```
 
-It needs the DVC data (`dvc pull`) and `segment_steepness.parquet` (`python -m src.features.segment_steepness`, or the pipeline). The bucket key is needed because the model files are in `gs://stoa-dvc-data/mlflow-artifacts`.
+It needs the DVC data (`dvc pull`) and, for a site served with the rich model, `segment_steepness.parquet` (`python -m src.features.segment_steepness`, or the pipeline). A site served portable only (`sites.<site>.serve_variants: [portable]`) doesn't need it: its release leaves the table out, and the image's warm-up loads the portable model. The bucket key is needed because the model files are in `gs://stoa-dvc-data/mlflow-artifacts`.
 
 | Setting | Default |
 |---|---|

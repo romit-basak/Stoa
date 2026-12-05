@@ -486,3 +486,22 @@ def test_tools_keep_a_run_frame_per_bundle():
     assert list(s.frames) == ["res-2", "res-3", "res-4", "res-5"]
     # A dropped frame's bundle lets go of its routes too.
     assert s.bundles["res-0"].forecast_routes is None
+
+
+def test_a_confirmed_adjustment_can_be_removed():
+    _, c = client_for()
+    sid = new(c)
+    for direction in ("more", "fewer"):
+        form = {"segment_ids": ["a"], "direction": direction}
+        cid = c.post(f"/agent/sessions/{sid}/knowledge", json={"form": form}).json()[
+            "change_id"
+        ]
+        c.post(
+            f"/agent/sessions/{sid}/changes/{cid}/confirm", json={"strength": "slight"}
+        )
+    assert len(c.get(f"/agent/sessions/{sid}/scenario").json()["adjustments"]) == 2
+    r = c.delete(f"/agent/sessions/{sid}/adjustments/0")
+    assert r.status_code == 200
+    (left,) = r.json()["adjustments"]
+    assert "fewer" in left["statement"]
+    assert c.delete(f"/agent/sessions/{sid}/adjustments/5").status_code == 404

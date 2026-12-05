@@ -1314,6 +1314,18 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
             "questions": questions,
         }
 
+    @r.delete("/agent/sessions/{sid}/adjustments/{index}")
+    def remove_adjustment(sid: str, index: int) -> dict[str, Any]:
+        """Take a confirmed adjustment out of the scenario (its position in the scenario's
+        `adjustments`). Later runs no longer apply it; past bundles keep what they said."""
+        a = sessions().get(sid)
+        s = a.session.scenarios[a.scenario_id]
+        if not 0 <= index < len(s.adjustments):
+            raise HTTPException(404, f"no adjustment {index}")
+        kept = [x for i, x in enumerate(s.adjustments) if i != index]
+        a.session.scenarios[a.scenario_id] = s.model_copy(update={"adjustments": kept})
+        return scenario_view(a)
+
     @r.get("/agent/sessions/{sid}/bundles/{bid}/animation")
     def animation(sid: str, bid: str) -> dict[str, Any]:
         """What the map animates: a run's hourly figures, or a forecast's routes and

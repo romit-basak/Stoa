@@ -149,6 +149,9 @@ For a place of a pending adjustment, add its `change_id` and use field `places` 
 
 An adjustment multiplies predictions on segments, so its places take `segment_ids` only (422 for a point or a place). Only a pending adjustment's places can be confirmed (409 after it's confirmed or rejected).
 
+### `DELETE /agent/sessions/{session_id}/adjustments/{index}`
+Removes a confirmed adjustment, by its position in the scenario's `adjustments`. Later runs no longer apply it. Returns the scenario; 404 for an index it doesn't have.
+
 ## Annotating the map: the user's own edits
 
 ### `POST /agent/sessions/{session_id}/annotations`

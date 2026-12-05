@@ -1883,7 +1883,7 @@
       return;
     }
     $("compareBtn").disabled = true;
-    openResults("Running the same day again with your edits, then comparing. The first run after a closure recomputes the network and can take a minute or two.");
+    openResults("Running the same day again with your edits, then comparing. The first run after a closure recomputes the network and can take a few minutes.");
     try {
       const after = await sess("POST", "/run", S.baseRun.body);
       S.lastRun = { bundle: after, body: S.baseRun.body };

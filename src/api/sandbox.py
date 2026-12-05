@@ -51,6 +51,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from src.api import timing
 from src.ingest import common
 from src.sites import build as site_build
 from src.sites.derive import (
@@ -656,13 +657,16 @@ def create_sandbox_app(
         "http://localhost:8501,http://127.0.0.1:8501"
     )
     cors_raw = os.environ.get("STOA_CORS_ORIGINS", default_origins).strip()
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    # The same middleware as a site's own app (src/api/app.py, create_app).
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in cors_raw.split(",") if o.strip()],
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Server-Timing"],
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
+    app.add_middleware(timing.ServerTiming)
 
     @app.get("/health")
     def health() -> dict[str, Any]:

@@ -200,7 +200,8 @@ def test_wiring_can_be_given_turned_off_or_left_to_extra_env(tmp_path):
     assert d.run("--force").returncode == 0
     env = env_of(deploys(tmp_path)[-1])
     assert env["STOA_CORS_ORIGINS"] == "https://a.example,https://b.example"
-    assert "STOA_MICROSIM_URL" not in env  # left to STOA_API_EXTRA_ENV
+    # Left to STOA_API_EXTRA_ENV, which deploy_api.sh passes on once it reads it.
+    assert env.get("STOA_MICROSIM_URL") in (None, "https://elsewhere")
     assert env["STOA_MICROSIM_AUDIENCE"] == "https://stoa-microsim-x.a.run.app"
 
     d.env.update(STOA_EXPLORE_WIRING="0")

@@ -1,6 +1,6 @@
 # Agent and map API (draft for the dashboard)
 
-The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`, `tests/api/test_agent_graph_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures, entrances and added paths need the deployed image to have the graph tables they read (docs/features/closures.md). Added paths and the detected-paths layer were added on 3 December 2026. The agent runs on the site's first served variant (`sites.<site>.serve_variants` in `configs/data.yaml`): rich for Melbourne, portable for NEU Boston.
+The endpoints the dashboard needs to run the planning agent and an editable map. They sit in `stoa-api` next to `/predict`. Status (2 December 2026): every endpoint below is built (`src/api/agent_routes.py`, tests in `tests/api/test_agent_routes.py`, `tests/api/test_agent_graph_routes.py` and `tests/api/test_walkers_route.py`). The walkers endpoint answers 409 while the walker forecast is turned off (see its section). Two parts are stubs for now: `/messages` runs intake only, and a `note` annotation is stored but not yet turned into an adjustment. Both wait for the agent's loop (build plan step 6). Closures, entrances and added paths need the deployed image to have the graph tables they read (docs/features/closures.md). Added paths and the detected-paths layer were added on 3 December 2026. The agent runs on the site's first served variant (`sites.<site>.serve_variants` in `configs/data.yaml`): rich for Melbourne, portable for NEU Boston. The Explore page's routes (`GET /site`, the event form, local knowledge and the animation payloads) are in [explore_api.md](explore_api.md).
 
 The agent behind them is in `src/agents/` (see [tools.md](../agents/tools.md)). Read "Rules for the UI" before building any screen, because several of them are core rules the API relies on the UI to keep.
 
@@ -36,7 +36,7 @@ The walkable segments in a box, for drawing and for picking. At most 5,000 featu
 Search for named places: venues, gates and entrances, stations, stops, streets, plazas. Each result is a GeoJSON feature with `place_id`, `name` and `kind`. Use it for a search box; the agent uses the same table.
 
 ### `GET /map/venues`
-The site's listed venues, with their capacity and its source where one is known.
+The site's listed venues (`configs/events.yaml`, only those inside the site's box), with their capacity and its source where one is known. On a site with none listed, the venues detected from OpenStreetMap tags, with proposed gates and no capacity. Also as GeoJSON `features` ([explore_api.md](explore_api.md), "Detected venues").
 
 ### `GET /map/detected_paths`
 Paths that the segmentation model found in aerial imagery and OpenStreetMap doesn't have (`docs/models/segmentation.md`), for a layer the user can turn on. They are model candidates: none is in any scenario until the user picks one and it is added as a path (below). A site without candidates returns an empty collection.
@@ -149,6 +149,9 @@ For a place of a pending adjustment, add its `change_id` and use field `places` 
 
 An adjustment multiplies predictions on segments, so its places take `segment_ids` only (422 for a point or a place). Only a pending adjustment's places can be confirmed (409 after it's confirmed or rejected).
 
+### `DELETE /agent/sessions/{session_id}/adjustments/{index}`
+Removes a confirmed adjustment, by its position in the scenario's `adjustments`. Later runs no longer apply it. Returns the scenario; 404 for an index it doesn't have.
+
 ## Annotating the map: the user's own edits
 
 ### `POST /agent/sessions/{session_id}/annotations`
@@ -214,7 +217,7 @@ A run whose scenario has confirmed adjustments keeps the base figures and adds t
 The same result as segments for a choropleth. Each feature's properties hold `segment_id`, `label`, `kind`, and the figures for that segment by key (`total`, `peak`, `peak_low`, `peak_high`, with adjustments also `adjusted_total`, `adjusted_peak`, `adjusted_peak_low` and `adjusted_peak_high`, or `change` and `change_pct`; for a walker forecast `walkers_peak`, `walkers_total`, `background`, `background_low`, `background_high` and `with_event`), as `{"value", "text"}`. A walker forecast's per-hour figures are under `hourly`, by kind: `{"walkers": [{"hour", "value", "text"}, …], "background": [...]}`.
 
 ### `POST /agent/sessions/{session_id}/run`
-A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments). It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
+A run straight from the UI, with no LLM: `{"segment_ids": [...], "date": "2026-12-05", "from_hour": 17, "to_hour": 23}`, or `"bbox"` instead of `segment_ids` (at most 200 segments, or 2,000 on a small site such as a drawn box). `to_hour` is the hour after the last, so a full day is `"from_hour": 0, "to_hour": 24`. It returns a bundle, like the agent's `run_prediction`. This is the form fallback: the dashboard must work with the LLM off (llm_agents.md, "Fallbacks").
 
 ### `POST /agent/sessions/{session_id}/walkers`
 The event's own crowd walking to and from the venue (the forecast mode, [forecast.md](../simulation/forecast.md)), straight from the UI, as the agent's `run_walkers` does. The body is optional: `{}` reports the 10 segments with the most walkers, `{"segment_ids": [...]}` or `{"bbox": [minLon, minLat, maxLon, maxLat]}` (at most 200 segments) reports those. It runs on the scenario's confirmed event only, routed around its confirmed closures, and doesn't count against the agent's run budget.
@@ -247,7 +250,9 @@ It returns a bundle of kind `forecast`:
 }
 ```
 
-Errors: 409 while the walker forecast is turned off (`walkers.enabled` in `configs/agents.yaml`; off until the tool's own configuration passes the check against past games, forecast.md "Validation"), and 422 with the reason when the event isn't ready: no confirmed event, the venue or a gate not confirmed on the map, the crowd, times or arrival shares missing, a sellout at a venue with no listed capacity, or a car share with no confirmed parking. Show the walkers' caveats with the map as for any bundle; they include that the walkers don't queue or slow down, so the numbers are not a crowd-safety, capacity or crowding assessment.
+Gates confirmed with a `role` (the event form, explore_api.md) are used on arrival (`entry`), on departure (`exit`) or both; gates without one are used both ways. Confirmed local-knowledge adjustments change the walkers' route costs where their conditions hold (forecast.md, "Local knowledge"). The animation for a walker bundle is `GET .../bundles/{bundle_id}/animation` (explore_api.md).
+
+Errors: 409 while the walker forecast is turned off (`walkers.enabled` in `configs/agents.yaml`; on for the demo since 5 December 2026, still marked unvalidated, so every bundle carries the validation summary), and 422 with the reason when the event isn't ready: no confirmed event, the venue or a gate not confirmed on the map, the crowd, times or arrival shares missing, a sellout at a venue with no listed capacity, or a car share with no confirmed parking. Show the walkers' caveats with the map as for any bundle; they include that the walkers don't queue or slow down, so the numbers are not a crowd-safety, capacity or crowding assessment.
 
 ### `POST /agent/sessions/{session_id}/compare`
 `{"before": "<bundle_id>", "after": "<bundle_id>"}`, two runs over the same hours, gives a comparison bundle (`change` and `change_pct` per segment), as the agent's `compare` does. Typically: run, draw a closure, run again, compare. Built.

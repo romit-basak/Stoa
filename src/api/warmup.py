@@ -65,14 +65,29 @@ def warm(runtime, segment_id: str) -> dict[str, float]:
     return times
 
 
+def served_variant(site: str | None) -> str:
+    """The variant the API serves the agent with: the site's first served variant (rich for
+    the training site, portable for a site served portable only)."""
+    from src.features.common import load_features_config
+    from src.ingest.common import load_config
+
+    site = site or load_features_config()["counts_hourly"]["site"]
+    return next(iter(load_config()["sites"][site].get("serve_variants", ("rich",))))
+
+
 def main() -> int:
     from src.agents.runtime import FlowRuntime
     from src.api.app import example_segment
 
     setup_logging()
-    uri = os.environ.get("STOA_MODEL_URI_RICH", "/app/serving/rich")
-    runtime = FlowRuntime.load(uri, os.environ.get("STOA_SITE") or None)
-    segment = example_segment(runtime.tables)
+    site = os.environ.get("STOA_SITE") or None
+    variant = served_variant(site)
+    uri = os.environ.get(f"STOA_MODEL_URI_{variant.upper()}", f"/app/serving/{variant}")
+    runtime = FlowRuntime.load(uri, site, variant)
+    # A site with no count sensors has no sensor segment to name: any served one will do.
+    segment = example_segment(runtime.tables) or next(
+        iter(runtime.tables.segments.index), None
+    )
     if segment is None:
         log.error("the served tables name no segment to warm up on")
         return 1

@@ -445,9 +445,77 @@ For Melbourne, the API serves the pieces the demonstrations need: predictions an
   \item Tracking and registry: MLflow with DVC data version tags; champion and challenger aliases; gates (10\% below Space Syntax, interval coverage, worst-slice ratio).
   \item CI/CD: GitHub Actions tests, path-filtered retrain triggers, the deploy workflow with canary and rollback.
   \item Serving: Cloud Run, model baked into the image, session affinity, resource sizing.
-  \item Monitoring: data drift checks, weekly decay check on holdout sensors, retrain trigger, email notifications.
   \item Cost: precomputed heavy work, LLM only for intake and narration.
 \end{itemize}
+
+\subsection{Monitoring, drift and retraining}
+
+Two monitors watch the serving model, and one shared trigger decides
+whether to retrain, so the two can never both start training. The
+results of the decay check, including the backtest its thresholds come
+from, are in Section~\ref{sec:results}.
+
+\paragraph{Model decay.} Every Monday, the last task of
+\texttt{stoa\_pipeline}, \texttt{check\_decay}
+(\src{src/models/flow/monitor.py}), scores each champion on the holdout
+sensors over the latest 28 days and compares its log MAE with the same
+model's holdout score from training: the same sensors and metric, only
+the hours are new. A variant has decayed when the window's error is more
+than 20\% above that score, and a retrain is requested only after two
+weekly checks in a row, so one bad week, such as a broken sensor, cannot
+start one. Windows touching the university summer break (15 December to
+31 January) are only logged, since a retrain does not fix the empty
+campus, with an email above 1.45 times the training-time score
+(\src{docs/models/monitoring.md}; \texttt{monitor} in
+\src{configs/models.yaml}).
+
+\paragraph{Data drift.} The check in \texttt{validate} scores each
+feature against the training frame built from the same table, so it
+catches a change in how features are built, not a shift in recent data.
+A separate daily task, \texttt{drift\_decision}
+(\src{src/pipeline/drift_trigger.py}), compares the latest 28 days with
+the same weeks one, two and three years earlier, pooled. Whole years back
+keep the weekdays, the season and that time of year's events aligned, so
+they cancel out. Each monitored input, and the hourly count itself on a
+log scale, gets a population stability index on ten bins from the earlier
+weeks, and a score above 0.25 counts as drift. The two kinds of drift lead
+to different actions, because a retrain can fix only one of them. Drift
+in the counts means people now walk differently from what the model
+learned, so it asks for a retrain. Drift in the inputs alone (weather,
+or which sensors report) only sends an alert, at most weekly, when at
+least three of them drift. Calendar flags such as the Metro Tunnel
+opening are not monitored, since they drift by definition after their
+date (\src{docs/pipeline/drift_retrain.md}; \texttt{drift\_monitor} in
+\src{configs/validation.yaml}).
+
+\paragraph{One retrain trigger.} Both monitors write a request; neither
+starts training. \texttt{request\_retrain}
+(\src{src/models/flow/retrain_trigger.py}) runs after them and starts
+\texttt{stoa\_train} when a request is fresh (made within 24 hours) and no
+training run or earlier trigger started within 14 days. It emails the
+team why, and passes the reason (\texttt{decay} or \texttt{drift}) to
+\texttt{stoa\_train} (\texttt{retrain\_trigger} in
+\src{configs/models.yaml}). Airflow trigger rules keep one failure from
+silencing a monitor: both monitors run as long as \texttt{validate}
+passed, even if the simulation or dashboard tasks failed, and
+\texttt{request\_retrain} runs once both have finished, so a failed drift
+check cannot drop a decay request.
+
+\paragraph{Retraining and promotion.} A triggered \texttt{stoa\_train}
+retrains on the latest versioned data, runs the same gates as any
+training run, and promotes the new model to \texttt{champion} only if it
+is better; otherwise it is registered as \texttt{challenger} and the
+champion keeps serving. A run started for decay has a second way to
+replace the champion: at least 5\% lower error on the window where the
+decay was seen, and no worse on all holdout hours
+(\texttt{decay\_margin} in \src{configs/models.yaml}). Each new champion
+is published as a release and deployed to Cloud Run with a smoke-tested
+canary (\src{docs/api/deployment.md}).
+
+\paragraph{Notifications.} The team is emailed when retraining is
+triggered and why, when training finishes (what was registered and
+whether the champion changed), when inputs drift without a retrain, and
+when any task fails.
 
 % =====================================================================
 \section{Limitations}

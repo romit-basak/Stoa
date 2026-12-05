@@ -82,7 +82,7 @@ areas:
         taxi_rank_node_7020727871: {osm: node/7020727871, weight: 1}
 
     # JuPedSim around the lead sensor (src/simulation/microsim.py).
-    microsim:
+    microsim: &microsim
       # Each route's corridor runs this far before and after the lead sensor.
       before_m: 150
       after_m: 150
@@ -501,3 +501,30 @@ event_excess:
       - {night: "2026-11-14", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}
       - {night: "2026-11-27", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}
       - {night: "2026-11-28", sensor: 135, venue: marvel, dir: data/simulation/marvel_stadium}
+
+# Live chokepoint runs on any site (src/simulation/chokepoint.py, chokepoint_run.py and the
+# stoa-microsim service; docs/simulation/chokepoint.md).
+chokepoint:
+  radius_m: 150
+  # Half a walkway's width either side of each forecast route: an assumption, as for the
+  # microsimulation's corridors (OSM has no width for most paths).
+  half_width_m: 3.0
+  # Where a mapped path runs through a building footprint (an arcade or a passage), a strip
+  # this far either side of it is kept walkable.
+  passage_half_width_m: 0.6
+  # The counting line through the chosen point reaches this far either side of it.
+  line_half_length_m: 15.0
+  minutes: 15
+  max_minutes: 15
+  max_agents: 2000
+  seed: 7
+  # The walking model: the microsimulation's settings (areas.melbourne_park.microsim), with
+  # the run capped at the chokepoint limit. Walking speed comes from the forecast.
+  model:
+    <<: *microsim
+    max_minutes: 15
+    # Exits sit this far inside the area's edge (JuPedSim refuses one touching it).
+    exit_inset_m: 0.05
+  speed_mps: 1.3
+  # The service at STOA_MICROSIM_URL must answer within this many seconds.
+  timeout_s: 150

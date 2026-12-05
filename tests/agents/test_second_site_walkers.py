@@ -163,3 +163,16 @@ def test_route_segments_run_in_walking_order_for_the_chokepoint(layers):
             assert segs[-1] in incident(*ss.ENTRY)
         else:  # the gate outwards
             assert segs[0] in incident(*ss.EXIT)
+
+
+def test_no_weather_for_the_hours_leaves_routes_as_they_are(layers):
+    def no_weather(hours):
+        raise ValueError("no weather covers those hours")
+
+    base = forecast(layers)
+    adj = adjustment("fewer", "dark", base.hourly["segment_id"].head(3).tolist())
+    run = forecast(layers, adjustments=[adj], context=no_weather)
+    assert walkers_on(run, adj.segment_ids()) == pytest.approx(
+        walkers_on(base, adj.segment_ids())
+    )
+    assert "isn't applied to the walkers' routes" in run.adjustment_notes[0]

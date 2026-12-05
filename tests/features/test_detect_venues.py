@@ -137,3 +137,21 @@ def test_map_venues_offer_detected_venues_when_none_is_listed(site, monkeypatch)
     ).set_index("segment_id", drop=False)
     assert m.place_segments("street/Test Street") == ["1-0"]
     assert m.place_segments("street/Nowhere") is None
+
+
+def test_a_place_that_isnt_a_street_takes_the_segments_near_it(monkeypatch):
+    gaz = gpd.GeoDataFrame(
+        {"place_id": ["node/9"], "kind": ["entrance"], "name": ["Gate 9"]},
+        geometry=[Point(144.9600, -37.8100)],
+        crs=4326,
+    ).to_crs(28355)
+    m = agent_routes.GraphMapData(StubRuntime(gaz))
+    m._edges = gpd.GeoDataFrame(
+        {"segment_id": ["near-0", "far-0"], "name": [None, None]},
+        geometry=[
+            LineString([(144.9600, -37.81015), (144.9605, -37.81015)]),  # ~17 m
+            LineString([(144.9600, -37.8110), (144.9605, -37.8110)]),  # ~110 m
+        ],
+        crs=4326,
+    ).set_index("segment_id", drop=False)
+    assert m.place_segments("node/9") == ["near-0"]

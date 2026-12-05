@@ -476,7 +476,14 @@ def adjustment_costs(
     if not adjustments:
         return {}, []
     order = sorted(set(hours.values()))
-    ctx = context(order)
+    try:
+        ctx = context(order)
+    except ValueError as e:  # no weather for those hours (BadHours)
+        return {}, [
+            f"Your statement \"{adj.statement}\" isn't applied to the walkers' routes: "
+            f"the hours' sun and weather aren't known ({e})."
+            for adj in adjustments
+        ]
     phases = event_phases(event, order, today)
     ccfg = condition_config()
     costs: dict[str, dict[str, float]] = {}

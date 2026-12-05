@@ -1881,6 +1881,9 @@ class GraphMapData:
         else:
             reach = float(explore_config().get("place_segment_m", 30))
             shape = row.geometry.iloc[0]
-            near = e.to_crs(g.crs)
+            if getattr(self, "_edges_site", None) is None:
+                self._edges_site = e.to_crs(g.crs)
+            near = self._edges_site
+            near = near.iloc[near.sindex.query(shape.buffer(reach))]
             ids = near.loc[near.distance(shape) <= reach, "segment_id"].tolist()
         return ids[:limit] or None

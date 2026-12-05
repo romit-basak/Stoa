@@ -155,7 +155,7 @@ It returns the scenario (agent_api.md), with each field's source. Then call `POS
 
 **Errors:**
 - **422** when the text isn't a statement about where people walk ("Tell me which streets this is about and whether people walk there more or less").
-- **503** when the parser is down. The page then offers a form: pick segments, more or fewer, an hour range and a strength. It sends that as `{"form": {...}}` to the same route, with no LLM involved.
+- **503** when the parser is down. The page then offers a form: pick segments, more or fewer, an hour range and a strength. It sends that to the same route, with no LLM involved, as `{"form": {"statement": "…", "segment_ids": ["…"], "direction": "more" | "fewer", "from_hour": 18, "to_hour": 24, "strength": "slight" | "moderate" | "strong"}}` (`to_hour` is the hour after the last one). It answers like a parsed statement, with the places already holding `segment_ids`; the page shows it as a pending change with the strength the user picked, and the user still presses Confirm.
 
 **What the adjustment does:**
 - **Predictions:** confirmed adjustments change `/run` and `/predict` figures as labelled pairs ("model" and "with your statement").
@@ -176,7 +176,7 @@ It returns the scenario (agent_api.md), with each field's source. Then call `POS
 }
 ```
 
-`/run` takes `"from_hour": 0, "to_hour": 23` for a full day.
+`/run` takes `"from_hour": 0, "to_hour": 24` for a full day (`to_hour` is the hour after the last one).
 
 **For a forecast bundle (an event):**
 
@@ -258,5 +258,10 @@ It answers within about 2 minutes:
 ## Replays
 
 `?replay=<name>` makes the page read every response from `{replay_url}<name>/` instead of calling an API.
-- **File names:** the method and the path with `/` replaced by `_`, for example `POST_agent_sessions_X_walkers.json`. Session and bundle ids are recorded as `X` and `B`.
+- **File names:** the method and the path with `/` replaced by `_`, for example `POST_agent_sessions_X_walkers.json`. Session and bundle ids are recorded as `X` and `B`, a drawn site's id as `S`, and the query string is dropped. Paths are relative to the base the call went to (the sandbox for `/sites`, else the site base URL).
+- **Repeats:** a second call to the same file name is saved as `<name>.2.json`, a third as `.3.json`; the page asks for the same numbers and reuses the last file it read when one is missing.
+- **Errors** are saved as `{"__status": <code>, "detail": ...}` and replayed as that error.
+- **`manifest.json`** in the folder names the site (`site`, `label`, `kind`: `prebuilt` or `box`) so the page opens it at once.
 - **Recording:** `python -m src.dashboard.record_replay --name <name> --script <steps.yaml>` runs the steps against live APIs and saves the files. The page plays them back with the network off.
+
+The page itself, how to run it locally and how it behaves when a route is missing: [docs/dashboard/explore.md](../dashboard/explore.md).

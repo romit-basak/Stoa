@@ -7,7 +7,13 @@
 # Passes when /health lists both variants, /model serves the expected release (if given), and
 # /predict returns a sane prediction from each variant for a sensor segment (the one /model
 # names, since segment IDs change with the OSM extract) at 08:00 and 13:00 tomorrow,
-# Melbourne time (the forecast's range). Exits non-zero on the first failure.
+# Melbourne time (the forecast's range). Then the agent and map routes, which read the graph
+# and OSM layers in the release: a session is created and runs one hour on that segment (no
+# LLM, no network edit), /map/segments answers for a small box around the site's centre,
+# /map/venues answers, and /storefronts/compare answers for the centre (a candidate there may
+# not snap to a storefront; the check is that the tables loaded). Set STOA_SMOKE_STOREFRONTS=0
+# for a site without storefront tables. Closures and walkers are left out: they take minutes.
+# Exits non-zero on the first failure.
 # For a service that isn't public, set STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token).
 set -euo pipefail
 url=${1:?usage: smoke_api.sh <base url> [expected release]}
@@ -45,6 +51,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 d = (datetime.now(ZoneInfo("Australia/Melbourne")) + timedelta(days=1)).date()
 print(f"{d}T08:00 {d}T13:00")')
+day=${h1%T*}
 for v in rich portable; do
   body="{\"variant\":\"$v\",\"segment_ids\":[\"$segment\"],\"hours\":[\"$h1\",\"$h2\"]}"
   out=$(get "$url/predict" -H 'content-type: application/json' -d "$body") || fail "/predict $v: $out"
@@ -60,4 +67,38 @@ print(f"{sys.argv[1]}: {r['model_version']}: "
       + ", ".join(f"{p['hour']} {p['predicted_count']:.0f} [{p['lower']:.0f}-{p['upper']:.0f}]" for p in preds))
 PY
 done
+site=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["site"])' <<<"$model")
+read -r lon lat < <(python3 -c 'import json,sys; c=json.load(sys.stdin)["center"]; print(c[0], c[1])' <<<"$model")
+post() { get "$1" -H 'content-type: application/json' -d "$2"; }
+
+session=$(post "$url/agent/sessions" "{\"site\":\"$site\"}") || fail "/agent/sessions: $session"
+sid=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])' <<<"$session") \
+  || fail "/agent/sessions returned $session"
+body="{\"segment_ids\":[\"$segment\"],\"date\":\"$day\",\"from_hour\":8,\"to_hour\":9}"
+out=$(post "$url/agent/sessions/$sid/run" "$body") || fail "agent run: $out"
+OUT=$out python3 -c '
+import json, os
+b = json.loads(os.environ["OUT"])
+assert b.get("bundle_id") and b.get("figures"), b
+print("agent run:", b["bundle_id"], b.get("model"))' || fail "agent run returned $out"
+
+box=$(python3 -c "print(f'{$lon-0.002},{$lat-0.002},{$lon+0.002},{$lat+0.002}')")
+out=$(get "$url/map/segments?bbox=$box") || fail "/map/segments: ${out:0:300}"
+OUT=$out python3 -c '
+import json, os
+f = json.loads(os.environ["OUT"])["features"]
+assert f, "no segments around the centre"
+print("map segments:", len(f))' || fail "/map/segments returned ${out:0:300}"
+out=$(get "$url/map/venues") || fail "/map/venues: ${out:0:300}"
+echo "map venues: ok"
+
+if [[ "${STOA_SMOKE_STOREFRONTS:-1}" != 0 ]]; then
+  body="{\"candidates\":[{\"lon\":$lon,\"lat\":$lat}],\"date\":\"$day\"}"
+  out=$(post "$url/storefronts/compare" "$body") || fail "/storefronts/compare: ${out:0:300}"
+  OUT=$out python3 -c '
+import json, os
+r = json.loads(os.environ["OUT"])
+assert len(r["candidates"]) == 1, r
+print("storefronts:", r["area"], r["model_version"])' || fail "/storefronts/compare returned ${out:0:300}"
+fi
 echo "SMOKE OK: $url"

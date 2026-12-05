@@ -147,6 +147,23 @@ stanford_drone:
   # Count window: 1,800 frames, a minute at the videos' 30 frames per second.
   frames_per_window: 1800
 
+# Jülich Pedestrian Dynamics Data Archive: controlled experiments, to check the
+# microsimulation's walking model (speed against density, flow through a bottleneck).
+# CC BY 4.0 (the archive's terms, checked 4 Dec 2026; the dataset pages note nothing else).
+# Credit the archive, the HERMES project and each dataset's DOI. Trajectories and metadata
+# only, no video.
+juelich:
+  archive_url: https://ped.fz-juelich.de/da/
+  license: CC BY 4.0
+  base_url: https://ped.fz-juelich.de/experiments/2009.05.12_Duesseldorf_Messe_Hermes/data/zip
+  datasets:
+    corridor:   # unidirectional flow, open boundary, 2D (HERMES, Düsseldorf, May 2009)
+      doi: 10.34735/ped.2009.14
+      files: [2009unidirectional_open_metadata.json, 2009unidirectional_open_trajectories_txt.zip]
+    bottleneck: # flow through a bottleneck (HERMES, Düsseldorf, May 2009)
+      doi: 10.34735/ped.2009.6
+      files: [2009bottleneck_metadata.json, 2009bottleneck_trajectories_txt.zip]
+
 osm:
   # BBBike weekly city extracts. Melbourne extract covers lon 144.68-145.30, lat -38.02 to -37.53.
   extracts:

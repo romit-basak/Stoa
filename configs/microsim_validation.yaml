@@ -1,0 +1,52 @@
+# Checks the microsimulation's walking model against controlled experiments
+# (src/simulation/microsim_validation.py, docs/simulation/microsim_validation.md).
+# Data: Jülich Pedestrian Dynamics Data Archive, HERMES 2009 (configs/data.yaml, juelich).
+
+data_dir: data/raw/juelich
+output_dir: docs/simulation/microsim_validation
+# Every sampled density and speed (large; not tracked).
+samples_dir: data/simulation/microsim_validation
+
+# The JuPedSim settings under test are the microsimulation's own: time step and body
+# radius from this area's `microsim` block, desired speed from its `walkers` block
+# (configs/simulation.yaml).
+settings_from: melbourne_park
+
+# Positions are recorded, and observed frames kept, every this many seconds.
+record_s: 0.25
+# An agent's speed at time t is its displacement from t - w/2 to t + w/2, over w.
+speed_window_s: 1.0
+
+corridor:
+  # Measurement area: the full corridor width, this far either side of its middle (y = 0).
+  half_length_m: 1.0
+  # The area before the corridor (y from 4 to 8 m) has no walls in the metadata; its sides
+  # are set from where people walked in that run (1st and 99th percentile of x), plus this.
+  upstream_margin_m: 0.25
+  # Density bins for the speed-density curve, people per square metre.
+  density_bins: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
+  # A bin is compared only if both the experiment and the simulation have this many samples.
+  min_samples: 20
+  # The run's middle: between these quantiles of the times people crossed y = 0.
+  middle_quantiles: [0.25, 0.75]
+
+bottleneck:
+  # Flow through the gap: people crossing y = 0 between these quantiles of crossing time.
+  flow_quantiles: [0.1, 0.9]
+
+# A second run with the desired speed set to the experiments' own free walking speed: the
+# median speed in the corridor at densities below this. Reported next to the default, not
+# adopted.
+free_speed_below_density: 0.5
+
+# Time gap: how many seconds of headway the Collision Free Speed Model keeps to the person
+# ahead (JuPedSim's default, and the microsimulation's, is 1). Written down before any run
+# was scored: with the free speed, each value below is run on every corridor run; the one
+# with the lowest mean absolute error in specific flow over the selection runs (every other
+# corridor run, sorted by name, starting with the first) is chosen, and every variant is
+# then reported on the other corridor runs and on the bottleneck runs, which play no part
+# in the choice. Reported, not adopted: changing the microsimulation is a team decision.
+time_gap_grid: [1.0, 0.75, 0.5, 0.25]
+
+# Longest simulated time per run, seconds.
+max_seconds: 600

@@ -78,7 +78,7 @@ See `docs/data_cards/` for one card per dataset and `docs/data_licenses.md` for 
 | Events | Event features | AFL fixtures (Squiggle) and crowds (AFL Tables): facts, credit the source. Other events hand-curated with a source per row |
 | Calendars | Holidays, school terms, university terms | `holidays` package (MIT); `configs/calendars/` (hand-maintained; never scrape unimelb.edu.au) |
 | Stanford Drone Dataset | Route-choice validation; academic calibration demo | CC BY-NC-SA 3.0: validation and demonstration only; no model fine-tuned on it is shipped or distributed |
-| Controlled pedestrian experiments (e.g., Jülich archive) | Microsimulation validation | **VERIFY** availability and licence |
+| Jülich pedestrian experiments (HERMES 2009 corridor and bottleneck) | Microsimulation validation | CC BY 4.0; credit the archive and DOIs |
 | MBTA Gated Station Entries | NEU Boston checks: T arrivals near campus (Ruggles, Mass Ave, Symphony) | CC0. Station entries, not pedestrian counts on segments; never a training label |
 | NYC DOT pedestrian counts | Cross-city transfer test only | NYC Open Data Law: no use restrictions. **Never train on it** (it would void the test) |
 

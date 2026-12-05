@@ -229,6 +229,98 @@ The script:
 
 `CURRENT` moves again at the next `stoa_train` publish of a different champion. To keep the older model served after a retrain, also roll back the registry on the VM: `python -m src.models.flow.registry --rollback`. Running the script needs `run.admin` and write access to the bucket.
 
+## Explore services
+
+The Explore map (`/explore` on the dashboard, [docs/dashboard/explore.md](../dashboard/explore.md)) talks to five services besides the dashboard. All run in `stoa-511822`, `us-east1`, from images in the `stoa` Artifact Registry repository.
+
+| Service | Serves | Size | Access | Deployed by |
+|---|---|---|---|---|
+| `stoa-api` | Melbourne, both models | 4 vCPU, 8 GiB | public | `deploy-api.yml` (push, publish, 6-hourly) or `deploy_api.sh` |
+| `stoa-api-boston` | Boston, portable model | 4 vCPU, 12 GiB (`serve_resources`) | public | `deploy_cities.sh`, which starts `deploy-api.yml` with `site=boston` |
+| `stoa-api-manhattan` | Manhattan, portable model | 4 vCPU, 12 GiB | public | the same, `site=manhattan` |
+| `stoa-api-sandbox` | Melbourne at its root, drawn boxes under `/sites` (`STOA_SANDBOX=1`) | 4 vCPU, 8 GiB, CPU always allocated | public; runs as `stoa-sandbox@` | `deploy_sandbox.sh` |
+| `stoa-microsim` | JuPedSim chokepoint runs ([chokepoint.md](../simulation/chokepoint.md)) | 2 vCPU, 4 GiB, concurrency 1, timeout 300 s, x86 | private: `roles/run.invoker` for the API accounts | `deploy_microsim.sh` |
+| `stoa-dashboard` | the dashboard and the Explore page | 1 vCPU, 512 MiB | public with `STOA_DASHBOARD_PUBLIC=1` | `deploy_dashboard_cloudrun.sh` |
+
+All of them scale to zero (min 0, max 2) until `demo_day.sh up` says otherwise.
+
+**Wiring.** Every API deploy goes through `deploy_api.sh`, by hand or from the workflow. It looks up `stoa-microsim` and `stoa-dashboard` and sets three variables on the revision:
+- `STOA_MICROSIM_URL`: where the chokepoint route sends runs;
+- `STOA_MICROSIM_AUDIENCE`: the audience of the ID token it sends there (`src/api/service_auth.py`);
+- `STOA_CORS_ORIGINS`: both of the dashboard's addresses, plus `http://localhost:8501` and `http://127.0.0.1:8501` for the page run locally.
+
+`STOA_API_MICROSIM_URL` and `STOA_API_CORS_ORIGINS` override the lookups, and `STOA_EXPLORE_WIRING=0` turns them off for a trial service. A service that isn't found leaves its variables unset: the chokepoint route then answers 503 and the API's default origins apply. An API deployed before the microsim or the dashboard existed picks them up at its next deploy. The dashboard's `STOA_EXPLORE_CONFIG` (sites, `sandbox_url`, optional `replay_url` from `STOA_EXPLORE_REPLAY_URL`) is built from the services deployed at the time, so the dashboard goes last. It goes in through `--env-vars-file`, since the JSON holds commas.
+
+**ID token.** The microsim is private, so the API has to send an ID token for it. That takes one change in `src/api/chokepoint_routes.py`'s `call_service`: `requests.post(..., timeout=timeout_s, headers=service_auth.auth_headers())`. Until that change is deployed, deploy the microsim with `STOA_MICROSIM_PUBLIC=1`. Each request carries its own geometry and no personal data, and `--concurrency 1` with max 2 instances caps the bill.
+
+### One-time IAM (project owner)
+
+```bash
+P=stoa-511822
+# The sandbox's runtime account: read and write gs://stoa-dvc-data/sandbox/, nothing else.
+gcloud iam service-accounts create stoa-sandbox --display-name "Stoa sandbox API" --project $P
+SBX=stoa-sandbox@$P.iam.gserviceaccount.com
+cat > sandbox-condition.yaml <<'YAML'
+title: stoa-sandbox-cache
+description: Objects under sandbox/, and listing that prefix
+expression: >-
+  resource.name.startsWith("projects/_/buckets/stoa-dvc-data/objects/sandbox/") ||
+  (resource.name == "projects/_/buckets/stoa-dvc-data" &&
+   api.getAttribute("storage.googleapis.com/objectListPrefix", "").startsWith("sandbox/"))
+YAML
+gcloud storage buckets add-iam-policy-binding gs://stoa-dvc-data \
+  --member "serviceAccount:$SBX" --role roles/storage.objectUser \
+  --condition-from-file=sandbox-condition.yaml
+# Whoever runs deploy_sandbox.sh deploys as that account.
+gcloud iam service-accounts add-iam-policy-binding $SBX --project $P \
+  --member "user:<deployer>" --role roles/iam.serviceAccountUser
+# deploy_microsim.sh grants these itself; by hand they are:
+for sa in 993920967496-compute@developer.gserviceaccount.com $SBX; do
+  gcloud run services add-iam-policy-binding stoa-microsim --region us-east1 --project $P \
+    --member "serviceAccount:$sa" --role roles/run.invoker
+done
+```
+
+If the sandbox pre-fills BBBike extracts from the bucket, keep them under `sandbox/` too: it is the only prefix the sandbox's account can read. `stoa-ci-trigger` needs nothing new: `run.admin` covers the lookups.
+
+### Bringing everything up
+
+In this order, from a checkout of `main` with gcloud logged in:
+
+```bash
+ops/gcp/deploy_microsim.sh --cloud-build             # 1. the microsim (STOA_MICROSIM_PUBLIC=1 until the ID token ships)
+gh workflow run deploy-api.yml -f force=true          # 2. Melbourne, to pick up the wiring
+# 3. Boston and Manhattan: publish each release on the VM (ops/vm/vm.sh ssh), then
+#    cd /srv/stoa && sudo docker compose exec -T airflow-scheduler \
+#      bash -c 'cd /opt/stoa && python -m src.serving.publish --site boston'   (and manhattan)
+ops/gcp/deploy_cities.sh --force                      #    starts deploy-api.yml for each
+ops/gcp/deploy_sandbox.sh --cloud-build               # 4. the sandbox
+STOA_DASHBOARD_PUBLIC=1 ops/gcp/deploy_dashboard_cloudrun.sh   # 5. the dashboard, last
+ops/gcp/demo_day.sh up                                # 6. on the day; `down` after grading
+```
+
+Each deploy smoke-tests what it deployed: `smoke_api.sh` for the APIs (the sandbox included, at its Melbourne root) and `smoke_microsim.sh` for the microsim (`/health`, then five walkers along a 60 m corridor). Their tests, with gcloud faked, are in `tests/ops/test_explore_ops.py`.
+
+### Demo day and costs
+
+`ops/gcp/demo_day.sh up` keeps one instance of each service warm with CPU always allocated; `down` puts them back to min 0 with throttled CPU; `status` shows each service's settings and what `up` costs.
+- Minimum instances use the service-level setting (gcloud's `--min`). It needs no new revision and survives a redeploy, since `deploy_api.sh` only sets the revision's own minimum (`STOA_API_MIN_INSTANCES`, 0).
+- CPU allocation is a revision setting. The script changes it only when the latest revision is the one serving: a failed candidate or a rollback would otherwise become the template of the new revision. A redeploy keeps whichever setting the service has.
+- `down` leaves the sandbox's CPU always allocated. Its boxes build after `POST /sites` has answered, and with min 0 an idle sandbox costs nothing.
+- API services are changed under the deploy lock, so the script never races a deploy.
+
+Warm, CPU always allocated (instance-based billing, Tier 1 prices: $0.000018 per vCPU-second and $0.000002 per GiB-second, before the free tier):
+
+| Service | Size | Per hour |
+|---|---|---|
+| `stoa-api`, `stoa-api-sandbox` | 4 vCPU, 8 GiB | $0.317 each |
+| `stoa-api-boston`, `stoa-api-manhattan` | 4 vCPU, 12 GiB | $0.346 each |
+| `stoa-microsim` | 2 vCPU, 4 GiB | $0.158 |
+| `stoa-dashboard` | 1 vCPU, 512 MiB | $0.068 |
+| All six | | about $1.55 an hour, $37 a day |
+
+A second instance under load bills on top while it runs. After `down`, idle services cost nothing; images and the sandbox cache cost storage only.
+
 ## Staged bad-canary test (4 December 2026)
 
 A deploy that would serve a broken revision never leaves it serving. We checked both ways a candidate can fail, on a throwaway service (`stoa-api-canary`, same region, same script as CI, deleted afterwards). `stoa-api` was not touched. Each bad revision was a deliberate fault in a working copy of `main` at `d888824`. The faults were never committed.

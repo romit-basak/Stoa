@@ -87,6 +87,16 @@ def test_a_route_starting_inside_has_an_inside_entry():
     assert area.paths["offset_m"].iloc[0] == 0.0
 
 
+def test_the_counting_line_at_a_gate_sits_a_few_metres_in():
+    # Both routes end at the point, as at a gate: a line through the end itself would sit
+    # inside the exits, so nobody would cross it.
+    routes = pd.DataFrame({"route": [0, 1], "segments": [["w"], ["s"]]})
+    area = ck.build_area(routes, cross_edges(), None, (0.0, 0.0))
+    mid = area.line.mean(axis=0)
+    assert np.linalg.norm(mid) == pytest.approx(ck.LINE_END_MARGIN_M, abs=0.1)
+    assert LineString(area.line).intersects(LineString(area.paths["path"].iloc[0]))
+
+
 def test_a_mapped_path_through_a_building_keeps_a_passage():
     arcade = box(-20, -10, 20, 10)  # over the east-west street at the point
     area = ck.build_area(ROUTES, cross_edges(), [arcade], (30.0, 0.0))

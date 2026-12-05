@@ -30,6 +30,10 @@ from src.simulation.microsim import chain, cut, distances, point_at
 
 MAX_AGENTS = 2000
 SAMPLE_M = 0.5
+# The counting line stays this far from either end of the route it crosses. At a gate,
+# where routes start and finish, a line through the end itself sits inside the exits and
+# spawn points, so no one would cross it.
+LINE_END_MARGIN_M = 5.0
 
 
 class NoRouteNearby(ValueError):
@@ -217,7 +221,13 @@ def build_area(
     if near_path is None:
         raise NoRouteNearby(f"no forecast route passes within {radius_m:.0f} m")
     at = LineString(near_path).project(Point(snapped))
-    line = clip_line(crossing_line(near_path, at, line_half_length_m), area, snapped)
+    margin = min(LINE_END_MARGIN_M, distances(near_path)[-1] / 2)
+    at = min(max(at, margin), distances(near_path)[-1] - margin)
+    line = clip_line(
+        crossing_line(near_path, at, line_half_length_m),
+        area,
+        point_at(near_path, at)[0],
+    )
 
     tol = 2 * SAMPLE_M
     starts, finishes = [], []

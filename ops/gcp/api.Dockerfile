@@ -7,9 +7,9 @@
 # version, and rolling back is moving traffic to an older revision.
 FROM python:3.11-slim
 
-# LightGBM links against OpenMP.
+# LightGBM links against OpenMP; rasterio's bundled GDAL links against libexpat.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 \
+    && apt-get install -y --no-install-recommends libgomp1 libexpat1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

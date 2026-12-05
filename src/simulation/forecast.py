@@ -24,9 +24,10 @@ assessment (CLAUDE.md core rule 7).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
@@ -42,6 +43,17 @@ TRANSIT_MODES = ("train", "tram", "bus")
 RING_MODES = ("walk", "bike")
 PLACE_MODES = {"car": "parking", "rideshare": "rideshare"}
 Background = Callable[[list[str], list[pd.Timestamp]], pd.DataFrame]
+
+
+@dataclass
+class GateRoute(walkers.Route):
+    """A sampled route with the graph nodes it runs through, gate first.
+
+    `cost_m` is the route's length under the cost factors (a segment's length times its
+    factor), set only when there are factors; route_walkers then favours routes by it."""
+
+    nodes: list[Any] = field(default_factory=list)
+    cost_m: float | None = None
 
 
 @dataclass
@@ -64,12 +76,17 @@ class EventPlan:
     end: pd.Timestamp
     # Confirmed points for car and rideshare: mode -> [(name, node)].
     places: dict[str, list[tuple[str, Any]]] = field(default_factory=dict)
+    # The gates used on the way out, when they differ from gate_nodes (used on the way in);
+    # None: every gate is used both ways.
+    exit_nodes: list[Any] | None = None
 
     def __post_init__(self) -> None:
         if self.crowd <= 0:
             raise ValueError("the expected crowd must be positive")
         if not self.gate_nodes:
             raise ValueError("at least one gate is needed")
+        if self.exit_nodes is not None and not self.exit_nodes:
+            raise ValueError("at least one gate is needed for leaving")
         total = sum(self.shares.values())
         if abs(total - 1) > 0.01:
             raise ValueError(
@@ -334,13 +351,25 @@ def sample_routes(
             if path is None or (name, tuple(path)) in seen:
                 continue
             seen.add((name, tuple(path)))
-            segments, offsets, distance = [], [], 0.0
+            segments, offsets, distance, cost = [], [], 0.0, 0.0
             for a, b in pairwise(path):
                 data = graph[a][b]
                 segments.append(data["segment_id"])
                 offsets.append(distance + data["length_m"] / 2)
                 distance += data["length_m"]
-            routes.append(walkers.Route(name, segments, offsets, distance))
+                cost += data["length_m"] * (cost_factor or {}).get(
+                    data["segment_id"], 1.0
+                )
+            routes.append(
+                GateRoute(
+                    name,
+                    segments,
+                    offsets,
+                    distance,
+                    nodes=list(path),
+                    cost_m=cost if cost_factor else None,
+                )
+            )
     for u, v in edges:
         graph[u][v].pop("_cost", None)
     return routes
@@ -349,9 +378,14 @@ def sample_routes(
 def route_walkers(
     routes: list[walkers.Route], points: list[AccessPoint], crowd: float, beta: float
 ) -> np.ndarray:
-    """Walkers per route: each access point's share of the crowd, shorter routes favoured."""
+    """Walkers per route: each access point's share of the crowd, shorter routes favoured
+    (by their cost length when cost factors were used)."""
     share = {p.name: p.weight for p in points}
-    return walkers.route_prior(routes, share, crowd, beta)
+    by_cost = [
+        replace(r, length_m=r.cost_m) if getattr(r, "cost_m", None) else r
+        for r in routes
+    ]
+    return walkers.route_prior(by_cost, share, crowd, beta)
 
 
 def flows(
@@ -412,9 +446,96 @@ class Forecast:
     hourly: (
         pd.DataFrame
     )  # segment_id, hour, event_walkers, background(+lower, upper), total
-    routes: pd.DataFrame  # route, phase, destination (access point), length_m, walkers
+    # route_id, phase (arrival, departure), destination (access point), gate_node,
+    # length_m, walkers, segments and nodes (gate first), starts (walkers starting the route
+    # in each of `block_times`; an arrival starts at its access point, a departure at its gate)
+    routes: pd.DataFrame
     access: pd.DataFrame  # name, mode, share of the crowd
     assumptions: dict[str, Any]
+    block_times: pd.DatetimeIndex | None = None
+
+
+def phase_routes(
+    plan_gates: list[Any],
+    graph: nx.Graph,
+    points: list[AccessPoint],
+    crowd: float,
+    cfg: dict[str, Any],
+    cost_factor: dict[str, float] | None,
+    phase: str,
+) -> tuple[list[walkers.Route], np.ndarray]:
+    """One phase's routes from its gates to every access point, and walkers per route."""
+    origins = {p.name: p.node for p in points}
+    routes = sample_routes(
+        graph,
+        plan_gates,
+        origins,
+        cfg["route_draws"],
+        cfg["route_noise"],
+        cfg["seed"],
+        cost_factor,
+    )
+    reached = {r.destination for r in routes}
+    lost = sum(p.weight for p in points if p.name not in reached)
+    if lost > 0.01:
+        where = "" if phase == "arrival" else " for leaving"
+        raise ValueError(
+            f"{lost:.0%} of the crowd starts where no route reaches a gate{where}"
+        )
+    return routes, route_walkers(routes, points, crowd, cfg["length_beta"])
+
+
+def merged_factors(
+    base: dict[str, float] | None, extra: dict[str, float] | None
+) -> dict[str, float] | None:
+    """Two sets of cost factors multiplied together; None when neither has any."""
+    if not base and not extra:
+        return None
+    out = dict(base or {})
+    for seg, f in (extra or {}).items():
+        out[seg] = out.get(seg, 1.0) * f
+    return out
+
+
+def route_starts(
+    routes: list[walkers.Route],
+    n_route: np.ndarray,
+    cdf: Callable[[np.ndarray], np.ndarray],
+    t0: pd.Timestamp,
+    blocks: pd.DatetimeIndex,
+    block_minutes: int,
+    speed: float,
+    arrival: bool,
+) -> list[np.ndarray]:
+    """Expected walkers starting each route in each block.
+
+    An arrival reaches its gate on the curve, so it sets off length / speed earlier, from its
+    access point; a departure sets off from its gate on the curve.
+    """
+    edges = (blocks - t0).total_seconds().to_numpy() / 60
+    edges = np.append(edges, edges[-1] + block_minutes)
+    out = []
+    for route, n in zip(routes, n_route):
+        lead = route.length_m / speed / 60 if arrival else 0.0
+        out.append(n * np.diff(cdf(edges + lead)))
+    return out
+
+
+def route_rows(
+    routes: list[walkers.Route],
+    n_route: np.ndarray,
+    starts: list[np.ndarray],
+    phase: str,
+    first_id: int,
+) -> pd.DataFrame:
+    table = walkers.route_table(routes, n_route)
+    return table.assign(
+        route_id=[f"r{first_id + i}" for i in range(len(routes))],
+        phase=phase,
+        gate_node=[(r.nodes[0] if getattr(r, "nodes", None) else None) for r in routes],
+        nodes=[list(getattr(r, "nodes", [])) for r in routes],
+        starts=starts,
+    ).drop(columns="route")
 
 
 def forecast(
@@ -426,57 +547,51 @@ def forecast(
     ends: dict[Any, tuple[float, float]],
     background: Background | None = None,
     cost_factor: dict[str, float] | None = None,
+    phase_costs: dict[str, dict[str, float]] | None = None,
 ) -> Forecast:
-    """The event crowd's walk in and out, per segment and block, plus the background."""
+    """The event crowd's walk in and out, per segment and block, plus the background.
+
+    Arrivals walk to the entry gates (`plan.gate_nodes`) and departures leave by the exit
+    gates (`plan.exit_nodes`, the same gates when None). `phase_costs` ("arrival",
+    "departure") multiplies a segment's cost in that phase only, on top of `cost_factor`.
+    """
+    phase_costs = phase_costs or {}
     ids, tree = node_index(ends)
     points = access_points(plan, graph, transit, venue_xy, cfg, ids, tree)
-    origins = {p.name: p.node for p in points}
-    routes = sample_routes(
-        graph,
-        plan.gate_nodes,
-        origins,
-        cfg["route_draws"],
-        cfg["route_noise"],
-        cfg["seed"],
-        cost_factor,
+    arrive_cost = merged_factors(cost_factor, phase_costs.get("arrival"))
+    leave_cost = merged_factors(cost_factor, phase_costs.get("departure"))
+    in_routes, in_n = phase_routes(
+        plan.gate_nodes, graph, points, plan.crowd, cfg, arrive_cost, "arrival"
     )
-    reached = {r.destination for r in routes}
-    lost = sum(p.weight for p in points if p.name not in reached)
-    if lost > 0.01:
-        raise ValueError(
-            f"{lost:.0%} of the crowd starts where no route reaches a gate"
+    exits = plan.exit_nodes if plan.exit_nodes is not None else plan.gate_nodes
+    if list(exits) == list(plan.gate_nodes) and leave_cost == arrive_cost:
+        out_routes, out_n = in_routes, in_n
+    else:
+        out_routes, out_n = phase_routes(
+            exits, graph, points, plan.crowd, cfg, leave_cost, "departure"
         )
-    n_route = route_walkers(routes, points, plan.crowd, cfg["length_beta"])
 
     bm = cfg["block_minutes"]
-    first = plan.gates_open - pd.Timedelta(minutes=cfg["lead_minutes"])
+    speed = cfg["speed_mps"]
+
+    # Blocks reach far enough out that the longest route's walkers are all counted.
+    def lead(routes: list[walkers.Route]) -> float:
+        longest = max((r.length_m for r in routes), default=0.0) / speed / 60
+        return max(cfg["lead_minutes"], math.ceil(longest) + bm)
+
+    first = plan.gates_open - pd.Timedelta(minutes=lead(in_routes))
     last = plan.end + pd.Timedelta(
-        minutes=cfg["departure"]["minutes"] + cfg["lead_minutes"]
+        minutes=cfg["departure"]["minutes"] + lead(out_routes)
     )
     blocks = pd.date_range(
         first.floor(f"{bm}min"), last, freq=f"{bm}min", inclusive="left"
     )
-    speed = cfg["speed_mps"]
+    arrival_curve = arrival_cdf(plan, cfg["arrival"])
+    departure_curve = departure_cdf(cfg["departure"])
     arrive = flows(
-        routes,
-        n_route,
-        arrival_cdf(plan, cfg["arrival"]),
-        plan.gates_open,
-        blocks,
-        bm,
-        speed,
-        -1,
+        in_routes, in_n, arrival_curve, plan.gates_open, blocks, bm, speed, -1
     )
-    leave = flows(
-        routes,
-        n_route,
-        departure_cdf(cfg["departure"]),
-        plan.end,
-        blocks,
-        bm,
-        speed,
-        +1,
-    )
+    leave = flows(out_routes, out_n, departure_curve, plan.end, blocks, bm, speed, +1)
     by_block = (
         arrive.rename(columns={"walkers": "to_venue"})
         .merge(leave.rename(columns={"walkers": "from_venue"}), how="outer")
@@ -499,7 +614,19 @@ def forecast(
         hourly = hourly.merge(bg, on=["segment_id", "hour"], how="left")
         hourly["total"] = hourly["event_walkers"] + hourly["background"]
 
-    route_rows = walkers.route_table(routes, n_route).drop(columns="segments")
+    in_starts = route_starts(
+        in_routes, in_n, arrival_curve, plan.gates_open, blocks, bm, speed, True
+    )
+    out_starts = route_starts(
+        out_routes, out_n, departure_curve, plan.end, blocks, bm, speed, False
+    )
+    route_tbl = pd.concat(
+        [
+            route_rows(in_routes, in_n, in_starts, "arrival", 0),
+            route_rows(out_routes, out_n, out_starts, "departure", len(in_routes)),
+        ],
+        ignore_index=True,
+    )
     access = pd.DataFrame(
         [{"name": p.name, "mode": p.mode, "share": p.weight} for p in points]
     )
@@ -512,5 +639,10 @@ def forecast(
         "(configs/simulation.yaml, forecast), not learned from data.",
     }
     return Forecast(
-        by_block.reset_index(drop=True), hourly, route_rows, access, assumptions
+        by_block.reset_index(drop=True),
+        hourly,
+        route_tbl,
+        access,
+        assumptions,
+        block_times=blocks,
     )

@@ -142,16 +142,13 @@ def validate_segments(df: pd.DataFrame, fcfg: dict[str, Any]) -> list[Check]:
     ]
 
 
-def main() -> None:
-    setup_logging()
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--site", required=True)
-    args = ap.parse_args()
+def run(site_name: str) -> dict[str, Any]:
+    """Check the site's segment table and write the report; raise ValidationError on errors."""
     data_cfg, fcfg = load_config(), load_features_config()
-    site = site_settings(args.site, data_cfg, fcfg)
+    site = site_settings(site_name, data_cfg, fcfg)
     path = site.processed / "osm_segment_features.parquet"
     df = gpd.read_parquet(path)
-    log.info("read %s: %d segments", path.relative_to(REPO_ROOT), len(df))
+    log.info("read %s: %d segments", path, len(df))
     checks = validate_segments(df, fcfg)
     for c in checks:
         status = "PASS" if c.passed else ("FAIL" if c.severity == ERROR else "WARN")
@@ -169,6 +166,15 @@ def main() -> None:
     (out / "segments_validation.json").write_text(json.dumps(report, indent=2) + "\n")
     if errors:
         raise ValidationError(f"{len(errors)} error check(s) failed for {site.name}")
+    return report
+
+
+def main() -> None:
+    setup_logging()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--site", required=True)
+    args = ap.parse_args()
+    run(args.site)
 
 
 if __name__ == "__main__":

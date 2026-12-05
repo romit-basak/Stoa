@@ -188,7 +188,7 @@ class PlaceRef(BaseModel):
 
 
 class Bundle(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
 
     bundle_id: str
     kind: BundleKind
@@ -213,6 +213,10 @@ class Bundle(BaseModel):
         description="Structured content with no numbers to narrate: a route's segments, an "
         "explanation's features",
     )
+    # A walker forecast's routes in walking order with their 5-minute starts
+    # (src/agents/forecast_walkers.py ForecastRoutes), for the chokepoint microsimulation.
+    # Code only: never serialised, so neither the narration nor the UI sees it.
+    forecast_routes: Any = Field(None, exclude=True, repr=False)
 
     def figure(self, key: str) -> Figure:
         for f in self.figures:

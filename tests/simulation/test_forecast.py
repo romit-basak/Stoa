@@ -104,7 +104,9 @@ def test_every_walker_passes_a_gate_segment_once_each_way():
     at_gate = out.blocks[out.blocks["segment_id"].isin(gate_segments(g))]
     assert at_gate["to_venue"].sum() == pytest.approx(1000, rel=1e-3)
     assert at_gate["from_venue"].sum() == pytest.approx(1000, rel=1e-3)
-    assert out.routes["walkers"].sum() == pytest.approx(1000, rel=1e-6)
+    by_phase = out.routes.groupby("phase")["walkers"].sum()
+    assert by_phase["arrival"] == pytest.approx(1000, rel=1e-6)
+    assert by_phase["departure"] == pytest.approx(1000, rel=1e-6)
 
 
 def test_arrivals_come_before_the_start_and_departures_after_the_end():

@@ -99,7 +99,7 @@ In the image (`ENV`; the deploy replaces the service's variables with the thread
 - `NUMBA_CACHE_DIR=/app/.numba-cache`, a directory the `stoa` user owns, filled by a warm-up run at build time (above);
 - `NUMBA_CPU_NAME=generic`, at build and at run time, so the cache built on the runner is valid on Cloud Run's CPU;
 - `NUMBA_THREADING_LAYER=omp`, so the image fails at startup if numba can't use OpenMP;
-- `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` equal to `--cpu`. Whether Python inside Cloud Run sees the allocated vCPUs or the host's cores as `os.cpu_count()` wasn't checked; if it sees the host's, numba and LightGBM start more threads than there are vCPUs and slow each other down.
+- `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` equal to `--cpu`. Inside Cloud Run, `os.cpu_count()` reports 8 (gen1) or 10 (gen2) on a 4 vCPU service, so these variables are what keep numba and LightGBM at 4 threads ("What the container sees", below).
 
 ## On Cloud Run (5 December 2026)
 
@@ -113,9 +113,108 @@ Measured on the live service (`stoa-api`, revision `stoa-api-00046-quv`, release
 | Closure, then `/run` (recompute) | 197 and 208 (2 calls) | | | 126 / 178 |
 | The same run again (edit cache) | 10.0 and 11.4 | | | 2.9 / 3.2 |
 
-- **Precomputed calls miss the 2 s target on Cloud Run** (criterion 9): p95 3.3 to 4.9 s, about four to five times the laptop's. Where the time goes wasn't measured. Candidates to check: how many vCPUs the container actually gets for LightGBM's threads, the sandbox's overhead, and the feature build per request. A profile on a deployed revision would tell them apart.
+- **Precomputed calls missed the 2 s target on Cloud Run** (criterion 9): p95 3.3 to 4.9 s, about four to five times the laptop's. The next section finds where the time went and fixes it.
 - **A closure took 3.3 to 3.5 minutes**, within the service's 900 s timeout and inside the 2 to 4 minutes assumed for Cloud Run. The image's numba cache is built for a generic CPU (above); no compile was needed, but the code runs without host-specific instructions.
 - The build's own warm-up on the GitHub runner took 88.5 s for a closure and 71.9 s for an entrance (the deploy log).
+
+## Where the time goes on Cloud Run
+
+Profiled on 5 December 2026 (07:15 to 08:10 UTC), release `rich-v4_portable-v3_te219fd26`, from the `romit/latency-profile` branch.
+
+### Method
+
+- Every response now carries a `Server-Timing` header (`src/api/timing.py`), for example `weather;dur=5.0, features;dur=238.0, features.events;dur=135.0, model;dur=506.0, assemble;dur=79.0, other;dur=37.0, total;dur=876.0`, in milliseconds:
+  - `weather` is the forecast lookup;
+  - `features` is the feature build, split into `features.time` (calendar and sun), `features.weather` (the join), `features.shade` (slope and shade), `features.events`, `features.segments` (the segment table) and `features.sources`;
+  - `model` is the three LightGBM models;
+  - `assemble` is the response body (for `/predict`);
+  - `other` is the rest of `total`: routing, parsing and FastAPI's own encoding;
+  - `total` stops when the headers go out.
+
+  A stage costs two clock reads, so the header is always on. In a browser, the header shows in the network panel's Timing tab.
+- With `STOA_PROFILE=1` set on a revision, `?profile=1` returns a text profile instead of the body: the 40 functions seen most often on a sampled stack, plus what the container reports about its CPUs and thread pools (`os.cpu_count()`, affinity, the cgroup quota, threadpoolctl, the kernel). It samples every thread's stack every 2 ms. cProfile can't do this job: FastAPI runs sync endpoints in a worker thread, and cProfile only sees the thread it was started in. Under gVisor a tick took about 6 ms, not 2 ms, so read the counts as proportions. Normal deploys don't set the variable.
+- Each variant was its own revision with no traffic, under a tag (`ops/gcp/deploy_api.sh --no-promote --tag <name> --cloud-build`, with `STOA_API_EXTRA_ENV=STOA_PROFILE=1`). They had the live service's settings: 4 vCPU, 8 GiB, concurrency 4, `OMP_NUM_THREADS=NUMBA_NUM_THREADS=4`, Cloud Run's default execution environment. The same image went to Cloud Build (native amd64), because this Mac had no Docker running. Traffic stayed on `stoa-api-00046-quv` throughout. All tags were removed at the end.
+- Each endpoint was called 20 times in a row from a laptop on the US east coast with `requests` (`/health` round trip 0.08 s), after one warm-up call. The calls were `/predict` 1 segment x 168 h, `/predict` 100 sensor segments x 168 h, and `/run` 50 segments x 7 h. Median and p95 are client wall times; stage times are medians of the header.
+- The same calls ran against a local uvicorn with the release's tables and models at 1, 2 and 4 threads. The load average was 9 to 25 from other agents' jobs (lower, 2 to 10, for the final runs), so the laptop numbers are noisy.
+
+### What the container sees
+
+| | Gen1 (the default here) | Gen2 |
+|---|---|---|
+| Kernel | `4.19.0-gvisor` (gVisor sandbox) | `6.18.60` |
+| `os.cpu_count()` / affinity | 8 / 8 | 10 / 10 |
+| CPU quota (cgroup v1) | 800000/100000 (8) | 417100/100000 (about 4.2) |
+| Thread pools (threadpoolctl) | OpenMP 4 (LightGBM's libgomp), OpenBLAS 4 | the same |
+
+Python sees more CPUs than the 4 vCPU it is billed for. LightGBM and numba take their thread counts from `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` (4), so they don't oversubscribe. OpenBLAS also follows `OMP_NUM_THREADS`. Any code that sizes a pool from `os.cpu_count()` would start 8 or 10 threads. The `/predict` path runs no numba code, so `NUMBA_CPU_NAME=generic` doesn't affect it. `/predict` runs one model, the variant asked for.
+
+### Stage breakdown before the fix
+
+Median milliseconds per stage; laptop at 1 and 2 threads, Cloud Run gen1 at 4 (revision `stoa-api-00049-xuq`: the live code plus the timing header).
+
+| Stage | 1 x 168, laptop 1 / 2 thr | 1 x 168, Cloud Run | 100 x 168, laptop 1 / 2 thr | 100 x 168, Cloud Run | `/run` 50 x 7, Cloud Run |
+|---|---|---|---|---|---|
+| `features.events` | 396 / 416 | 1,742 | 440 / 688 | 1,694 | 1,651 |
+| `features.segments` | 49 / 50 | 126 | 55 / 82 | 134 | 126 |
+| `features.shade` | 12 / 12 | 73 | 32 / 44 | 128 | 92 |
+| `features.time` + `features.weather` | 13 / 14 | 51 | 39 / 63 | 120 | 51 |
+| `model` | 5 / 5 | 10 | 202 / 310 | 495 | 12 |
+| `assemble` | 1 / 1 | 4 | 138 / 213 | 400 | |
+| `weather`, `other` | 5 / 5 | 18 | 12 / 24 | 30 | 42 |
+| Total | 486 / 510 | 2,043 | 922 / 1,481 | 3,140 | 1,992 |
+
+The laptop's 4-thread run gave the same picture (100 x 168: events 685, model 307, assemble 218, total 1,462 ms).
+
+Most of the time went to work that doesn't depend on the request.
+- Event features took 1.7 s of every call, whatever its size. `training_frame.event_columns` re-read `configs/events.yaml`, the AFL attendance CSV, the bias config and the 318,000-row venue distance table on every request, and rebuilt every venue's event hours with a Python loop (5,000 `pd.date_range` calls). That took about 0.4 s on the laptop and four times as long on Cloud Run, where file reads cross the gVisor sandbox and single-core Python is slower.
+- `training_frame`'s column lists re-read the YAML configs three times per request (`features.segments`).
+- Larger calls also paid for per-row work: one pydantic object per row in the response (`assemble`, 0.4 s for 16,800 rows), time and weather features computed per row when they depend only on the hour, and a scan of the 1.7-million-row shade table.
+- The model took 0.5 s for 16,800 rows (three LightGBM models), 1.6 to 2.5 times the laptop's time, and grows with the rows.
+
+Python ran three to four times slower per core than on the laptop, and this fixed work ran on every request. The thread settings were right for the vCPUs, and no stage pointed at the sandbox beyond that per-core slowdown.
+
+### What was changed
+
+All on this branch, with tests (`tests/api/test_timing.py`, `tests/features/test_events.py`):
+1. `SiteTables.events` reads the event log and venue distances once per site. It holds `training_frame.event_inputs`, a new split of `event_columns` into the part that reads files and the part that works on rows. `event_columns(..., inputs=)` uses them and takes only the rows' segments from the distance table. Training calls it as before. The scenario engine's edited tables read their own venue distances, because the cache isn't a dataclass field and isn't copied.
+2. The column lists are cached on `SiteTables`.
+3. `/predict` writes its JSON directly (`predict_body`): the same fields and values as `PredictResponse`, which still documents the schema.
+4. Time and weather features are built once per distinct hour and repeated for each segment.
+5. Shade rows are found by position from a per-segment index built once.
+6. Responses over 4 KB are gzipped for clients that ask (level 5). A 16,800-row `/predict` goes from 2.4 MB to about 0.23 MB, which cut its wall time by about 0.1 to 0.25 s.
+
+Before and after, the outputs were compared on the release's real tables: 100 sensor segments x 168 h, both variants, two weeks with events at the MCG and Marvel Stadium (28 October and 9 November 2026). All 67,200 predictions and the `sources` blocks were identical.
+
+### Results
+
+Client wall time in seconds, median / p95 of 20 calls, 4 vCPU.
+
+| Revision | `/predict` 1 x 168 | `/predict` 100 x 168 | `/run` 50 x 7 |
+|---|---|---|---|
+| Live `stoa-api-00046-quv`, same hour | 2.96 / 5.64 | 4.16 / 4.51 | 2.88 / 3.27 |
+| Live code + timing header (`00049`, gen1) | 2.13 / 2.24 | 3.32 / 3.59 | 2.05 / 2.16 |
+| the same, repeated 45 minutes later | 2.03 / 2.15 | 3.25 / 3.60 | 2.13 / 2.25 |
+| Changes 1 to 3 (`00050`, gen1) | 0.40 / 0.48 | 1.78 / 1.93 | 0.41 / 0.51 |
+| the same, repeated | 0.39 / 0.48 | 1.70 / 1.92 | 0.42 / 0.50 |
+| Changes 1 to 3, 2 threads (`00052`, gen1) | 0.35 / 0.38 | 1.46 / 1.61 | 0.37 / 0.43 |
+| Changes 1 to 3, gen2 (`00051`) | 0.31 / 0.40 | 1.26 / 1.42 | 0.35 / 0.38 |
+| Changes 1 to 6, shade by index lookup (`00053`, gen1) | 0.48 / 0.52 | 1.02 / 1.08 | 0.34 / 0.41 |
+| Changes 1 to 6 (`00054`, gen1), on this branch | 0.31 / 0.31 | 0.99 / 1.02 | 0.28 / 0.33 |
+| Changes 1 to 6, gen2 (`00055`) | 0.36 / 0.41 | 1.23 / 1.33 | 0.41 / 0.41 |
+
+Stage times on `00054` (median ms): for 100 x 168, `features` 238 (events 135, time 48, shade 18), `model` 506, `assemble` 79, `other` 37, total 876. For 1 x 168, total 206; for `/run`, total 220. On the laptop the same code takes 0.05 s for 1 x 168 and 0.25 s for 100 x 168 at 1, 2 or 4 threads.
+
+- The p95 is now 0.3 to 1.0 s for all three calls, under the 2 s target (criterion 9). The remaining large cost is the model on large requests (0.5 s for 16,800 rows).
+- Gen2 and the thread count made no consistent difference. Gen2 was faster than gen1 with changes 1 to 3 and slower with changes 1 to 6, and 2 threads beat 4 by less than repeats of one revision differ. Each revision runs on its own instance, so instance-to-instance spread (about 0.2 s on the large call) is as big as these effects.
+- The live revision was 0.8 s slower than the same code on a fresh revision measured at the same time. Its instance had been up for hours with closures in its edit cache. Loading the routing graph didn't slow later predictions on the laptop (garbage collection over the extra 140,000 objects cost nothing visible), so the cause wasn't found.
+
+### Recommendation
+
+- Deploy this branch. Keep the service settings as they are (gen1 default, 4 vCPU, 4 threads): the closures need the cores, and neither gen2 nor 2 threads helped reliably.
+- Keep the `Server-Timing` header, and use `--no-promote` with `STOA_PROFILE=1` to profile a revision without moving traffic. Don't set `STOA_PROFILE` on a revision that serves traffic.
+- If large requests need to get faster still, the next step is the model: 16,800 rows x 3 LightGBM models. Fewer hours per request, or predicting the quantile models only when the caller wants the range, would cut it. Neither was tried.
+- One closure on `00054` (a new sensor segment, then `/run` 50 x 7) took 148 s, against 197 and 208 s on the live revision earlier; the recompute is numba code this branch doesn't touch, so read that as instance spread. Running the same edited scenario again took 2.0 and 1.9 s, against 10.0 and 11.4 s before: the edited tables now read their event inputs once. It predicts more segments than the run asked for (the ones near the closure as well), so its `model` stage is 0.75 s and `features.events` 0.4 s.
+- Not measured: concurrent requests and cold starts.
 
 ## What wasn't measured
 

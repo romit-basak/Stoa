@@ -43,7 +43,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from src.agents.event_spec import (
     EventExtraction,
@@ -170,17 +170,24 @@ def questions(spec: EventSpec) -> list[str]:
 
 
 def gemini(
-    cfg: dict[str, Any], system: str = SYSTEM, structured: bool = True
+    cfg: dict[str, Any],
+    system: str = SYSTEM,
+    structured: bool = True,
+    schema: type[BaseModel] = EventExtraction,
 ) -> Generate:
     """`generate` backed by Gemini structured output on Vertex AI; cfg is configs/agents.yaml's
     `llm`. STOA_GCP_PROJECT overrides the configured project. With structured=False the reply
-    is plain text under `system` (the narration, src/agents/narrate.py)."""
-    call = gemini_call(cfg, system, structured)
+    is plain text under `system` (the narration, src/agents/narrate.py). `schema` is the
+    answer's shape (the local-knowledge parser, src/agents/knowledge.py, passes its own)."""
+    call = gemini_call(cfg, system, structured, schema)
     return lambda p: call(p)[0]
 
 
 def gemini_call(
-    cfg: dict[str, Any], system: str = SYSTEM, structured: bool = True
+    cfg: dict[str, Any],
+    system: str = SYSTEM,
+    structured: bool = True,
+    schema: type[BaseModel] = EventExtraction,
 ) -> Callable[[str], tuple[str, dict[str, int]]]:
     """Like `gemini`, but each call also returns the response's token counts (the evaluation,
     src/agents/eval_intake.py, logs them)."""
@@ -201,9 +208,7 @@ def gemini_call(
         {
             "response_mime_type": "application/json",
             # kind is an enum in the schema; source is narrowed to user_text.
-            "response_json_schema": text_only_schema(
-                EventExtraction.model_json_schema()
-            ),
+            "response_json_schema": text_only_schema(schema.model_json_schema()),
         }
         if structured
         else {}

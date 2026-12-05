@@ -61,6 +61,22 @@ sites:
     serve_resources: {cpu: 4, memory: 12Gi}
     segment_sources: "OpenStreetMap (ODbL), USGS 3DEP and ESA WorldCover (CC BY 4.0)"
 
+# Sites built from a box drawn on the map (src/sites). Their records are generated, never
+# hand-edited: <STOA_SITE_DIR or data/sites>/<site_id>/site.yaml, merged into this file and
+# configs/features.yaml by the config loaders.
+box_sites:
+  max_area_km2: 1.0
+  # Reverse lookup of the box's centre for its country, subdivision and label. The usage
+  # policy allows at most one request a second, with an identifying client name.
+  nominatim:
+    reverse_url: https://nominatim.openstreetmap.org/reverse
+    min_interval_s: 1.0
+    zoom: 14
+    timeout_s: 10
+  # Serving predicts from the Open-Meteo forecast (past 92 and next 16 days); the archive is
+  # only its fallback for past hours, so a box needs just the most recent weeks.
+  weather_recent_days: 30
+
 melbourne_portal:
   base_url: https://data.melbourne.vic.gov.au/api/explore/v2.1
   # dataset_id -> export format. Geo layers as geojson, tables as parquet.
@@ -200,6 +216,56 @@ osm:
     nyc: https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf
     boston: https://download.bbbike.org/osm/bbbike/CambridgeMa/CambridgeMa.osm.pbf
     manhattan: https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf
+  # Shared cache of BBBike city extracts for drawn boxes, under data/raw/osm/.
+  bbbike_cache: bbbike_cache
+  # Sites drawn as a box (src/sites) set their extract to `overpass`: one query for the box
+  # plus its metric buffer, written as .osm.pbf (src/ingest/osm.py). Endpoints are tried in
+  # order. The selectors cover what the extract (src/features/osm_extract.py), the serving
+  # tables (osm_tables.py) and the gazetteer read: walkable ways, plazas, buildings, POIs,
+  # green space, transit and entrances; route relations for the forecast's lines are added
+  # without their members.
+  overpass:
+    # Overpass is the last source for a box (src/ingest/osm.py, fetch_box): a held extract
+    # that covers it comes first, then the BBBike city whose boundary contains it
+    # (configs/bbbike_cities.yaml), downloaded once to data/raw/osm/bbbike_cache/.
+    # overpass-api.de allows light use (one query per drawn box is well inside it). Kumi
+    # Systems' instance is now run by Private.coffee, which offers it free for any project;
+    # both names reach the same servers, so they fail together.
+    endpoints:
+      - https://overpass-api.de/api/interpreter
+      - https://overpass.kumi.systems/api/interpreter
+      - https://overpass.private.coffee/api/interpreter
+    timeout_s: 40
+    maxsize_bytes: 1073741824
+    # Each endpoint gets one more try after a busy answer (429, 5xx), then the next one;
+    # no endpoint is started after budget_s seconds.
+    retries: 1
+    backoff_s: 3
+    budget_s: 120
+    # Over the whole bbox: the network (metrics need all of it), transit (distances up to
+    # built_form.max_distance_m) and green space (distances likewise).
+    selectors:
+      - way[highway]
+      - nwr["area:highway"]
+      - rel[highway]
+      - nwr[leisure]
+      - nwr[landuse~"^(grass|recreation_ground|village_green|forest)$"]
+      - nwr[natural~"^(wood|scrub)$"]
+      - nwr[railway]
+      - nwr[public_transport]
+      - node[highway]
+    # Only within detail_m of the box (the site's osm_detail_bbox): POIs count within 400 m
+    # along the network, buildings within 25 m, and a building's shadow reaches past 500 m
+    # only for towers over about 65 m with the sun under 10 degrees.
+    detail_selectors:
+      - nwr[building]
+      - nwr[amenity]
+      - nwr[shop]
+      - nwr[office]
+      - nwr[tourism]
+      - node[entrance]
+      - nwr[drinking_water]
+    detail_m: 500
 
 worldcover:
   # ESA WorldCover 10 m v200 (2021); 3x3 degree tiles named by lower-left corner.
@@ -224,6 +290,10 @@ dem:
   # (MA_CentralEastern_2021_B21 x32y469/x32y470). It is a dynamic mosaic: source project per pixel
   # is not reported.
   usgs_3dep_imageserver: https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage
+  # SRTM 1 arc-second tiles (public domain, 60N to 56S), for drawn boxes outside the US and
+  # Australia. One 1 x 1 degree tile per {tile}, named by its lower-left corner; {lat} is the
+  # tile name's latitude part.
+  srtm_skadi: https://elevation-tiles-prod.s3.amazonaws.com/skadi/{lat}/{tile}.hgt.gz
 
 weather:
   # ERA5-based reanalysis via Open-Meteo archive API (hourly, local time).

@@ -7,6 +7,7 @@
 #   ops/gcp/deploy_api.sh --release <name>   # a named release
 #   ops/gcp/deploy_api.sh --force            # deploy even if nothing changed
 #   ops/gcp/deploy_api.sh --plan             # say what would be deployed, change nothing
+#   ops/gcp/deploy_api.sh --no-promote --tag profile   # a revision on its own URL, no traffic
 #
 # 1. Plan: the release is CURRENT in gs://<bucket>/serving/<site>/ (what stoa_train's
 #    publish_champion wrote) unless named. It must be complete in the bucket. The live API's
@@ -20,6 +21,15 @@
 # 4. Smoke-test the live URL; if it fails, traffic goes back to the previous revision.
 # 5. Remove the candidate tag, whatever happened, so a failed revision keeps no URL.
 # A first deploy (no service yet) serves directly, since nothing else is serving.
+#
+# --no-promote stops after step 3: the revision keeps its tag (--tag, default `preview`) and its
+# own URL (https://<tag>---<service>-...run.app), traffic never moves, and the tag is left for
+# you to remove (`gcloud run services update-traffic <service> --remove-tags <tag>`). It always
+# deploys (no "nothing changed" check). For measuring a variant without touching what serves
+# (docs/api/resource_use.md, "Where the time goes on Cloud Run").
+# Build options: --cloud-build builds the same context and Dockerfile on Cloud Build instead
+# of local Docker (no Docker needed; native amd64, so the numba warm-up isn't emulated);
+# --image <tag> skips the download and build and deploys an image already pushed.
 # Steps 1-5 run under the deploy lock (deploy_lock.sh), so a by-hand run and a workflow run,
 # or two teammates, never change the service at the same time: the second waits.
 #
@@ -30,6 +40,10 @@
 # STOA_SITE, STOA_SERVING_BUCKET, STOA_API_IMAGE; STOA_SMOKE_TOKEN for a private service.
 # Service size: STOA_API_CPU (default 4), STOA_API_MEMORY (8Gi), STOA_API_MIN_INSTANCES (0; set
 # 1 for a demo or grading window, so sessions and the warm cache survive idle time).
+# Variants for --no-promote measurements: STOA_API_THREADS (OMP_NUM_THREADS and
+# NUMBA_NUM_THREADS, default the CPU count), STOA_API_EXTRA_ENV (more KEY=VALUE pairs,
+# comma-separated, e.g. STOA_PROFILE=1), STOA_API_EXECUTION_ENV (gen1 or gen2; default gen1,
+# as the service ran before the profile, so a test revision's setting never carries over).
 #
 # Under GitHub Actions each value is also written to $GITHUB_OUTPUT as soon as it is known, so
 # the workflow's email and summary steps see how far a failed run got.
@@ -54,20 +68,36 @@ CPU=${CPU:-4}
 MEMORY=${STOA_API_MEMORY:-$(site_res memory)}
 MEMORY=${MEMORY:-8Gi}
 MIN_INSTANCES=${STOA_API_MIN_INSTANCES:-0}
+THREADS=${STOA_API_THREADS:-$CPU}
+EXTRA_ENV=${STOA_API_EXTRA_ENV:-}
+EXECUTION_ENV=${STOA_API_EXECUTION_ENV:-gen1}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 release="" force=false skip_same_release=false plan_only=false
+promote=true tag_name="" cloud_build=false image_tag=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --release) release=${2:?--release needs a name}; shift 2 ;;
     --force) force=true; shift ;;
+    --no-promote) promote=false; force=true; shift ;;
+    --tag) tag_name=${2:?--tag needs a name}; shift 2 ;;
+    --cloud-build) cloud_build=true; shift ;;
+    --image) image_tag=${2:?--image needs an image tag}; shift 2 ;;
     --skip-same-release) skip_same_release=true; shift ;;
     --plan) plan_only=true; shift ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "$tag_name" ] && "$promote"; then
+  echo "--tag goes with --no-promote (a promoted deploy uses the tag \`candidate\`)" >&2; exit 2
+fi
+"$promote" || tag_name=${tag_name:-preview}
+[[ -z "$tag_name" || "$tag_name" =~ ^[a-z][a-z0-9-]{0,45}$ ]] || { echo "bad tag: $tag_name" >&2; exit 2; }
+[ "$tag_name" != candidate ] || { echo "--tag candidate is the deploy's own; pick another" >&2; exit 2; }
+case "$EXECUTION_ENV" in "" | gen1 | gen2) ;; *) echo "STOA_API_EXECUTION_ENV: gen1 or gen2" >&2; exit 2 ;; esac
 
 say() { echo "==> $*"; }
 die() { echo "deploy_api: $*" >&2; exit 1; }
@@ -137,8 +167,8 @@ done
 account=$(gcloud auth list --filter=status:ACTIVE --format='value(account)' --limit=1 2>/dev/null || true)
 account=${account%%$'\n'*}
 [ -n "$account" ] || die "gcloud isn't logged in: run \`gcloud auth login\`"
-if ! "$plan_only"; then
-  docker info >/dev/null 2>&1 || die "Docker isn't running: start Docker Desktop (or the docker service)"
+if ! "$plan_only" && ! "$cloud_build" && [ -z "$image_tag" ]; then
+  docker info >/dev/null 2>&1 || die "Docker isn't running: start Docker Desktop (or the docker service), or use --cloud-build"
 fi
 say "project $PROJECT, service $SERVICE ($REGION), as $account"
 
@@ -150,7 +180,7 @@ cleanup() {
   # By hand, the downloaded release goes too, also when a step failed. Under Actions the email
   # step still reads its release.json (and the runner's temp dir is wiped after the job).
   if [ -n "$work" ] && [ -z "${GITHUB_OUTPUT:-}" ]; then rm -rf "$work"; fi
-  if [ -n "$tagged" ]; then
+  if [ -n "$tagged" ] && "$promote"; then
     g run services update-traffic "$SERVICE" --region "$REGION" --remove-tags candidate \
       --quiet >/dev/null 2>&1 || echo "warning: couldn't remove the candidate tag" >&2
   fi
@@ -199,33 +229,58 @@ if [ "$deploy" = false ]; then
   say "the live API already serves $release at ${live_commit:-?}: nothing to deploy (--force to redeploy)"
   exit 0
 fi
+if ! "$promote" && [ -z "$url" ]; then
+  die "--no-promote needs an existing service: a first deploy has to serve"
+fi
 if "$plan_only"; then
-  if [ -n "$url" ]; then say "would deploy $release at $commit to $url"
+  if ! "$promote"; then say "would deploy $release at $commit without traffic, tag $tag_name"
+  elif [ -n "$url" ]; then say "would deploy $release at $commit to $url"
   else say "would deploy $release at $commit as a new service"; fi
   exit 0
 fi
 
 # --- 2. Build and push.
-work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stoa-deploy.XXXXXX")
-out release_json "$work/dl/$release/release.json"
-say "downloading the release"
-mkdir -p "$work/dl"
-# Whole-file downloads: sliced ones of the larger tables can fail their checksum.
-# Its per-file progress goes to a log, shown only if the download fails.
-if ! CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0 \
-  g storage cp -r "$root/releases/$release" "$work/dl/" >"$work/download.log" 2>&1; then
-  cat "$work/download.log" >&2
-  die "couldn't download $release"
+if [ -n "$image_tag" ]; then
+  tag=$image_tag
+  out tag "$tag"
+  say "deploying the pushed image $tag (no build)"
+else
+  work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stoa-deploy.XXXXXX")
+  out release_json "$work/dl/$release/release.json"
+  say "downloading the release"
+  mkdir -p "$work/dl"
+  # Whole-file downloads: sliced ones of the larger tables can fail their checksum.
+  # Its per-file progress goes to a log, shown only if the download fails.
+  if ! CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0 \
+    g storage cp -r "$root/releases/$release" "$work/dl/" >"$work/download.log" 2>&1; then
+    cat "$work/download.log" >&2
+    die "couldn't download $release"
+  fi
+  "$here/build_api_context.sh" "$work/dl/$release" "$work/ctx" >/dev/null
+  tag="$IMAGE:$release-$commit"
+  out tag "$tag"
+  say "building $tag"
+  if "$cloud_build"; then
+    # The same build as below, run by Cloud Build on a native amd64 machine.
+    cat > "$work/cloudbuild.yaml" <<YAML
+steps:
+- name: gcr.io/cloud-builders/docker
+  args: [build, --platform, linux/amd64, -f, ops/gcp/api.Dockerfile,
+         --build-arg, STOA_RELEASE=$release, --build-arg, STOA_COMMIT=$commit,
+         --build-arg, STOA_SITE=$SITE, -t, $tag, .]
+images: [$tag]
+options: {machineType: E2_HIGHCPU_8}
+timeout: 3600s
+YAML
+    g builds submit "$work/ctx" --region "$REGION" --config "$work/cloudbuild.yaml" --quiet
+  else
+    gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1
+    docker build --platform linux/amd64 -f "$work/ctx/ops/gcp/api.Dockerfile" \
+      --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" \
+      --build-arg STOA_SITE="$SITE" -t "$tag" "$work/ctx"
+    docker push "$tag"
+  fi
 fi
-"$here/build_api_context.sh" "$work/dl/$release" "$work/ctx" >/dev/null
-tag="$IMAGE:$release-$commit"
-out tag "$tag"
-say "building $tag"
-gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1
-docker build --platform linux/amd64 -f "$work/ctx/ops/gcp/api.Dockerfile" \
-  --build-arg STOA_RELEASE="$release" --build-arg STOA_COMMIT="$commit" \
-  --build-arg STOA_SITE="$SITE" -t "$tag" "$work/ctx"
-docker push "$tag"
 
 # --- 3. Deploy without traffic, smoke-test the candidate.
 previous=""
@@ -235,7 +290,7 @@ if [ -n "$url" ]; then
 import json, sys
 t = [x for x in json.load(sys.stdin)["status"]["traffic"] if x.get("percent")]
 print(max(t, key=lambda x: x["percent"])["revisionName"])')
-  no_traffic=(--no-traffic --tag candidate)
+  no_traffic=(--no-traffic --tag "${tag_name:-candidate}")
   tagged=1 # from here on, the candidate tag goes whatever happens (cleanup)
 fi
 out previous "$previous"
@@ -262,8 +317,9 @@ g run deploy "$SERVICE" --region "$REGION" --image "$tag" \
   --concurrency 4 --timeout 900 --session-affinity --cpu-boost --port 8080 \
   ${explore_env[@]+"${explore_env[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} \
   --allow-unauthenticated \
-  --set-env-vars "STOA_SITE=$SITE,OMP_NUM_THREADS=$CPU,NUMBA_NUM_THREADS=$CPU" \
+  --set-env-vars "STOA_SITE=$SITE,OMP_NUM_THREADS=$THREADS,NUMBA_NUM_THREADS=$THREADS${EXTRA_ENV:+,$EXTRA_ENV}" \
   --labels "stoa-release=$release,stoa-commit=$commit" \
+  ${EXECUTION_ENV:+--execution-environment "$EXECUTION_ENV"} \
   ${no_traffic[@]+"${no_traffic[@]}"} --quiet
 revision=$(describe --format='value(status.latestCreatedRevisionName)')
 url=$(describe --format='value(status.url)')
@@ -271,13 +327,19 @@ candidate_url=$url
 if [ -n "$previous" ]; then
   candidate_url=$(describe --format=json | python3 -c '
 import json, sys
-print(next(x["url"] for x in json.load(sys.stdin)["status"]["traffic"] if x.get("tag") == "candidate"))')
+print(next(x["url"] for x in json.load(sys.stdin)["status"]["traffic"] if x.get("tag") == sys.argv[1]))' "${tag_name:-candidate}")
 fi
 out revision "$revision"
 out url "$url"
 say "smoke-testing $revision at $candidate_url"
 "$here/smoke_api.sh" "$candidate_url" "$release" \
   || die "$revision failed its smoke test; ${previous:-nothing} keeps serving"
+if ! "$promote"; then
+  say "not promoted: $revision is on $candidate_url (tag $tag_name), $previous keeps all traffic"
+  say "remove the tag when done: gcloud run services update-traffic $SERVICE --region $REGION --remove-tags $tag_name"
+  out candidate_url "$candidate_url"
+  exit 0
+fi
 
 # --- 4. Move traffic, check the live URL, roll back if it fails.
 if [ -n "$previous" ]; then

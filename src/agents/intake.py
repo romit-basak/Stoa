@@ -169,14 +169,19 @@ def questions(spec: EventSpec) -> list[str]:
     return [QUESTIONS[f] for f in missing(spec) if f in QUESTIONS]
 
 
-def gemini(cfg: dict[str, Any]) -> Generate:
+def gemini(
+    cfg: dict[str, Any], system: str = SYSTEM, structured: bool = True
+) -> Generate:
     """`generate` backed by Gemini structured output on Vertex AI; cfg is configs/agents.yaml's
-    `llm`. STOA_GCP_PROJECT overrides the configured project."""
-    call = gemini_call(cfg)
+    `llm`. STOA_GCP_PROJECT overrides the configured project. With structured=False the reply
+    is plain text under `system` (the narration, src/agents/narrate.py)."""
+    call = gemini_call(cfg, system, structured)
     return lambda p: call(p)[0]
 
 
-def gemini_call(cfg: dict[str, Any]) -> Callable[[str], tuple[str, dict[str, int]]]:
+def gemini_call(
+    cfg: dict[str, Any], system: str = SYSTEM, structured: bool = True
+) -> Callable[[str], tuple[str, dict[str, int]]]:
     """Like `gemini`, but each call also returns the response's token counts (the evaluation,
     src/agents/eval_intake.py, logs them)."""
     import httpx2  # google-genai's HTTP client (not httpx): timeouts raise its errors
@@ -192,11 +197,20 @@ def gemini_call(cfg: dict[str, Any]) -> Callable[[str], tuple[str, dict[str, int
         )
     except auth_errors.GoogleAuthError as e:  # no credentials on this machine
         raise ModelUnavailable(str(e)) from e
+    json_output = (
+        {
+            "response_mime_type": "application/json",
+            # kind is an enum in the schema; source is narrowed to user_text.
+            "response_json_schema": text_only_schema(
+                EventExtraction.model_json_schema()
+            ),
+        }
+        if structured
+        else {}
+    )
     config = types.GenerateContentConfig(
-        system_instruction=SYSTEM,
-        response_mime_type="application/json",
-        # kind is an enum in the schema; source is narrowed to user_text.
-        response_json_schema=text_only_schema(EventExtraction.model_json_schema()),
+        system_instruction=system,
+        **json_output,
         temperature=cfg["temperature"],
         http_options=types.HttpOptions(timeout=int(cfg["timeout_s"] * 1000)),
     )

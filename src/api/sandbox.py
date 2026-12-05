@@ -72,6 +72,17 @@ SITE_ID = re.compile(re.escape(ID_PREFIX) + r"[0-9a-f]{8}")
 build_site = site_build.build_site
 
 
+def unwritable() -> list[str]:
+    """The folders a box build writes to (data/ and the site records) that this process
+    can't write. A folder not made yet counts as its nearest existing parent."""
+    out = []
+    for folder in (common.REPO_ROOT / "data", common.site_dir()):
+        probe = next((p for p in (folder, *folder.parents) if p.exists()), folder)
+        if not os.access(probe, os.W_OK | os.X_OK):
+            out.append(str(folder))
+    return out
+
+
 def settings() -> dict[str, Any]:
     return yaml.safe_load((common.REPO_ROOT / "configs" / "sandbox.yaml").read_text())
 
@@ -673,6 +684,10 @@ def create_sandbox_app(
         loaded = ready_models()
         if not loaded:
             raise HTTPException(503, "no model loaded")
+        if bad := unwritable():
+            raise HTTPException(
+                503, f"can't write {', '.join(bad)}, so every box build would fail"
+            )
         return {"status": "ok", "variants": sorted(loaded), "sandbox": True}
 
     @app.get("/model")

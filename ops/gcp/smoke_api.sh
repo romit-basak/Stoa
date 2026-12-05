@@ -13,6 +13,7 @@
 # /map/venues answers, and /storefronts/compare answers for the centre (a candidate there may
 # not snap to a storefront; the check is that the tables loaded). Set STOA_SMOKE_STOREFRONTS=0
 # for a site without storefront tables. Closures and walkers are left out: they take minutes.
+# A sandbox (/model says "sandbox": true) gets /health, /model and its /sites routes only.
 # Exits non-zero on the first failure.
 # For a service that isn't public, set STOA_SMOKE_TOKEN=$(gcloud auth print-identity-token).
 set -euo pipefail
@@ -44,12 +45,31 @@ for v in $variants; do
 done
 release=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("release") or "")' <<<"$model")
 echo "release: ${release:-none}"
+if [[ -n "$want" && "$release" != "$want" ]]; then
+  fail "serving release '$release', expected '$want'"
+fi
+
+# The sandbox (STOA_SANDBOX=1) serves no site at its root, only drawn boxes under /sites, and
+# its /health already fails when it can't write where builds go. Check the box routes answer
+# and stop: building a box takes about a minute.
+if python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("sandbox") else 1)' <<<"$model"; then
+  out=$(get "$url/sites") || fail "/sites: ${out:0:300}"
+  OUT=$(keep "$out") python3 -c '
+import json, os
+r = json.load(open(os.environ["OUT"]))
+assert isinstance(r["sites"], list), r
+print("sandbox sites:", len(r["sites"]))' || fail "/sites returned ${out:0:300}"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 ${auth[@]+"${auth[@]}"} \
+    -H 'content-type: application/json' -d '{"bbox":[0,0,1,1]}' "$url/sites") || true
+  [[ "$code" == 422 ]] || fail "POST /sites with a box far over 1 km² answered $code, expected 422"
+  echo "sandbox refuses an oversized box: ok"
+  echo "SMOKE OK: $url"
+  exit 0
+fi
+
 if [[ -z "$segment" ]]; then
   segment=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("example_segment_id") or "")' <<<"$model")
   [[ -n "$segment" ]] || fail "/model names no example segment; set STOA_SMOKE_SEGMENT"
-fi
-if [[ -n "$want" && "$release" != "$want" ]]; then
-  fail "serving release '$release', expected '$want'"
 fi
 
 tz=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("timezone") or "Australia/Melbourne")' <<<"$model")

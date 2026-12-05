@@ -13,6 +13,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# The API runs as this user (USER below).
+RUN useradd --create-home stoa
 
 # The models' own pins (from MLflow, what they were trained with), so unpickling sees the
 # same pandas, scikit-learn and LightGBM. Loading needs only mlflow-skinny, not the full
@@ -29,7 +31,8 @@ RUN awk 1 /tmp/req/rich.txt /tmp/req/portable.txt \
 COPY configs/ configs/
 COPY src/ src/
 # The tables at their repo paths (data/processed/..., data/raw/...), where the code looks.
-COPY release/files/ ./
+# Owned by the API's user: the sandbox (src/api/sandbox.py) builds drawn boxes under data/.
+COPY --chown=stoa release/files/ ./
 COPY release/rich/ serving/rich/
 COPY release/portable/ serving/portable/
 COPY release/release.json serving/release.json
@@ -58,8 +61,7 @@ ENV STOA_RELEASE=${STOA_RELEASE} \
     NUMBA_CPU_NAME=generic \
     NUMBA_THREADING_LAYER=omp
 
-RUN useradd --create-home stoa \
-    && mkdir -p /app/.numba-cache \
+RUN mkdir -p /app/.numba-cache \
     && chown stoa /app/.numba-cache
 USER stoa
 # One closure and one added entrance on the release's own tables (src/api/warmup.py): it

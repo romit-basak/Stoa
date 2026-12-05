@@ -22,6 +22,11 @@ want=${2:-}
 segment=${STOA_SMOKE_SEGMENT:-} # default: the sensor segment GET /model names
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+# Responses go to Python through a file: a large one (the map segments) passed in an
+# environment variable or argument exceeds Linux's 128 KB limit on a single string.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+keep() { local f; f=$(mktemp "$tmp/out.XXXXXX"); printf '%s' "$1" > "$f"; echo "$f"; }
 auth=()
 [[ -n "${STOA_SMOKE_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $STOA_SMOKE_TOKEN")
 get() {
@@ -55,9 +60,9 @@ day=${h1%T*}
 for v in rich portable; do
   body="{\"variant\":\"$v\",\"segment_ids\":[\"$segment\"],\"hours\":[\"$h1\",\"$h2\"]}"
   out=$(get "$url/predict" -H 'content-type: application/json' -d "$body") || fail "/predict $v: $out"
-  OUT=$out python3 - "$v" <<'PY' || fail "/predict $v returned $out"
+  OUT=$(keep "$out") python3 - "$v" <<'PY' || fail "/predict $v returned $out"
 import json, os, sys
-r = json.loads(os.environ["OUT"])
+r = json.load(open(os.environ["OUT"]))
 preds = r["predictions"]
 assert len(preds) == 2, "expected 2 predictions"
 for p in preds:
@@ -76,17 +81,17 @@ sid=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])' <<
   || fail "/agent/sessions returned $session"
 body="{\"segment_ids\":[\"$segment\"],\"date\":\"$day\",\"from_hour\":8,\"to_hour\":9}"
 out=$(post "$url/agent/sessions/$sid/run" "$body") || fail "agent run: $out"
-OUT=$out python3 -c '
+OUT=$(keep "$out") python3 -c '
 import json, os
-b = json.loads(os.environ["OUT"])
+b = json.load(open(os.environ["OUT"]))
 assert b.get("bundle_id") and b.get("figures"), b
 print("agent run:", b["bundle_id"], b.get("model"))' || fail "agent run returned $out"
 
 box=$(python3 -c "print(f'{$lon-0.002},{$lat-0.002},{$lon+0.002},{$lat+0.002}')")
 out=$(get "$url/map/segments?bbox=$box") || fail "/map/segments: ${out:0:300}"
-OUT=$out python3 -c '
+OUT=$(keep "$out") python3 -c '
 import json, os
-f = json.loads(os.environ["OUT"])["features"]
+f = json.load(open(os.environ["OUT"]))["features"]
 assert f, "no segments around the centre"
 print("map segments:", len(f))' || fail "/map/segments returned ${out:0:300}"
 out=$(get "$url/map/venues") || fail "/map/venues: ${out:0:300}"
@@ -95,9 +100,9 @@ echo "map venues: ok"
 if [[ "${STOA_SMOKE_STOREFRONTS:-1}" != 0 ]]; then
   body="{\"candidates\":[{\"lon\":$lon,\"lat\":$lat}],\"date\":\"$day\"}"
   out=$(post "$url/storefronts/compare" "$body") || fail "/storefronts/compare: ${out:0:300}"
-  OUT=$out python3 -c '
+  OUT=$(keep "$out") python3 -c '
 import json, os
-r = json.loads(os.environ["OUT"])
+r = json.load(open(os.environ["OUT"]))
 assert len(r["candidates"]) == 1, r
 print("storefronts:", r["area"], r["model_version"])' || fail "/storefronts/compare returned ${out:0:300}"
 fi

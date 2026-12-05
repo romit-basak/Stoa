@@ -24,6 +24,9 @@ Settings (environment):
 - STOA_RELEASE: the published release the serving image carries (src/serving/publish.py),
   reported by GET /model; unset when running from the registry.
 - STOA_COMMIT: the commit the serving image was built from (deploy-api.yml), also reported.
+- STOA_SANDBOX=1: sandbox mode (src/api/sandbox.py). The service serves no site of its own;
+  visitors draw boxes (POST /sites), each built in the background and then served under
+  /sites/{site_id}/ with every route above. STOA_SANDBOX_BUCKET keeps built boxes in GCS.
 - STOA_PROFILE=1: `?profile=1` on any request returns a sampling profile instead of its body
   (src/api/timing.py). Off unless set; meant for revisions deployed without traffic.
 
@@ -43,17 +46,18 @@ import json
 import logging
 import math
 import os
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field, model_validator
 
-from src.api import agent_routes, prediction_log, storefronts, timing
+from src.api import agent_routes, chokepoint_routes, prediction_log, storefronts, timing
 from src.api import model as model_mod
 from src.api.features import (
     BadHours,
@@ -205,10 +209,13 @@ def example_segment(tables: SiteTables) -> str | None:
     one OSM extract: a pinned ID would break deploys after an extract refresh.
     """
     st = tables.steepness
-    if st is None or st.empty:
-        return None
-    sensors = st.index[st["place_source"] == "sensor"]
-    return str(min(sensors)) if len(sensors) else str(min(st.index))
+    if st is not None and not st.empty:
+        sensors = st.index[st["place_source"] == "sensor"]
+        return str(min(sensors)) if len(sensors) else str(min(st.index))
+    # A site with no count sensors and no steepness survey (any site but the training
+    # site): any served segment will do for a smoke test.
+    segs = getattr(tables, "segments", None)
+    return str(min(segs.index)) if segs is not None and len(segs) else None
 
 
 def create_app(
@@ -217,8 +224,28 @@ def create_app(
     weather: ForecastWeather | None = None,
     agent: agent_routes.AgentDeps | None = None,
     storefront_tables: storefronts.StorefrontTables | None = None,
+    *,
+    mounted: bool = False,
+    extra_routes: Sequence[
+        Callable[[Callable[[], agent_routes.AgentDeps]], APIRouter]
+    ] = (),
 ) -> FastAPI:
+    """The API for one site.
+
+    With STOA_SANDBOX=1 (and not `mounted`) this is the sandbox app instead
+    (src/api/sandbox.py). The sandbox builds each drawn box's own app with `mounted=True`:
+    tables, models and weather are given, there's no lifespan (a mounted app gets none) and
+    no middleware (the sandbox app's applies). `extra_routes` are routers that take the
+    agent dependencies, matched before the agent routes, so they can replace one.
+    """
+    if not mounted and os.environ.get("STOA_SANDBOX") == "1":
+        from src.api import sandbox
+
+        return sandbox.create_sandbox_app(models=models)
+
     state: dict[str, Any] = {"agent": agent, "storefronts": storefront_tables}
+    if mounted:
+        state.update(tables=tables, weather=weather, models=models)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -240,8 +267,11 @@ def create_app(
     app = FastAPI(
         title="Stoa prediction API",
         summary="Hourly pedestrian flow per path segment, from the registered flow model.",
-        lifespan=lifespan,
+        lifespan=None if mounted else lifespan,
     )
+    if mounted:
+        app.state.stoa = state
+        return _routes(app, state, extra_routes)
     default_origins = (
         "https://stoa-dashboard-v7azbc7y7a-ue.a.run.app,"
         "http://localhost:8501,http://127.0.0.1:8501"
@@ -262,6 +292,11 @@ def create_app(
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
     # Outermost, so its total covers the other middleware too (src/api/timing.py).
     app.add_middleware(timing.ServerTiming)
+    return _routes(app, state, extra_routes)
+
+
+def _routes(app: FastAPI, state: dict[str, Any], extra_routes=()) -> FastAPI:
+    """Add a site's routes to app; they read the site's tables and models from state."""
 
     def ready() -> dict[str, model_mod.LoadedModel]:
         return {
@@ -479,7 +514,10 @@ def create_app(
             )
         return state["agent"]
 
+    for make in extra_routes:
+        app.include_router(make(agent_deps))
     app.include_router(agent_routes.router(agent_deps))
+    app.include_router(chokepoint_routes.router(agent_deps))
     return app
 
 

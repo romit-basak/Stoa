@@ -397,3 +397,14 @@ def test_a_refused_prediction_logs_no_summary(client, caplog):
     )
     assert r.status_code == 404
     assert summaries(caplog) == []
+
+
+def test_example_segment_without_sensors_or_steepness_is_a_served_segment():
+    from types import SimpleNamespace
+
+    from src.api.app import example_segment
+
+    segs = pd.DataFrame(index=pd.Index(["7-1", "3-0", "5-2"], name="segment_id"))
+    assert example_segment(SimpleNamespace(steepness=None, segments=segs)) == "3-0"
+    empty = pd.DataFrame(index=pd.Index([], name="segment_id"))
+    assert example_segment(SimpleNamespace(steepness=None, segments=empty)) is None

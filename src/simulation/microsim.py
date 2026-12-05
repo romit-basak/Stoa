@@ -154,6 +154,33 @@ def agent_parameters(jps: Any, **values: Any) -> Any:
         return jps.CollisionFreeSpeedModelAgentParameters(**values)
 
 
+def exit_polygon(
+    window: np.ndarray, radius: float, room: Any, walkable: Any | None = None
+) -> Any:
+    """The exit at the end of a route's window: a disc cut to `room` (the walkable area, or
+    a slightly shrunk copy of it).
+
+    JuPedSim needs an exit that is convex and inside the walkable area (`walkable`, default
+    `room`). Where the cut disc isn't convex (near a junction, a building, or where several
+    routes end at one gate), its convex hull is used if that stays inside. Failing that, the
+    exit is the largest disc up to `radius` around the point a metre back along the route.
+    """
+    from shapely.geometry import Point
+
+    walkable = room if walkable is None else walkable
+    exit_area = Point(window[-1]).buffer(radius).intersection(room)
+    if exit_area.geom_type == "MultiPolygon":
+        exit_area = max(exit_area.geoms, key=lambda g: g.area)
+    if exit_area.geom_type == "Polygon" and not exit_area.is_empty:
+        hull = exit_area.convex_hull
+        if hull.area - exit_area.area < 1e-9 or walkable.contains(hull):
+            return hull
+    length = distances(window)[-1]
+    back = Point(point_at(window, length - min(1.0, length / 2))[0])
+    r = min(radius, walkable.boundary.distance(back) - 0.01)
+    return back.buffer(max(r, 0.1))
+
+
 def simulate(
     jps: Any,
     corridor: Any,
@@ -161,10 +188,14 @@ def simulate(
     entries: pd.DataFrame,
     lines: dict[int, tuple[np.ndarray, np.ndarray]],
     cfg: dict[str, Any],
+    tracks: list[tuple[int, float, float, float]] | None = None,
 ) -> tuple[list[float], int]:
     """Run JuPedSim; seconds at which agents cross their line, and the most at once.
 
-    `lines` gives each route's counting line as a point and the route's direction there.
+    `lines` gives each route's counting line as a point and the route's direction there;
+    routes without one are not counted. With `tracks`, every agent's position is appended
+    to it as (agent, seconds, x, y) when it enters and at every check after that, where the
+    agent is the entry's `agent` column, or its row number when there is none.
     """
     from shapely.geometry import Point
 
@@ -172,14 +203,16 @@ def simulate(
         model=jps.CollisionFreeSpeedModel(), geometry=corridor, dt=cfg["dt"]
     )
     journeys = {}
+    # JuPedSim refuses an exit whose edge touches the walkable area's edge, which an
+    # intersection with the corridor can do; `exit_inset_m` keeps exits that far inside.
+    inset = cfg.get("exit_inset_m", 0.0)
+    exit_room = corridor.buffer(-inset) if inset else corridor
     for route, window in windows.items():
         stages = [
             sim.add_waypoint_stage(tuple(p), cfg["waypoint_reach_m"])
             for p in waypoints(window, cfg["waypoint_spacing_m"])
         ]
-        exit_area = (
-            Point(window[-1]).buffer(cfg["exit_radius_m"]).intersection(corridor)
-        )
+        exit_area = exit_polygon(window, cfg["exit_radius_m"], exit_room, corridor)
         stages.append(sim.add_exit_stage(exit_area))
         journey = jps.JourneyDescription(stages)
         for here, there in pairwise(stages):
@@ -190,9 +223,11 @@ def simulate(
 
     rng = np.random.default_rng(cfg["seed"])
     offsets = cfg["lateral_offsets_m"]
+    if "agent" not in entries:
+        entries = entries.assign(agent=np.arange(len(entries)))
     queue = entries.sort_values("entry_s").to_dict("records")
     upcoming, retry = 0, []
-    sides, crossings, most, route_of = {}, [], 0, {}
+    sides, crossings, most, route_of, key_of = {}, [], 0, {}, {}
     steps = max(1, round(cfg["check_s"] / cfg["dt"]))
     limit = cfg["max_minutes"] * 60
     reach = cfg["half_width_m"] + 1.0
@@ -229,9 +264,17 @@ def simulate(
                 retry.append(agent)
                 continue
             route_of[added] = agent["route"]
+            if tracks is not None:
+                key_of[added] = int(agent["agent"])
+                tracks.append((key_of[added], now, float(spot[0]), float(spot[1])))
         sim.iterate(steps)
         most = max(most, sim.agent_count())
         for walker in sim.agents():
+            if tracks is not None:
+                x, y = walker.position
+                tracks.append((key_of[walker.id], sim.elapsed_time(), x, y))
+            if route_of[walker.id] not in lines:
+                continue
             line_point, line_direction = lines[route_of[walker.id]]
             across = np.array([-line_direction[1], line_direction[0]])
             offset = np.asarray(walker.position) - line_point

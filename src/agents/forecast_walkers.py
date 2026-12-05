@@ -70,8 +70,8 @@ CLOSED_ROUTES_CAVEAT = (
 
 @dataclass
 class ForecastRoutes:
-    """A forecast bundle's routes, as the chokepoint microsimulation reads them
-    (src/api/chokepoint_routes.py on the microsim branch defines the same shape).
+    """A forecast bundle's routes, as the animation and the chokepoint microsimulation
+    (src/api/chokepoint_routes.py) read them.
 
     `routes` has one row per route: `route`, `phase` ("arrival" or "departure"),
     `length_m`, `segments` (segment IDs in walking order: access point to gate for

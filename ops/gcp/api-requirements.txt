@@ -27,3 +27,8 @@ google-genai==3.6.1
 # and the OSM reader and writer (pyosmium, BSD-2).
 timezonefinder>=6.5
 osmium>=4.0
+# The sandbox (src/api/sandbox.py) keeps built boxes in gs://stoa-dvc-data/sandbox/, and each
+# box build ends with the segment checks (src/pipeline/validate.py). Both Apache-2.0, pinned
+# as in requirements.txt.
+google-cloud-storage==3.17.1
+great-expectations==1.24.1

@@ -40,6 +40,12 @@ areas:
   melbourne_cbd:
     site: melbourne
     bbox: [144.9510, -37.8220, 144.9740, -37.8070]   # the Hoddle Grid and its edges
+  # The CBD plus Carlton up to Faraday St, so candidates on Lygon St sit in front of the
+  # held-out Carlton sensors (configs/bias.yaml holdout_precincts.carlton: 31, 37 and 50 are
+  # on Lygon St), which the flow model never trained on (docs/case_studies/melbourne_store_siting_live.md).
+  melbourne_cbd_carlton:
+    site: melbourne
+    bbox: [144.9510, -37.8220, 144.9740, -37.7960]
   melbourne_block:     # one block (Swanston, Collins, Elizabeth, Bourke) for timing
     site: melbourne
     bbox: [144.9625, -37.8160, 144.9660, -37.8135]
@@ -77,4 +83,4 @@ exposure:
 # The area whose links the API serves per site (POST /storefronts/compare). The API image
 # needs <links.out_dir>/<area>/ and <links.out_dir>/<site>/direction_splits.parquet.
 serving:
-  melbourne: melbourne_cbd
+  melbourne: melbourne_cbd_carlton

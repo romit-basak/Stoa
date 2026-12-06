@@ -201,3 +201,4 @@ legend { font-size: 12.5px; color: var(--muted); padding: 0 4px; }
 .cat-legend { margin-top: 6px; }
 .leaflet-tooltip.zone-label { background: var(--panel); color: var(--ink); border: 1px solid var(--line); font-size: 11px; line-height: 1.25; padding: 2px 5px; box-shadow: none; text-align: center; }
 .leaflet-tooltip.zone-label::before { display: none; }
+.stall-mark { display: inline-block; width: 6px; height: 6px; border: 1px solid #333; background: #fff; border-radius: 50%; margin-right: 0.4em; }

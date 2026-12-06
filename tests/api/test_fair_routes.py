@@ -159,3 +159,51 @@ def test_leg_line_joins_segments_end_to_end():
     lines = [[[0, 0], [1, 0]], [[2, 0], [1, 0]], [[2, 0], [2, 1]]]
     assert fr.leg_line(np.array([0, 1, 2]), lines) == [[0, 0], [1, 0], [2, 0], [2, 1]]
     assert fr.leg_line(np.array([1, 0]), lines) == [[2, 0], [1, 0], [0, 0]]
+
+
+def test_stalls_stops_and_pauses(monkeypatch):
+    import dataclasses
+
+    monkeypatch.setattr(ce, "load_event_config", lambda name: dict(CFG))
+    s = setup()
+    b = {
+        **s.cfg["behaviour"],
+        "stalls": {"passer_stop_chance": 0.05, "stop_minutes": [0.5, 1.5]},
+    }
+    s = dataclasses.replace(s, cfg={**s.cfg, "behaviour": b})
+    lines = lines_for(s)
+    app = FastAPI()
+    app.include_router(
+        fr.router(
+            lambda: SimpleNamespace(sessions=Store(), site="testsite"),
+            setup_for=lambda ev: (s, lines),
+        )
+    )
+    c = TestClient(app)
+    body = c.post(
+        "/agent/sessions/s1/fair",
+        json={"event": "fair_test", "passer_stop_chance": 0.5},
+    ).json()
+    assert body["inputs"]["passer_stop_chance"] == {
+        "value": 0.5,
+        "source": "user_text",
+        "evidence": "entered on the page",
+    }
+    assert any(x.startswith("Stall positions") and "50%" in x for x in body["caveats"])
+    zones = {z["zone"]: z for z in body["zones"]}
+    for z in zones.values():
+        assert len(z["stalls"]) == z["tables"]
+        assert 0 <= z["stopped_in_passing"] <= z["walked_through"]
+    assert sum(z["stopped_in_passing"] for z in zones.values()) > 0
+    timed = [r for r in body["animation"]["routes"] if "t" in r]
+    assert timed and all(
+        len(r["t"]) == len(r["geometry"]["coordinates"]) for r in timed
+    )
+    assert all(np.all(np.diff(r["t"]) >= 0) for r in timed)
+    assert set(body["animation"]["at_stalls"]) == {"A", "B"}
+
+
+def test_stall_points_spread_evenly():
+    pts = fr.stall_points([[[0.0, 0.0], [0.0, 0.001]]], 4)
+    ys = [p[1] for p in pts]
+    assert ys == pytest.approx([0.000125, 0.000375, 0.000625, 0.000875])

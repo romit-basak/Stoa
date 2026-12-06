@@ -17,6 +17,16 @@ origins:
   # its 2025 entries; Northeastern, which has no gates, set equal to Symphony (an assumption).
   station_weights: {Ruggles: 0.63, Massachusetts Avenue: 0.27, Symphony: 0.05, Northeastern: 0.05}
 
+# Stops at stalls (assumptions; src/simulation/campus_event.py run_once). Stall positions
+# aren't published, so a zone's tables stand evenly along its table paths. At each stall
+# someone walks past without having picked the zone, they stop with this chance for
+# stop_minutes (uniform), and the stop delays the rest of their walk. People who picked a zone
+# spend their dwell there, at its stalls.
+behaviour:
+  stalls:
+    passer_stop_chance: 0.05
+    stop_minutes: [0.5, 1.5]
+
 # The live run's defaults. No attendance figure has been published (fall_fest_2026.yaml,
 # grid): 6,000 sits between the 2,820 first-years and Convocation's ~5,000 on one side and
 # the ~10,400 students in university housing on the other. The user can change it.

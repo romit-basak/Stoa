@@ -37,7 +37,6 @@ live:
   t_split: gated
   seed: 1
   # Routes drawn on the map: the busiest ones, the rest folded into a count.
-  max_routes: 1500
 
 # What the clubs at each zone's tables are, grouped by us from the club names in the
 # organisers' table list (local copy, not committed: it names clubs and a contact). Counts of

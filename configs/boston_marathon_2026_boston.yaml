@@ -131,7 +131,6 @@ live:
   on_campus_share: 0.0
   t_split: even
   seed: 1
-  max_routes: 1500
   words:
     people: "spectators"
     in_zones: "watching along the course"

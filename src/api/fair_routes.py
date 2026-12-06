@@ -143,62 +143,6 @@ def segment_lines(s: Any) -> list[list[list[float]]]:
     return out
 
 
-def leg_line(segs: np.ndarray, lines: list[list[list[float]]]) -> list[list[float]]:
-    """A leg's polyline in walking order: each segment flipped to join the last."""
-    return leg_line_spans(segs, lines)[0]
-
-
-def leg_line_spans(
-    segs: np.ndarray, lines: list[list[list[float]]]
-) -> tuple[list[list[float]], list[tuple[int, int, int]]]:
-    """The polyline and, per segment drawn, (its place in the leg, first vertex, last vertex)."""
-    out: list[list[float]] = []
-    spans: list[tuple[int, int, int]] = []
-    for k, i in enumerate(segs):
-        c = lines[int(i)]
-        if not c:
-            continue
-        first = max(len(out) - 1, 0)
-        if out:
-            last = out[-1]
-            d0 = (c[0][0] - last[0]) ** 2 + (c[0][1] - last[1]) ** 2
-            d1 = (c[-1][0] - last[0]) ** 2 + (c[-1][1] - last[1]) ** 2
-            if d1 < d0:
-                c = c[::-1]
-            out.extend(c[1:])
-        else:
-            if len(segs) > 1:
-                nxt = lines[int(segs[1])]
-                if nxt and min(
-                    (c[0][0] - p[0]) ** 2 + (c[0][1] - p[1]) ** 2
-                    for p in (nxt[0], nxt[-1])
-                ) < min(
-                    (c[-1][0] - p[0]) ** 2 + (c[-1][1] - p[1]) ** 2
-                    for p in (nxt[0], nxt[-1])
-                ):
-                    c = c[::-1]
-            out.extend(c)
-        spans.append((k, first, len(out) - 1))
-    return out, spans
-
-
-def vertex_seconds(
-    line: list[list[float]], spans: list[tuple[int, int, int]], seg_seconds: np.ndarray
-) -> list[float]:
-    """Seconds from the leg's start at each vertex: each segment's time spread over its
-    vertices by distance, so a dot slows where people stop at stalls."""
-    xy = np.asarray(line, dtype=float)
-    xy[:, 0] *= np.cos(np.radians(xy[:, 1].mean()))
-    t = np.zeros(len(line))
-    clock = 0.0
-    for k, a, b in spans:
-        d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy[a : b + 1], axis=0).T))]
-        frac = d / d[-1] if d[-1] > 0 else np.linspace(0, 1, len(d))
-        t[a : b + 1] = clock + frac * seg_seconds[k]
-        clock += seg_seconds[k]
-    return np.round(t, 1).tolist()
-
-
 def stall_points(coords: list[list[list[float]]], n: int) -> list[list[float]]:
     """n points spread evenly along a zone's table paths (where its stalls are assumed)."""
     if n <= 0 or not coords:
@@ -290,7 +234,7 @@ def summarise(
     record: list,
     chose: dict[str, int],
     block_times: pd.DatetimeIndex,
-    max_routes: int,
+    max_routes: int | None,
     categories: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The response's zones, animation and figures from one run."""
@@ -333,34 +277,60 @@ def summarise(
                 "starts": np.zeros(nb),
                 "segs": segs,
                 "extra": np.zeros(len(segs)),
+                "stopped": np.zeros(len(segs)),
             }
         r["extra"] += extra
+        r["stopped"] += extra > 0
         b = int(t0 // block)
         if 0 <= b < nb:
             r["starts"][b] += 1
 
     ranked = sorted(routes.values(), key=lambda r: -r["starts"].sum())
-    kept, folded = ranked[:max_routes], ranked[max_routes:]
+    cap = len(ranked) if max_routes is None else max_routes
+    kept, folded = ranked[:cap], ranked[cap:]
     walks = sum(r["starts"].sum() for r in ranked)
     shown = sum(r["starts"].sum() for r in kept)
-    ppd = max(1, round(shown / 6000))
+    # One dot per person. A route lists its paths as indices into one shared table of lines
+    # (`lines`), so thousands of routes stay small, and its starts as [block, people] pairs.
+    line_of: dict[int, int] = {}
+    route_lines: list[list[list[float]]] = []
     anim_routes = []
     for k, r in enumerate(kept):
-        line, spans = leg_line_spans(r["segs"], lines)
-        if len(line) < 2:
+        idx, places = [], []
+        for pos, i in enumerate(r["segs"]):
+            i = int(i)
+            if len(lines[i]) < 2:
+                continue
+            if i not in line_of:
+                line_of[i] = len(route_lines)
+                route_lines.append(lines[i])
+            idx.append(line_of[i])
+            places.append(pos)
+        if not idx:
             continue
+        starts = r["starts"]
         route = {
             "route_id": f"f{k}",
             "phase": r["phase"],
             "length_m": round(float(lengths[r["segs"]].sum()), 1),
-            "geometry": {"type": "LineString", "coordinates": line},
-            "starts": np.round(r["starts"], 3).tolist(),
+            "segs": idx,
+            "start_blocks": [[int(b), int(starts[b])] for b in np.flatnonzero(starts)],
         }
-        n_walks = r["starts"].sum()
-        if n_walks and r["extra"].any():
-            # The average stop on each segment over everyone who walked this route.
-            secs = lengths[r["segs"]] / speed + r["extra"] / n_walks * 60.0
-            route["t"] = vertex_seconds(line, spans, secs)
+        n_walks = starts.sum()
+        # Stops at stalls: on the route's j-th path, this share of its walkers stops, for
+        # this many seconds on average. The page picks which dots stop, so each one that
+        # does stands still for the whole stop.
+        stops = [
+            [
+                j,
+                round(float(r["stopped"][pos] / n_walks), 4),
+                round(float(r["extra"][pos] / r["stopped"][pos] * 60.0), 1),
+            ]
+            for j, pos in enumerate(places)
+            if n_walks and r["stopped"][pos] > 0
+        ]
+        if stops:
+            route["stops"] = stops
         anim_routes.append(route)
 
     # People on each path per block (walkers plus people at the tables), busiest paths only.
@@ -430,7 +400,8 @@ def summarise(
             "block_minutes": block,
             "blocks": [t.isoformat() for t in block_times],
             "speed_mps": speed,
-            "people_per_dot": ppd,
+            "people_per_dot": 1,
+            "lines": route_lines,
             "routes": anim_routes,
             "routes_folded": len(folded),
             "walks_shown_share": round(shown / walks, 3) if walks else 1.0,
@@ -504,7 +475,7 @@ def router(
             record,
             chose,
             times,
-            int(live.get("max_routes", 1500)),
+            int(live["max_routes"]) if live.get("max_routes") else None,
             cfg.get("categories"),
         )
         on_site = result.zone_present.groupby("block")["people"].sum()

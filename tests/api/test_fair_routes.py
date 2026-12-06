@@ -87,9 +87,32 @@ def test_runs_and_returns_zones_animation_and_caveats(client):
     assert a["kind"] == "forecast" and len(a["blocks"]) == len(
         a["segments"][0]["walkers"]
     )
-    assert all(len(rt["starts"]) == len(a["blocks"]) for rt in a["routes"])
+    assert a["people_per_dot"] == 1
+    for rt in a["routes"]:
+        assert rt["segs"] and all(0 <= i < len(a["lines"]) for i in rt["segs"])
+        assert all(
+            0 <= blk < len(a["blocks"]) and n > 0 for blk, n in rt["start_blocks"]
+        )
     assert b["caveats"][0].startswith("Planning guidance only")
     assert any("visible impressions" in c for c in b["caveats"])
+
+
+def test_without_a_cap_every_walk_gets_a_dot(monkeypatch):
+    live = {k: v for k, v in CFG["live"].items() if k != "max_routes"}
+    monkeypatch.setattr(ce, "load_event_config", lambda name: {**CFG, "live": live})
+    s = setup()
+    app = FastAPI()
+    app.include_router(
+        fr.router(
+            lambda: SimpleNamespace(sessions=Store(), site="testsite"),
+            setup_for=lambda ev: (s, lines_for(s)),
+        )
+    )
+    a = TestClient(app).post("/agent/sessions/s1/fair", json={"event": "fair_test"})
+    a = a.json()["animation"]
+    assert a["routes_folded"] == 0 and a["walks_shown_share"] == 1.0
+    # Every attendee arrives and leaves, so there are at least two walks each.
+    assert sum(n for r in a["routes"] for _, n in r["start_blocks"]) >= 2 * 400
 
 
 def test_user_numbers_are_labelled_as_theirs(client):
@@ -155,12 +178,6 @@ def test_walked_through_counts_only_those_who_did_not_pick_the_zone():
     assert z["A"]["walked_through"] == 1 and z["B"]["walked_through"] == 0
 
 
-def test_leg_line_joins_segments_end_to_end():
-    lines = [[[0, 0], [1, 0]], [[2, 0], [1, 0]], [[2, 0], [2, 1]]]
-    assert fr.leg_line(np.array([0, 1, 2]), lines) == [[0, 0], [1, 0], [2, 0], [2, 1]]
-    assert fr.leg_line(np.array([1, 0]), lines) == [[2, 0], [1, 0], [0, 0]]
-
-
 def test_stalls_stops_and_pauses(monkeypatch):
     import dataclasses
 
@@ -195,11 +212,13 @@ def test_stalls_stops_and_pauses(monkeypatch):
         assert len(z["stalls"]) == z["tables"]
         assert 0 <= z["stopped_in_passing"] <= z["walked_through"]
     assert sum(z["stopped_in_passing"] for z in zones.values()) > 0
-    timed = [r for r in body["animation"]["routes"] if "t" in r]
-    assert timed and all(
-        len(r["t"]) == len(r["geometry"]["coordinates"]) for r in timed
-    )
-    assert all(np.all(np.diff(r["t"]) >= 0) for r in timed)
+    stopping = [r for r in body["animation"]["routes"] if "stops" in r]
+    assert stopping
+    for r in stopping:
+        for j, share, secs in r["stops"]:
+            assert 0 <= j < len(r["segs"]) and 0 < share <= 1
+            # Each stop is 0.5 to 1.5 minutes, and a walker may stop at several stalls.
+            assert secs >= 30
     assert set(body["animation"]["at_stalls"]) == {"A", "B"}
 
 

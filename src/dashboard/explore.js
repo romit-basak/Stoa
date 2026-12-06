@@ -1178,6 +1178,15 @@
     const date = $("evDate").value;
     const start = $("evStart").value;
     const problems = [];
+    // A date or time with a part left unset (often AM/PM) reads as "" with badInput set, so
+    // name it instead of calling it missing, or silently using a default for an optional one.
+    const partial = [["evDate", "the date"], ["evGates", "the gates-open time"], ["evStart", "the start time"], ["evEnd", "the end time"]]
+      .filter(([id]) => $(id).validity.badInput)
+      .map(([, label]) => label);
+    if (partial.length) {
+      msg(out, `Not finished: ${partial.join(", ")}. Fill in every part, including AM or PM.`, "error");
+      return;
+    }
     if (!crowd || !(Number(crowd) > 0)) problems.push("the guest count");
     if (!date) problems.push("the date");
     if (!start) problems.push("the start time");

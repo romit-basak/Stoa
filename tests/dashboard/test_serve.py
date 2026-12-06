@@ -92,6 +92,7 @@ def test_api_config_endpoint(server):
         ("/explore?replay=demo", "text/html", "/explore.js"),
         ("/explore.js", "text/javascript", "replayName"),
         ("/explore.css", "text/css", "prefers-color-scheme"),
+        ("/explore_presets.json", "application/json", "redsox-2026-09-22"),
     ],
 )
 def test_explore_files_are_served(server, path, ctype, marker):

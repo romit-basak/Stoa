@@ -456,6 +456,7 @@
     S.site.info = info;
     if (info && info.site) siteName = info.site;
     renderValidation();
+    renderPresets();
     if (info && info.bbox && choice.kind === "box") {
       L.rectangle(bboxBounds(info.bbox), { color: "#1b64be", weight: 2, fill: false, dashArray: "6 4", interactive: false }).addTo(boxLayer);
     }
@@ -1092,7 +1093,7 @@
       venueLayer.clearLayers();
       if (!venues.length) {
         box.innerHTML = '<div class="muted">No venues listed or detected here. Click the map instead.</div>';
-        return;
+        return [];
       }
       box.innerHTML = "";
       venues.forEach((v) => {
@@ -1123,10 +1124,69 @@
         });
         box.appendChild(item);
       });
+      return venues;
     } catch (e) {
       box.innerHTML = `<div class="msg error">${esc(explain(e))}</div>`;
+      return [];
     }
   }
+
+  // Past events: fill the form only. The presenter still sends it, so the walkers run live.
+  async function loadPresets() {
+    try {
+      const res = await fetch("/explore_presets.json", { cache: "no-store" });
+      S.presets = res.ok ? (await res.json()).presets || [] : [];
+    } catch (_) {
+      S.presets = [];
+    }
+  }
+
+  function renderPresets() {
+    const mine = (S.presets || []).filter((p) => S.site && p.site === S.site.key && p.kind === "event");
+    $("evPresetBox").hidden = !mine.length;
+    $("evPresetNote").textContent = "";
+    $("evPreset").innerHTML = '<option value="">Fill in a past event</option>' + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
+  }
+
+  $("evPresetFill").addEventListener("click", async () => {
+    const p = (S.presets || []).find((x) => x.id === $("evPreset").value);
+    const note = $("evPresetNote");
+    if (!p) {
+      note.textContent = "Pick a past event first.";
+      return;
+    }
+    const f = p.form || {};
+    $("evName").value = f.name || "";
+    $("evCrowd").value = f.crowd ?? "";
+    $("evDate").value = f.date || "";
+    $("evGates").value = f.gates_open || "";
+    $("evStart").value = f.start || "";
+    $("evEnd").value = f.end || "";
+    document.querySelectorAll("#evModes input").forEach((inp) => {
+      const v = (f.modes || {})[inp.dataset.mode];
+      inp.value = v === undefined ? "" : v;
+    });
+    S.ev.gates.forEach((g) => pinLayer.removeLayer(g.marker));
+    S.ev.gates = [];
+    renderGates();
+    $("evScenario").innerHTML = "";
+    $("evWalkers").hidden = true;
+    note.textContent = "Looking up the venue and its gates on this site";
+    const venues = p.venue ? await loadVenues() : [];
+    const v = p.venue ? venues.find((x) => x.place_id === p.venue.place_id) : null;
+    const missing = [];
+    if (p.venue && !v) missing.push("the venue");
+    if (v) {
+      if (v.point) map.setView([v.point[1], v.point[0]], Math.max(map.getZoom(), 16));
+      setVenue({ place_id: v.place_id, point: v.point, label: v.label });
+      ((p.gates && p.gates.labels) || []).forEach((label) => {
+        const g = v.gates.find((x) => x.label === label);
+        if (g) addGate(g.point, p.gates.role || "both", label);
+        else missing.push(label);
+      });
+    }
+    note.textContent = `${p.note || ""}${missing.length ? ` Not found on this site, add by hand: ${missing.join(", ")}.` : ""} Check the form, then Set the event.`;
+  });
 
   // Gates
   $("evGateAdd").addEventListener("click", () => startMode("gate", "Click to place entry or exit pins (role from the panel). Done when finished.", { done: () => {} }));
@@ -1957,6 +2017,7 @@
         b.textContent = `Replay "${replay}": responses come from a recording, not live calls.`;
       }
     }
+    await loadPresets();
     renderSiteList();
     loadRecentBoxes();
     if (S.replay) {

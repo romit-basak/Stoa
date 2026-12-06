@@ -1,0 +1,23 @@
+{
+  "_about": "Past events the Explore page can fill its form with (docs/dashboard/explore.md, 'Past events'). Filling only types the values in: the presenter still sends the event and runs the walkers, so everything is computed live. A preset shows only on its site. The venue and gates are looked up by place_id and label in that site's live /map/venues.",
+  "presets": [
+    {
+      "id": "redsox-2026-09-22",
+      "site": "boston",
+      "kind": "event",
+      "label": "Guardians at Red Sox, Tue 22 Sep 2026",
+      "form": {
+        "name": "Guardians at Red Sox",
+        "crowd": 37416,
+        "date": "2026-09-22",
+        "gates_open": "17:15",
+        "start": "18:45",
+        "end": "21:41",
+        "modes": {"walk": 71, "train": 26, "bus": 3}
+      },
+      "venue": {"place_id": "venue/relation/11188464"},
+      "gates": {"labels": ["Gate A", "Gate B", "Gate C", "Gate D", "Gate E", "Gate K"], "role": "both"},
+      "note": "Crowd, start and end from the Baseball-Reference box score (the end is hindsight); gates open 90 minutes before, from game-day guides. Arrival shares are an assumption from a Fenway survey of about 2003, drivers counted as walkers. Checked against Kenmore's fare gates in docs/case_studies/redsox_2026_09_22.md."
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+# Replay script for /explore?replay=redsox-2026-09-22, the case study in
+# docs/case_studies/redsox_2026_09_22.md: Guardians at Red Sox, Fenway Park, Tuesday 22 September
+# 2026, on the live Boston API (portable model, unvalidated). Times and attendance are the
+# box score's; gates open is from game-day guides. The arrival shares are the planner's
+# assumption, taken from a 2000s Fenway survey (the case study gives the source). Drivers count
+# as walkers from about 1 km out, because the Explore form has no parking pins. The venue is the
+# detected Fenway Park with its six OpenStreetMap gates, and the chokepoint is Kenmore station.
+label: Guardians at Red Sox, 22 Sep 2026
+site: boston
+steps:
+  - GET /site
+  - GET /model
+  - {method: POST, path: /agent/sessions, body: {site: boston}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=-71.1010,42.3440,-71.0920,42.3500
+  - GET /map/venues
+  - method: POST
+    path: /agent/sessions/{session}/event
+    body:
+      name: Guardians at Red Sox
+      date: "2026-09-22"
+      gates_open: "17:15"
+      start: "18:45"
+      end: "21:41"
+      crowd: 37416
+      venue: {place_id: venue/relation/11188464}
+      gates:
+        - {point: [-71.098568, 42.346323], role: both}
+        - {point: [-71.095787, 42.346148], role: both}
+        - {point: [-71.096485, 42.347124], role: both}
+        - {point: [-71.098166, 42.345527], role: both}
+        - {point: [-71.097849, 42.34712], role: both}
+        - {point: [-71.095681, 42.346176], role: both}
+      arrival_modes: {walk: 0.71, train: 0.26, bus: 0.03}
+  - {method: POST, path: "/agent/sessions/{session}/walkers", body: {}}
+  - GET /agent/sessions/{session}/bundles/{bundle}/geojson
+  - GET /agent/sessions/{session}/bundles/{bundle}/animation
+  - method: POST
+    path: /agent/sessions/{session}/bundles/{bundle}/chokepoint
+    body: {point: [-71.09552, 42.34862], radius_m: 150, minutes: 15}

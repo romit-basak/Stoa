@@ -50,7 +50,7 @@ Responses are saved as compact JSON. The manifest lists every file, so the page 
 
 ### Demo replays
 
-Recorded on 5 December 2026 and uploaded to `gs://stoa-dvc-data/dashboard/replays/<name>/`, which the dashboard syncs to `/replays/` at startup (or on `/_refresh`):
+Recorded on 5 and 6 December 2026 (UTC) and uploaded to `gs://stoa-dvc-data/dashboard/replays/<name>/`, which the dashboard syncs to `/replays/` at startup (or on `/_refresh`):
 
 | Name | Script | What it holds |
 |---|---|---|
@@ -59,8 +59,9 @@ Recorded on 5 December 2026 and uploaded to `gs://stoa-dvc-data/dashboard/replay
 | `fenway-box` | `configs/replays/fenway_box.yaml` | A sandbox box around Fenway Park: the same game with the detected venue and gates C and E, walkers, and the chokepoint at Gate C |
 | `manhattan-day` | `configs/replays/manhattan_day.yaml` | Live Manhattan: an ordinary day around Times Square |
 | `box-shibuya` | `configs/replays/box_shibuya.yaml` | A sandbox box at Shibuya: the build, then an ordinary day over the whole box |
+| `redsox-2026-09-22` | `configs/replays/redsox_2026_09_22.yaml` | Live Boston: Guardians at Red Sox on 22 Sep 2026 (37,416, the six OSM gates, survey arrival shares), walkers, and the 15-minute chokepoint at Kenmore station. The case study is [redsox_2026_09_22.md](../case_studies/redsox_2026_09_22.md) |
 
-The chokepoint lives in its own replay because the live sites have no microsimulation service, and the box's forecast isn't the live Boston one. To play one, pick the site's controls as when live (venue, pins, then Send walkers); every response comes from the folder.
+`fenway-box` was recorded before the live sites had the microsimulation service, so its chokepoint is on the box's forecast. `redsox-2026-09-22`, recorded on 6 December 2026 UTC, has one on the live Boston forecast. To play one, pick the site's controls as when live (venue, pins, then Send walkers); every response comes from the folder.
 
 ## Past events
 

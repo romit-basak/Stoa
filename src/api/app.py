@@ -6,6 +6,7 @@ Endpoints:
 - GET  /health   200 once at least one model is loaded, 503 before;
 - GET  /model    which model version serves each variant, and its training metrics;
 - POST /predict  predicted pedestrians per segment and hour, with an 80% range;
+- GET  /storefronts  whether the site serves store siting (its visibility area; 503 without);
 - POST /storefronts/compare  candidate storefronts side by side: pass-by and exposure (visible
   impressions, not predicted customers) per hour, from the site build's visibility links
   (src/api/storefronts.py, docs/api/storefronts.md);
@@ -464,6 +465,17 @@ def _routes(app: FastAPI, state: dict[str, Any], extra_routes=()) -> FastAPI:
                     "UTC, so some hours have no weather"
                 ) from e
             return archive
+
+    @app.get("/storefronts")
+    def storefronts_info() -> dict[str, Any]:
+        """Whether this site serves store siting: its visibility area, or 503 without one.
+        The Explore page asks this before showing its Store siting section."""
+        st = storefront_tables_()
+        return {
+            "site": st.site,
+            "area": st.area,
+            "max_candidates": storefronts.MAX_CANDIDATES,
+        }
 
     @app.post("/storefronts/compare")
     def storefronts_compare(req: storefronts.CompareRequest) -> dict[str, Any]:

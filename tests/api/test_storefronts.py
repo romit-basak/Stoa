@@ -168,7 +168,15 @@ def test_no_links_is_503(tables, monkeypatch):  # noqa: F811
     app = create_app(tables, {"rich": loaded()}, fake_weather(tables.data_cfg))
     with TestClient(app) as c:
         r = c.post("/storefronts/compare", json=body())
+        info = c.get("/storefronts")
     assert r.status_code == 503
+    # The page's check: a site without links says so before any comparison is asked for.
+    assert info.status_code == 503
+
+
+def test_info_names_the_area(client):
+    out = client.get("/storefronts").json()
+    assert out["area"] and out["max_candidates"] == sf.MAX_CANDIDATES
 
 
 def test_hours_without_weather_are_422(client):

@@ -2156,10 +2156,11 @@
       return;
     }
     try {
-      await site("POST", "/storefronts/compare", {});
+      // 200 with the visibility area where the site serves store siting; 503 or 404 elsewhere.
+      await site("GET", "/storefronts");
       $("secShop").hidden = false;
     } catch (e) {
-      $("secShop").hidden = e.status !== 422;
+      $("secShop").hidden = true;
     }
   }
 

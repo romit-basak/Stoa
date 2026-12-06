@@ -1712,6 +1712,70 @@
     return out;
   }
 
+  /** Dense per-block starts from [block, people] pairs. */
+  function denseStarts(pairs, nb) {
+    const out = new Array(nb).fill(0);
+    (pairs || []).forEach(([b, n]) => {
+      if (b >= 0 && b < nb) out[b] += n;
+    });
+    return out;
+  }
+
+  /** A route's polyline from its paths in walking order, each flipped to join the last, and each path's first and last vertex in it. */
+  function joinLines(lines) {
+    const out = [];
+    const spans = [];
+    const d2 = (p, q) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2;
+    lines.forEach((line, k) => {
+      let c = line;
+      if (!c || c.length < 2) {
+        spans.push(null);
+        return;
+      }
+      const first = Math.max(out.length - 1, 0);
+      if (out.length) {
+        const last = out[out.length - 1];
+        if (d2(c[c.length - 1], last) < d2(c[0], last)) c = c.slice().reverse();
+        for (let i = 1; i < c.length; i++) out.push(c[i]);
+      } else {
+        const nxt = lines[k + 1];
+        if (nxt && nxt.length > 1) {
+          const near = (p) => Math.min(d2(p, nxt[0]), d2(p, nxt[nxt.length - 1]));
+          if (near(c[0]) < near(c[c.length - 1])) c = c.slice().reverse();
+        }
+        for (const p of c) out.push(p);
+      }
+      spans.push([first, out.length - 1]);
+    });
+    return { coords: out, spans };
+  }
+
+  /** A number in [0, 1) from three integers, the same on every frame, so a dot keeps its stops. */
+  function unit(a, b, c) {
+    let h = Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 0x7f4a7c15, 0x85ebca77) ^ Math.imul(c + 3, 0xc2b2ae3d);
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  /**
+   * Where dot `di` of route `ri` is, `e` seconds after setting off: [distance along the line, stopped], or null once it has arrived.
+   * It walks at v (line units a second) and stands still for the whole of each stop it makes; each stop is made by its `share` of the dots.
+   */
+  function dotAt(e, v, total, stops, ri, di) {
+    let paused = 0;
+    for (let j = 0; j < stops.length; j++) {
+      const s = stops[j];
+      if (unit(ri, di, j) >= s.share) continue;
+      const reach = s.d / v + paused;
+      if (e < reach) break;
+      if (e < reach + s.secs) return [s.d, true];
+      paused += s.secs;
+    }
+    const d = (e - paused) * v;
+    return d > total ? null : [d, false];
+  }
+
   function lowerBound(arr, x) {
     let lo = 0;
     let hi = arr.length;
@@ -1757,18 +1821,29 @@
     const blockS = (anim.block_minutes || 5) * 60;
     const speed = anim.speed_mps || 1.3;
     const ppd = anim.people_per_dot || 1;
+    const nb = (anim.blocks || []).length;
+    const lines = anim.lines || [];
+    // A route carries its own `geometry`, or `segs`: indices into the shared `lines`.
     const routes = anim.routes
-      .filter((r) => r.geometry && Array.isArray(r.geometry.coordinates) && r.geometry.coordinates.length > 1)
-      .map((r) => {
-        const coords = r.geometry.coordinates;
+      .map((r, ri) => {
+        let coords = null;
+        let spans = null;
+        if (r.geometry && Array.isArray(r.geometry.coordinates)) coords = r.geometry.coordinates;
+        else if (Array.isArray(r.segs)) ({ coords, spans } = joinLines(r.segs.map((i) => lines[i])));
+        if (!coords || coords.length < 2) return null;
         const cum = [0];
         for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + haversine(coords[i - 1], coords[i]));
         const geomLen = cum[cum.length - 1] || 1;
-        // A route with `t` (seconds at each vertex) pauses where people stop; else constant speed.
-        const times = Array.isArray(r.t) && r.t.length === coords.length ? r.t : null;
-        const duration = times ? times[times.length - 1] || 1 : (r.length_m || geomLen) / speed;
-        return { r, coords, cum, times, geomLen, duration, spawns: spawnTimes(r.starts || [], ppd, blockS), pts: null };
-      });
+        const walkS = (r.length_m || geomLen) / speed;
+        // Stops at stalls: each at the middle of its path.
+        const stops = (r.stops || [])
+          .filter((s) => spans && spans[s[0]])
+          .map(([j, share, secs]) => ({ d: (cum[spans[j][0]] + cum[spans[j][1]]) / 2, share, secs }));
+        const duration = walkS + stops.reduce((a, s) => a + s.secs, 0);
+        const starts = Array.isArray(r.starts) ? r.starts : denseStarts(r.start_blocks, nb);
+        return { ri, coords, cum, geomLen, v: geomLen / walkS, stops, duration, spawns: spawnTimes(starts, ppd, blockS), pts: null };
+      })
+      .filter(Boolean);
     const reproject = () => routes.forEach((x) => (x.pts = x.coords.map((c) => map.latLngToLayerPoint([c[1], c[0]]))));
     reproject();
     const maxDur = Math.max(0, ...routes.map((x) => x.duration));
@@ -1786,31 +1861,49 @@
       const t = Math.sqrt((arr[block] || 0) / max);
       return { color: ramp(t, SEQ), weight: 2 + 5 * t, opacity: 0.55 + 0.4 * t };
     };
-    const legend = `<div><span class="dot"></span>each dot = ${esc(ppd)} expected walkers</div>` + seqLegend(opts.title || "Walkers on the segment, this 5 minutes", "Dots follow sampled routes; no individual is tracked.") + (opts.legendExtra || "");
+    const legend = `<div><span class="dot"></span>${ppd === 1 ? "each dot = one walker (expected)" : `each dot = ${esc(ppd)} expected walkers`}</div>` + seqLegend(opts.title || "Walkers on the segment, this 5 minutes", "Dots follow sampled routes; no individual is tracked.") + (opts.legendExtra || "");
     const layer = drawChoropleth(feats, style, SEQ, legend);
 
     let t = 0;
     const drawer = (ctx) => {
       const off = map.layerPointToContainerPoint([0, 0]);
+      const R = 2.6;
+      const stopped = [];
       ctx.fillStyle = DOT;
       ctx.globalAlpha = 0.85;
+      // One path for all the dots: far faster than a fill per dot.
+      ctx.beginPath();
       routes.forEach((x) => {
         const from = lowerBound(x.spawns, t - x.duration);
         for (let i = from; i < x.spawns.length && x.spawns[i] <= t; i++) {
-          const prof = x.times || x.cum;
-          const d = x.times ? t - x.spawns[i] : ((t - x.spawns[i]) / x.duration) * x.geomLen;
-          let k = lowerBound(prof, d);
+          const at = dotAt(t - x.spawns[i], x.v, x.geomLen, x.stops, x.ri, i);
+          if (!at) continue;
+          let k = lowerBound(x.cum, at[0]);
           if (k <= 0) k = 1;
-          if (k >= prof.length) k = prof.length - 1;
-          const seg = prof[k] - prof[k - 1] || 1;
-          const f = Math.max(0, Math.min(1, (d - prof[k - 1]) / seg));
+          if (k >= x.cum.length) k = x.cum.length - 1;
+          const f = Math.max(0, Math.min(1, (at[0] - x.cum[k - 1]) / (x.cum[k] - x.cum[k - 1] || 1)));
           const a = x.pts[k - 1];
           const b = x.pts[k];
-          ctx.beginPath();
-          ctx.arc(a.x + (b.x - a.x) * f + off.x, a.y + (b.y - a.y) * f + off.y, 2.6, 0, Math.PI * 2);
-          ctx.fill();
+          const px = a.x + (b.x - a.x) * f + off.x;
+          const py = a.y + (b.y - a.y) * f + off.y;
+          if (at[1]) {
+            stopped.push(px, py);
+          } else {
+            ctx.moveTo(px + R, py);
+            ctx.arc(px, py, R, 0, Math.PI * 2);
+          }
         }
       });
+      ctx.fill();
+      if (stopped.length) {
+        ctx.fillStyle = opts.stoppedColour || DOT;
+        ctx.beginPath();
+        for (let i = 0; i < stopped.length; i += 2) {
+          ctx.moveTo(stopped[i] + R, stopped[i + 1]);
+          ctx.arc(stopped[i], stopped[i + 1], R, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
       if (opts.extraDraw) opts.extraDraw(ctx, off, block);
     };
@@ -1974,7 +2067,7 @@
     const cats = [...new Set(zones.map((z) => z.mostly).filter(Boolean))];
     const legendExtra =
       (hasStalls
-        ? `<div><span class="dot" style="background:${STALL_DOT}"></span>at a stall (same scale)</div><div><span class="stall-mark"></span>stall, spread evenly (positions aren't published)</div>`
+        ? `<div><span class="dot" style="background:${STALL_DOT}"></span>at a stall: people who chose the zone, and passers-by stopping for a minute or so (same scale)</div><div><span class="stall-mark"></span>stall, spread evenly (positions aren't published)</div>`
         : `<div><span class="dot" style="background:${STALL_DOT}"></span>${esc(words.in_zones || "in a zone")} (same scale)</div>`) +
       (cats.length ? `<div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>` : "") +
       (r.course ? `<div><span class="swatch" style="background:${COURSE}"></span>closed course (crossable only at marked points)</div>` : "");
@@ -1989,6 +2082,7 @@
     const drawStalls = (ctx, off, block) => {
       ctx.fillStyle = STALL_DOT;
       ctx.globalAlpha = 0.9;
+      ctx.beginPath();
       stallZones.forEach((x) => {
         const n = Math.round(((atStalls[x.z.zone] || [])[block] || 0) / ppd);
         const m = x.pts.length;
@@ -1997,15 +2091,17 @@
           const ring = Math.floor(j / m);
           const ang = j * 2.39996;
           const rad = ring ? 3 + 3 * ring : 0;
-          ctx.beginPath();
-          ctx.arc(p.x + off.x + Math.cos(ang) * rad, p.y + off.y + Math.sin(ang) * rad, 2.4, 0, Math.PI * 2);
-          ctx.fill();
+          const cx = p.x + off.x + Math.cos(ang) * rad;
+          const cy = p.y + off.y + Math.sin(ang) * rad;
+          ctx.moveTo(cx + 2.4, cy);
+          ctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
         }
       });
+      ctx.fill();
       ctx.globalAlpha = 1;
     };
     const title = hasStalls ? "People on the path, this 5 minutes (walking or at the stalls)" : `People on the path, this 5 minutes (walking or ${words.in_zones || "in a zone"})`;
-    startForecast(r.animation, r.geojson, { title, legendExtra, extraDraw: drawStalls, extraReproject: projectStalls });
+    startForecast(r.animation, r.geojson, { title, legendExtra, extraDraw: drawStalls, extraReproject: projectStalls, stoppedColour: STALL_DOT });
     const zoneLayer = L.layerGroup();
     zones.forEach((z) => {
       const tip = `<strong>${esc(z.zone)}</strong>${hasStalls ? `<br>${z.tables} stalls` : ""}${Object.entries(z.categories || {})

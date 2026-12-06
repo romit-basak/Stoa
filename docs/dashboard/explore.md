@@ -60,6 +60,8 @@ Recorded on 5 and 6 December 2026 (UTC) and uploaded to `gs://stoa-dvc-data/dash
 | `manhattan-day` | `configs/replays/manhattan_day.yaml` | Live Manhattan: an ordinary day around Times Square |
 | `box-shibuya` | `configs/replays/box_shibuya.yaml` | A sandbox box at Shibuya: the build, then an ordinary day over the whole box |
 | `redsox-2026-09-22` | `configs/replays/redsox_2026_09_22.yaml` | Live Boston: Guardians at Red Sox on 22 Sep 2026 (37,416, the six OSM gates, survey arrival shares), walkers, and the 15-minute chokepoint at Kenmore station. The case study is [redsox_2026_09_22.md](../case_studies/redsox_2026_09_22.md) |
+| `melbourne-store-siting` | `configs/replays/melbourne_store_siting.yaml` | Live Melbourne: five shopfronts (three on Lygon St at held-out sensors, two in the CBD) compared for the week from 30 Nov 2026. The case study is [melbourne_store_siting_live.md](../case_studies/melbourne_store_siting_live.md) |
+| `boston-marathon-2026` | `configs/replays/boston_marathon_2026.yaml` | Live Boston: the Boston Marathon finish on 20 Apr 2026 (23,000 spectators, 29,033 finishers, the closed course, Copley closed), walkers and people leaving by each station. The case study is [boston_marathon_2026.md](../case_studies/boston_marathon_2026.md) |
 
 `fenway-box` was recorded before the live sites had the microsimulation service, so its chokepoint is on the box's forecast. `redsox-2026-09-22`, recorded on 6 December 2026 UTC, has one on the live Boston forecast. To play one, pick the site's controls as when live (venue, pins, then Send walkers); every response comes from the folder.
 

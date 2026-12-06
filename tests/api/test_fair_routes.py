@@ -1,0 +1,161 @@
+"""POST /agent/sessions/{sid}/fair on the synthetic campus of tests/simulation/test_campus_event."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from src.api import fair_routes as fr
+from src.simulation import campus_event as ce
+from tests.simulation.test_campus_event import grid_network, setup
+
+
+class Store:
+    def get(self, sid):
+        if sid != "s1":
+            raise HTTPException(404, f"no session {sid}")
+
+
+def lines_for(s) -> list:
+    """Segment lines in made-up lon/lat (the grid's metres scaled down), in the setup's order."""
+    g = grid_network().edges.set_index("segment_id").geometry
+    return [
+        [[-71.09 + x / 1e5, 42.34 + y / 1e5] for x, y in g[sid].coords]
+        for sid in s.segments["segment_id"]
+    ]
+
+
+CFG = {
+    "site": "testsite",
+    "zones": {"A": {}, "B": {}},
+    "event": {"date": "2026-09-08", "start": "12:30", "end": "16:30"},
+    "live": {
+        "crowd": 400,
+        "max_crowd": 1000,
+        "on_campus_share": 1.0,
+        "t_split": "even",
+        "seed": 1,
+        "max_routes": 50,
+    },
+    "categories": {
+        "A": {"tables": {"Greek life": 20, "Faith": 10}},
+        "B": {"tables": {"Faith": 10}},
+    },
+}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(
+        ce,
+        "load_event_config",
+        lambda name: dict(CFG) if name == "fair_test" else {"site": "x"},
+    )
+    s = setup()
+    lines = lines_for(s)
+    app = FastAPI()
+    app.include_router(
+        fr.router(
+            lambda: SimpleNamespace(sessions=Store(), site="testsite"),
+            setup_for=lambda ev: (s, lines),
+        )
+    )
+    return TestClient(app)
+
+
+def test_runs_and_returns_zones_animation_and_caveats(client):
+    r = client.post("/agent/sessions/s1/fair", json={"event": "fair_test"})
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["kind"] == "fair" and b["inputs"]["crowd"] == {
+        "value": 400,
+        "source": "default",
+        "evidence": "configs/fair_test.yaml live.crowd (no attendance is published)",
+    }
+    zones = {z["zone"]: z for z in b["zones"]}
+    assert set(zones) == {"A", "B"}
+    assert (
+        zones["A"]["mostly"] == "Greek life" and zones["A"]["categories"]["Faith"] == 10
+    )
+    assert zones["A"]["chose_it"] + zones["B"]["chose_it"] >= 400
+    a = b["animation"]
+    assert a["kind"] == "forecast" and len(a["blocks"]) == len(
+        a["segments"][0]["walkers"]
+    )
+    assert all(len(rt["starts"]) == len(a["blocks"]) for rt in a["routes"])
+    assert b["caveats"][0].startswith("Planning guidance only")
+    assert any("visible impressions" in c for c in b["caveats"])
+
+
+def test_user_numbers_are_labelled_as_theirs(client):
+    b = client.post(
+        "/agent/sessions/s1/fair",
+        json={"event": "fair_test", "crowd": 250, "on_campus_share": 1.0},
+    ).json()
+    assert (
+        b["inputs"]["crowd"]["source"] == "user_text"
+        and b["figures"][0]["value"] == 250
+    )
+    assert "the figure you entered" in b["caveats"][1]
+
+
+@pytest.mark.parametrize(
+    ("sid", "body", "status"),
+    [
+        ("gone", {"event": "fair_test"}, 404),
+        ("s1", {"event": "../etc"}, 422),
+        ("s1", {"event": "not_live"}, 404),
+        ("s1", {"event": "fair_test", "crowd": 5000}, 422),
+    ],
+)
+def test_refusals(client, sid, body, status):
+    assert client.post(f"/agent/sessions/{sid}/fair", json=body).status_code == status
+
+
+def test_another_sites_fair_is_refused(monkeypatch):
+    monkeypatch.setattr(
+        ce, "load_event_config", lambda name: {**CFG, "site": "elsewhere"}
+    )
+    app = FastAPI()
+    app.include_router(
+        fr.router(
+            lambda: SimpleNamespace(sessions=Store(), site="testsite"),
+            setup_for=lambda ev: None,
+        )
+    )
+    r = TestClient(app).post("/agent/sessions/s1/fair", json={"event": "fair_test"})
+    assert r.status_code == 422 and "elsewhere" in r.json()["detail"]
+
+
+def test_walked_through_counts_only_those_who_did_not_pick_the_zone():
+    s = setup()
+    lines = lines_for(s)
+    pos = {sid: i for i, sid in enumerate(s.segments["segment_id"])}
+    a_seg, b_seg = pos["s5-6"], pos["s9-10"]
+    record = [
+        (0, None, "B", np.array([a_seg, b_seg]), 0.0),  # picked B, crossed A on the way
+        (0, "B", None, np.array([b_seg]), 30.0),
+        (1, None, "A", np.array([a_seg]), 0.0),  # picked A: not "through" A
+        (1, "A", None, np.array([a_seg]), 40.0),
+    ]
+    times = ce.block_times(s, 60)
+    result = SimpleNamespace(
+        present=np.zeros((len(s.segments), 60)),
+        zone_present=pd.DataFrame(
+            {"block": [0, 0], "zone": ["A", "B"], "people": [1.0, 1.0]}
+        ),
+    )
+    out = fr.summarise(s, lines, result, record, {"A": 1, "B": 1}, times, 10)
+    z = {x["zone"]: x for x in out["zones"]}
+    assert z["A"]["walked_through"] == 1 and z["B"]["walked_through"] == 0
+
+
+def test_leg_line_joins_segments_end_to_end():
+    lines = [[[0, 0], [1, 0]], [[2, 0], [1, 0]], [[2, 0], [2, 1]]]
+    assert fr.leg_line(np.array([0, 1, 2]), lines) == [[0, 0], [1, 0], [2, 0], [2, 1]]
+    assert fr.leg_line(np.array([1, 0]), lines) == [[2, 0], [1, 0], [0, 0]]

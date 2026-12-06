@@ -66,6 +66,8 @@ The chokepoint lives in its own replay because the live sites have no microsimul
 
 The Event tab offers past events from `src/dashboard/explore_presets.json` for the site in use (Boston has Guardians at Red Sox, 22 September 2026, the case study in [redsox_2026_09_22.md](../case_studies/redsox_2026_09_22.md)). "Fill in" only types the values in. It looks the venue and its gates up by `place_id` and label in the site's live `/map/venues`, and says which it couldn't find. The presenter still checks the form, sends the event and runs the walkers, so everything is computed live. A preset's note gives its sources and assumptions. To add one, append to `presets` with the site key, the form values, the venue's `place_id` and the gate labels.
 
+A preset of kind `fair` (Fall Fest at Northeastern on Boston) opens a short panel in place of the event form: attendees and the share living on campus, both prefilled with labelled assumptions, and "Run fair walkers", which posts `/fair` (explore_api.md, "Campus fairs"). The map then shows each zone's table paths in the colour of its most common club category (Okabe-Ito colours, with a text label on every zone), the walkers moving between halls, stations and zones, and people on each path per 5 minutes. The results list the zones by how many people walked along their tables without picking them.
+
 ## Tests
 
 `tests/dashboard/test_serve.py` covers `/api-config.json` and the page routes; `tests/dashboard/test_record_replay.py` covers the recorder with a fake API and checks that the page's `replayName` matches the recorder's (with node installed).

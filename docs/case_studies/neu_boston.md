@@ -135,6 +135,30 @@ This ranking barely moves across the grid, but that isn't evidence for it. Visit
 
 So the approach result that survives both placements is the Huntington Avenue edge of campus and the north-south path through the middle. Which western street is busiest depends on where West Campus was, and no source says where it was.
 
+### Live on the Explore page: who stumbles into which zone
+
+The Explore page runs Fall Fest live on the Boston site (`configs/fall_fest_2026_boston.yaml`, `POST /fair`). It is the same simulation on Boston's graph, cut down to the campus, with the zone areas saved from the NEU extract (`configs/fall_fest_2026_zones.geojson`) and the gated station split fixed. Zone path lengths match the grid above to within a few per cent (Robinson Quad 146 m, Krentzman Quad 324 m). Boston's newer extract finds 49 halls with about 9,300 beds against 47 and 8,400 here. The default is 6,000 attendees with 60% living on campus, both assumptions the presenter can change.
+
+**Club categories.** The organisers' table list names each table's club. We grouped the 564 tables by club name into ten categories (Greek life, sports and outdoors, faith, cultural and identity, arts and performance, service and advocacy, professional and academic, media, games and hobbies, campus offices), and only the per-zone counts are committed. Greek-letter names count as Greek life in Robinson Quad and the JDOAAI Quad, where the councils table, and as professional societies elsewhere. The zones turn out to be themed: Robinson Quad is mostly Greek life (27 of 47 tables), Cabot is club sports (50 of 52), World Series Way is service (42 of 45), Centennial Common is professional (49 of 52), Library Quad is arts and faith, the JDOAAI Quad is cultural groups and the multicultural Greek councils, and West Village Quad is performing arts and cultural groups.
+
+**Walked through without picking it.** Attendees here go in blind: they pick zones by table count, not by interest. On the way between halls, stations and the zones they picked, many walk along the tables of zones they didn't pick. Counting those attendees per zone, across crowds of 3,000, 6,000 and 10,000, on-campus shares of 0.4, 0.6 and 0.8 and three seeds (27 runs):
+
+| Zone | Mostly | Rank, median (range) | Walked through per attendee who chose it |
+|---|---|---|---|
+| Library Quad | Arts and performance, faith | 1 (1-1) | 1.19 |
+| JDOAAI Quad | Cultural and identity | 2 (2-2) | 1.19 |
+| Sculpture Park | Games and hobbies | 3 (3-3) | 3.40 |
+| World Series Way | Service and advocacy | 4 (4-5) | 0.77 |
+| Egan Pathway | Campus offices, professional | 5 (4-6) | 1.08 |
+| Centennial Common | Professional and academic | 6 (4-8) | 0.56 |
+| West Village Quad | Arts and performance | 7 (6-7) | 0.35 |
+| West Campus | Professional and academic | 8 (6-8) | 0.28 |
+| Robinson Quad | Greek life | 9 (9-10) | 0.32 |
+| Krentzman Quad | Games and hobbies, media | 10 (9-10) | 0.27 |
+| Cabot Pathway and Quad | Sports and outdoors | 11 (11-11) | 0.10 |
+
+So the arts and faith groups by Snell Library and the cultural groups by the O'Bryant Institute get the most passers-by who weren't looking for them, and Sculpture Park's eleven tables are passed by three times as many people as choose them. The Greek life quad and the club sports along Cabot are seen mostly by people who came for them. Unlike the density ranking above, this doesn't follow from the table counts: it comes from where each zone sits on the paths between halls, stations and other zones. It still rests on the zone placement, which is an assumption (West Campus most of all), and on blind walkers. Passing a table is a visible impression, not a visit to any club (CLAUDE.md rule 8).
+
 ## Partial checks
 
 ### Extra gated entries after Fall Fest

@@ -109,6 +109,20 @@
             </div>
             <div id="evPresetNote" class="hint"></div>
           </div>
+          <div id="fairBox" class="subsec" hidden>
+            <h3 id="fairTitle">Campus fair</h3>
+            <div id="fairMeta" class="hint"></div>
+            <div class="grid2">
+              <label>Attendees <input id="fairCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>
+              <label>Living on campus (%) <input id="fairShare" type="number" min="0" max="100" step="1" inputmode="numeric" /></label>
+            </div>
+            <p class="hint">No attendance is published: the number is an assumption you can change. Walkers go in blind, picking zones by how many tables they have.</p>
+            <div class="row">
+              <button id="fairRun" class="btn primary">Run fair walkers</button>
+              <button id="fairBack" class="btn small">Back to a custom event</button>
+            </div>
+          </div>
+          <div id="evCustom">
           <label>Name (optional) <input id="evName" type="text" /></label>
           <div class="grid2">
             <label>Guests <input id="evCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>
@@ -141,6 +155,7 @@
           <button id="evSubmit" class="btn primary">Set the event</button>
           <div id="evScenario"></div>
           <button id="evWalkers" class="btn primary" hidden>Run walkers</button>
+          </div>
         </div>
       </div>
     </details>

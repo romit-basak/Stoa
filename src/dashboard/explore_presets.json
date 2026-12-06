@@ -1,5 +1,5 @@
 {
-  "_about": "Past events the Explore page can fill its form with (docs/dashboard/explore.md, 'Past events'). Filling only types the values in: the presenter still sends the event and runs the walkers, so everything is computed live. A preset shows only on its site. The venue and gates are looked up by place_id and label in that site's live /map/venues.",
+  "_about": "Past events the Explore page can fill its form with (docs/dashboard/explore.md, 'Past events'). Filling only types the values in: the presenter still sends the event and runs the walkers, so everything is computed live. A preset shows only on its site. Kind \"event\" fills the event form; kind \"fair\" opens the campus-fair panel for a fair config under configs/ (POST /fair). The venue and gates are looked up by place_id and label in that site's live /map/venues.",
   "presets": [
     {
       "id": "redsox-2026-09-22",
@@ -13,11 +13,39 @@
         "gates_open": "17:15",
         "start": "18:45",
         "end": "21:41",
-        "modes": {"walk": 71, "train": 26, "bus": 3}
+        "modes": {
+          "walk": 71,
+          "train": 26,
+          "bus": 3
+        }
       },
-      "venue": {"place_id": "venue/relation/11188464"},
-      "gates": {"labels": ["Gate A", "Gate B", "Gate C", "Gate D", "Gate E", "Gate K"], "role": "both"},
+      "venue": {
+        "place_id": "venue/relation/11188464"
+      },
+      "gates": {
+        "labels": [
+          "Gate A",
+          "Gate B",
+          "Gate C",
+          "Gate D",
+          "Gate E",
+          "Gate K"
+        ],
+        "role": "both"
+      },
       "note": "Crowd, start and end from the Baseball-Reference box score (the end is hindsight); gates open 90 minutes before, from game-day guides. Arrival shares are an assumption from a Fenway survey of about 2003, drivers counted as walkers. Checked against Kenmore's fare gates in docs/case_studies/redsox_2026_09_22.md."
+    },
+    {
+      "id": "fall-fest-2026",
+      "site": "boston",
+      "kind": "fair",
+      "event": "fall_fest_2026_boston",
+      "label": "Fall Fest at Northeastern, Tue 8 Sep 2026",
+      "form": {
+        "crowd": 6000,
+        "on_campus_pct": 60
+      },
+      "note": "12:30 to 4:30 pm, 564 tables in 11 zones (Northeastern Global News and the organisers' table list). No attendance is published: 6,000 is an assumption between the first-year class and the students in university housing. 60% living on campus is an assumption too. Details in docs/case_studies/neu_boston.md."
     }
   ]
 }

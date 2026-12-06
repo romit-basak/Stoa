@@ -526,5 +526,7 @@ chokepoint:
     # Exits sit this far inside the area's edge (JuPedSim refuses one touching it).
     exit_inset_m: 0.05
   speed_mps: 1.3
-  # The service at STOA_MICROSIM_URL must answer within this many seconds.
-  timeout_s: 150
+  # The service at STOA_MICROSIM_URL must answer within this many seconds, short of its own
+  # 300 s Cloud Run timeout. On Cloud Run, 15 minutes at Kenmore (2,000 agents) took about
+  # 165 s and 5 minutes took 89 s (5 Dec 2026).
+  timeout_s: 280

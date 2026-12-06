@@ -207,6 +207,23 @@ It returns the scenario (agent_api.md), with each field's source. Then call `POS
 - uses `segments` for a choropleth under the dots;
 - uses the bundle's `hours` for the clock.
 
+## Campus fairs
+
+### `POST /agent/sessions/{session_id}/fair`
+`{"event": "fall_fest_2026_boston", "crowd": 6000, "on_campus_share": 0.6}`
+
+Runs a campus fair's walkers (`src/api/fair_routes.py`, `src/simulation/campus_event.py`). A fair is a config under `configs/` with a `live` block whose `site` is the site this API serves; Boston has `fall_fest_2026_boston`. `crowd`, `on_campus_share` and `seed` are optional and default to the config's `live` values, labelled as defaults in `inputs`. The first call on an instance builds the fair's setup (about 7 s); later calls take under a second.
+
+Attendees start from residence halls, T stations and the streets about 1 km out, pick 2 to 5 zones in proportion to their tables with no interest in particular clubs, visit them nearest first and leave after 1 to 2 hours. The response:
+
+- **`zones`**, sorted by `walked_through`. Each has `tables`, `categories` (tables per club category, our grouping), `mostly`, `path_m`, `chose_it` (attendees who picked the zone), `walked_through` (attendees who walked along its table paths without picking it), `peak_at_tables` with `peak_block`, `centre` and `paths` (GeoJSON MultiLineString).
+- **`animation`**, the forecast animation's shape (`kind: "forecast"`): `blocks`, `block_minutes`, `speed_mps`, `people_per_dot`, the busiest `routes` (one per distinct leg, `phase` arrival, between or departure, with `starts` per block), `routes_folded`, `walks_shown_share`, and `segments` with people on each path per block, walking or at the tables.
+- **`geojson`**: those segments' lines.
+- **`figures`**: attendees, people at the tables at the busiest moment, its time, and the zone count.
+- **`caveats`**: planning guidance only (rule 7); the assumed attendance; the blind-walker behaviour; table placement inside zones; "walked through" as visible impressions, not visits (rule 8); the category grouping; origins; no counts to check against.
+
+Refusals: 404 for a gone session or a name that isn't a live fair, 422 for a bad name, another site's fair or a crowd above `live.max_crowd`.
+
 ## Chokepoint microsimulation
 
 ### `POST /agent/sessions/{session_id}/bundles/{bundle_id}/chokepoint`

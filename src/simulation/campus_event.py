@@ -65,8 +65,32 @@ NOT_TABLE_FOOTWAYS = {"sidewalk", "crossing", "traffic_island", "indoor"}
 
 
 def load_event_config(name: str) -> dict[str, Any]:
+    """An event's config. A config with `extends: <name>` starts from that one: its own
+    mappings merge into the base's, and anything else replaces the base's value."""
     with open(REPO_ROOT / "configs" / f"{name}.yaml") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    base = cfg.pop("extends", None)
+    return merge_config(load_event_config(base), cfg) if base else cfg
+
+
+def merge_config(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = (
+            merge_config(base[k], v)
+            if isinstance(v, dict) and isinstance(base.get(k), dict)
+            else v
+        )
+    return out
+
+
+def load_zone_areas(cfg: dict[str, Any], crs: Any) -> dict[str, Any]:
+    """Zone areas saved as GeoJSON (`zone_areas`, a path from the repo root, WGS84), so a
+    site whose extract lacks a zone's OSM layer can still place it. Empty when unset."""
+    if not cfg.get("zone_areas"):
+        return {}
+    g = gpd.read_file(REPO_ROOT / cfg["zone_areas"]).to_crs(crs)
+    return dict(zip(g["zone"], g.geometry))
 
 
 # --------------------------------------------------------------------------------------------
@@ -85,6 +109,8 @@ def table_paths(edges: gpd.GeoDataFrame, allow: Iterable[str] = ()) -> pd.Series
 
 def zone_area(edges: gpd.GeoDataFrame, site: str, spec: dict[str, Any]):
     """The area a zone's tables stand in (site CRS)."""
+    if "geometry" in spec:  # a saved area (load_zone_areas)
+        return spec["geometry"]
     if "polygon" in spec:
         return osm_geometry(site, spec["polygon"], edges.crs).buffer(spec["buffer_m"])
     if "way_name" in spec:
@@ -151,7 +177,9 @@ class Network:
         return self.ids[int(self.tree.query(xy)[1])]
 
 
-def load_network(site: str) -> Network:
+def load_network(site: str, clip: list[float] | None = None) -> Network:
+    """The site's walking graph. With `clip` ([west, south, east, north] in WGS84), only the
+    edges touching that box, keeping the box's largest connected piece."""
     crs = site_settings(site).crs
     path = (
         REPO_ROOT
@@ -163,9 +191,18 @@ def load_network(site: str) -> Network:
         / "routing_edges.parquet"
     )
     edges = gpd.read_parquet(path).to_crs(crs)
-    edges = edges[edges["in_main_component"].fillna(False).astype(bool)].reset_index(
-        drop=True
-    )
+    if clip is None:
+        edges = edges[edges["in_main_component"].fillna(False).astype(bool)]
+    else:
+        from shapely.geometry import box
+
+        area = gpd.GeoSeries([box(*clip)], crs=4326).to_crs(crs).iloc[0]
+        edges = edges[edges.intersects(area)]
+        g = nx.Graph()
+        g.add_edges_from(zip(edges["u"], edges["v"]))
+        biggest = max(nx.connected_components(g), key=len)
+        edges = edges[edges["u"].isin(biggest) & edges["v"].isin(biggest)]
+    edges = edges.reset_index(drop=True)
     node_xy: dict[Any, tuple[float, float]] = {}
     for u, v, geom in edges[["u", "v", "geometry"]].itertuples(index=False):
         coords = list(geom.coords)
@@ -411,10 +448,13 @@ def gated_weights(entries: pd.DataFrame, cfg_stations: dict[str, Any]) -> dict:
 def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setup:
     site = cfg["site"]
     crs = site_settings(site).crs
-    net = load_network(site)
+    net = load_network(site, cfg.get("network_clip"))
     zones = dict(cfg["zones"])
     if alternative:
         zones.update(cfg["alternatives"][alternative])
+    for name, area in load_zone_areas(cfg, crs).items():
+        if name in zones:
+            zones[name] = {**zones[name], "geometry": area}
     zsegs = zone_segments(net.edges, site, zones, cfg.get("road_clearance_m", 0.0))
     seg = net.edges[["segment_id", "length_m", "is_indoor", "highway"]]
     seg = seg.drop_duplicates("segment_id").reset_index(drop=True)
@@ -444,6 +484,11 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
         w, src = gated_weights(pd.read_parquet(entries_path), ocfg["stations"])
         weights["gated"] = w
         weights["gated_sources"] = src
+    elif ocfg.get("station_weights"):
+        # Shares worked out once from the gated entries (the config names its source).
+        fixed = {k: float(ocfg["station_weights"][k]) for k in stations}
+        total = sum(fixed.values())
+        weights["gated"] = {k: v / total for k, v in fixed.items()}
     targets = (
         set(halls["node"]) | set(stations.values()) | set(ring) | set(znodes.values())
     )
@@ -587,9 +632,14 @@ def run_once(
     seed: int,
     lead_minutes: float = 60.0,
     tail_minutes: float = 120.0,
+    record: list | None = None,
 ) -> RunResult:
     """One configuration, one seed. The block grid runs from lead_minutes before the start
-    to tail_minutes after the end."""
+    to tail_minutes after the end.
+
+    With `record`, every leg walked is appended to it as (attendee, from zone, to zone,
+    segment positions in walking order, start minute on the grid); a zone is None for the
+    attendee's origin."""
     rng = np.random.default_rng(seed)
     b = s.cfg["behaviour"]
     speed, block = b["speed_mps"] * 60.0, float(b["block_minutes"])
@@ -608,7 +658,7 @@ def run_once(
     def leg(frm: Any, zone: str) -> Leg | None:
         return s.trees[(zone, int(rng.integers(draws)))].get(frm)
 
-    def walk(lg: Leg, t0: float, reverse: bool = False) -> float:
+    def walk(lg: Leg, t0: float, reverse: bool = False, tag: tuple = ()) -> float:
         seg_i, lens = (
             (lg.seg_idx[::-1], lg.lengths[::-1])
             if reverse
@@ -618,6 +668,8 @@ def run_once(
             )
         )
         cum = np.concatenate([[0.0], np.cumsum(lens)]) / speed
+        if record is not None and tag:
+            record.append((*tag, seg_i, t0))
         seg_parts.append(seg_i)
         tin_parts.append(t0 + cum[:-1])
         tout_parts.append(t0 + cum[1:])
@@ -641,7 +693,7 @@ def run_once(
         if first is None:
             continue
         t_first = lead + a.arrive[i]
-        walk(first, t_first - first.length / speed)
+        walk(first, t_first - first.length / speed, tag=(i, None, zs[0]))
         # Time between zones comes out of the dwell; the rest is split evenly.
         hops = [leg(s.zone_nodes[zs[j]], zs[j + 1]) for j in range(len(zs) - 1)]
         hops = [
@@ -654,10 +706,10 @@ def run_once(
             dwell(z, t, t + stay)
             t += stay
             if j < len(hops):
-                t = walk(hops[j], t)
+                t = walk(hops[j], t, tag=(i, z, zs[j + 1]))
         back = leg(origin, zs[-1])
         if back is not None:
-            t_end = walk(back, t, reverse=True)
+            t_end = walk(back, t, reverse=True, tag=(i, zs[-1], None))
             if origin in station_of and a.kind[i] == "t":
                 returns.append((station_of[origin], t_end - lead))
     if seg_parts:

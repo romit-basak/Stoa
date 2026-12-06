@@ -1142,7 +1142,8 @@
   }
 
   function renderPresets() {
-    const mine = (S.presets || []).filter((p) => S.site && p.site === S.site.key && p.kind === "event");
+    const mine = (S.presets || []).filter((p) => S.site && p.site === S.site.key && (p.kind === "event" || p.kind === "fair"));
+    showFair(null);
     $("evPresetBox").hidden = !mine.length;
     $("evPresetNote").textContent = "";
     $("evPreset").innerHTML = '<option value="">Fill in a past event</option>' + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
@@ -1155,6 +1156,11 @@
       note.textContent = "Pick a past event first.";
       return;
     }
+    if (p.kind === "fair") {
+      showFair(p);
+      return;
+    }
+    showFair(null);
     const f = p.form || {};
     $("evName").value = f.name || "";
     $("evCrowd").value = f.crowd ?? "";
@@ -1743,7 +1749,7 @@
     summaryLine(bundle, `Moving walkers: ${why}${geo ? " Showing the walkers' peak hour per segment instead." : ""}`);
   }
 
-  function startForecast(anim, geo) {
+  function startForecast(anim, geo, opts = {}) {
     const blockS = (anim.block_minutes || 5) * 60;
     const speed = anim.speed_mps || 1.3;
     const ppd = anim.people_per_dot || 1;
@@ -1774,7 +1780,7 @@
       const t = Math.sqrt((arr[block] || 0) / max);
       return { color: ramp(t, SEQ), weight: 2 + 5 * t, opacity: 0.55 + 0.4 * t };
     };
-    const legend = `<div><span class="dot"></span>each dot = ${esc(ppd)} expected walkers</div>` + seqLegend("Walkers on the segment, this 5 minutes", "Dots follow sampled routes; no individual is tracked.");
+    const legend = `<div><span class="dot"></span>each dot = ${esc(ppd)} expected walkers</div>` + seqLegend(opts.title || "Walkers on the segment, this 5 minutes", "Dots follow sampled routes; no individual is tracked.") + (opts.legendExtra || "");
     const layer = drawChoropleth(feats, style, SEQ, legend);
 
     let t = 0;
@@ -1819,6 +1825,121 @@
       },
     });
     canvas.setDrawer(drawer);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Campus fair (a preset of kind "fair"): zone-hopping walkers, run live
+  // ---------------------------------------------------------------------------
+  // Okabe-Ito colours, colour-blind safe; every zone also carries a text label.
+  const CATEGORY_COLOURS = {
+    "Greek life": "#CC79A7",
+    "Sports and outdoors": "#009E73",
+    Faith: "#56B4E9",
+    "Cultural and identity": "#E69F00",
+    "Arts and performance": "#D55E00",
+    "Service and advocacy": "#0072B2",
+    "Professional and academic": "#555555",
+    "Games and hobbies": "#8C564B",
+    "Media and publications": "#B8A400",
+    "Campus offices and government": "#999999",
+  };
+  const catColour = (c) => CATEGORY_COLOURS[c] || "#777777";
+
+  function showFair(p) {
+    S.fairPreset = p;
+    $("fairBox").hidden = !p;
+    $("evCustom").hidden = !!p;
+    if (!p) return;
+    const f = p.form || {};
+    $("fairTitle").textContent = p.label;
+    $("fairMeta").textContent = p.note || "";
+    $("fairCrowd").value = f.crowd ?? "";
+    $("fairShare").value = f.on_campus_pct ?? "";
+    $("evPresetNote").textContent = "Check the numbers, then Run fair walkers.";
+  }
+
+  $("fairBack").addEventListener("click", () => {
+    $("evPreset").value = "";
+    $("evPresetNote").textContent = "";
+    showFair(null);
+  });
+
+  $("fairRun").addEventListener("click", async () => {
+    const p = S.fairPreset;
+    if (!p) return;
+    const crowdEl = $("fairCrowd");
+    const shareEl = $("fairShare");
+    const crowd = crowdEl.value.trim();
+    const share = shareEl.value.trim();
+    if (crowd && !(Number(crowd) >= 1)) {
+      msg("evPresetNote", "Attendees must be a whole number above 0.", "error");
+      return;
+    }
+    if (share && !(Number(share) >= 0 && Number(share) <= 100)) {
+      msg("evPresetNote", "Living on campus is a percentage from 0 to 100.", "error");
+      return;
+    }
+    const body = { event: p.event };
+    if (crowd) body.crowd = Math.round(Number(crowd));
+    if (share) body.on_campus_share = Number(share) / 100;
+    $("fairRun").disabled = true;
+    openResults("Running the fair's walkers");
+    $("guidanceLine").hidden = false;
+    $("compareBox").hidden = true;
+    $("chokeBox").hidden = true;
+    S.forecast = null;
+    try {
+      const r = await sess("POST", "/fair", body);
+      showFairResult(r);
+    } catch (e) {
+      msg("resultSummary", explain(e), "error");
+    } finally {
+      $("fairRun").disabled = false;
+    }
+  });
+
+  function showFairResult(r) {
+    const fig = Object.fromEntries((r.figures || []).map((f) => [f.key, f]));
+    const zones = r.zones || [];
+    const top = zones[0];
+    const lines = [
+      `${esc(r.date)}, ${esc(r.start)} to ${esc(r.end)}: ${esc((fig.attendees || {}).text || "")} attendees (${esc(SOURCE_LABEL[(r.inputs.crowd || {}).source] || "")}), ${esc((fig.at_tables_peak || {}).text || "")} at the tables at the busiest moment (${esc((fig.peak_time || {}).text || "")}).`,
+    ];
+    if (top) {
+      lines.push(
+        `<strong>${esc(top.zone)}</strong>${top.mostly ? ` (mostly ${esc(top.mostly.toLowerCase())})` : ""} gets the most people who didn't pick it: ${top.walked_through.toLocaleString()} walked along its tables on the way somewhere else, against ${top.chose_it.toLocaleString()} who chose it.`,
+      );
+    }
+    $("resultSummary").innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
+    const rows = zones
+      .map(
+        (z) =>
+          `<tr><td><span class="swatch" style="background:${catColour(z.mostly)}"></span>${esc(z.zone)}<div class="muted">${esc(z.mostly || "")}</div></td><td class="num">${z.tables}</td><td class="num">${z.chose_it.toLocaleString()}</td><td class="num">${z.walked_through.toLocaleString()}</td></tr>`,
+      )
+      .join("");
+    $("resultFigures").innerHTML = `<h3>Zones, by people who walked through without picking them</h3>
+      <table class="fig-table"><tr><td></td><td class="num">tables</td><td class="num">chose it</td><td class="num">walked through</td></tr>${rows}</table>
+      <p class="hint">"Walked through" means seeing a zone's tables in passing: visible impressions, not visits to any club. Club categories are our grouping of the organisers' table list.</p>`;
+    setCaveats("bundle", r.caveats);
+    setCaveats("anim", []);
+    const cats = [...new Set(zones.map((z) => z.mostly).filter(Boolean))];
+    const legendExtra = `<div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>`;
+    startForecast(r.animation, r.geojson, { title: "People on the path, this 5 minutes (walking or at the tables)", legendExtra });
+    const zoneLayer = L.layerGroup();
+    zones.forEach((z) => {
+      const tip = `<strong>${esc(z.zone)}</strong><br>${z.tables} tables${Object.entries(z.categories || {})
+        .map(([c, n]) => `<br>${esc(c)}: ${n}`)
+        .join("")}<br>Chose it: ${z.chose_it.toLocaleString()}<br>Walked through: ${z.walked_through.toLocaleString()}`;
+      L.geoJSON(z.paths, { style: { color: catColour(z.mostly), weight: 9, opacity: 0.45 } }).bindTooltip(tip, { sticky: true }).addTo(zoneLayer);
+      if (z.centre) {
+        L.marker([z.centre[1], z.centre[0]], { opacity: 0, interactive: false })
+          .bindTooltip(`${esc(z.zone)}${z.mostly ? `<br><span class="muted">${esc(z.mostly)}</span>` : ""}`, { permanent: true, direction: "center", className: "zone-label" })
+          .addTo(zoneLayer);
+      }
+    });
+    resultLayer.addLayer(zoneLayer);
+    const all = zones.filter((z) => z.centre).map((z) => [z.centre[1], z.centre[0]]);
+    if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.25));
   }
 
   // ---------------------------------------------------------------------------

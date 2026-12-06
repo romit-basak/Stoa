@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -150,3 +152,51 @@ def test_hot_segments_rank_by_peak_density_and_skip_short_ones():
     top, density = ce.hot_segments(present, lengths, lengths >= 5, 2)
     assert list(top) == [0, 1]
     assert density[0] == pytest.approx(50.0)
+
+
+def test_record_lists_each_attendees_legs_in_walking_order():
+    s = setup()
+    rec: list = []
+    ce.run_once(s, 300, 1.0, "even", seed=5, record=rec)
+    spur = int(s.segments.index[s.segments["segment_id"] == "spur"][0])
+    by_att: dict = {}
+    for att, frm, to, segs, t0 in rec:
+        by_att.setdefault(att, []).append((frm, to, segs, t0))
+    assert len(by_att) == 300
+    for legs in by_att.values():
+        # From home to the first zone, zone to zone, then back home: the spur first and last.
+        assert legs[0][0] is None and legs[-1][1] is None
+        assert legs[0][2][0] == spur and legs[-1][2][-1] == spur
+        assert all(a[1] == b[0] for a, b in itertools.pairwise(legs))
+        assert all(a[3] <= b[3] for a, b in itertools.pairwise(legs))
+
+
+def test_extends_merges_nested_settings():
+    base = {
+        "site": "a",
+        "origins": {"ring": [1, 2], "stations": {"X": 1}},
+        "zones": {"Z": 1},
+    }
+    over = {"site": "b", "origins": {"station_weights": {"X": 1.0}}}
+    out = ce.merge_config(base, over)
+    assert out["site"] == "b" and out["zones"] == {"Z": 1}
+    assert out["origins"] == {
+        "ring": [1, 2],
+        "stations": {"X": 1},
+        "station_weights": {"X": 1.0},
+    }
+
+
+def test_the_boston_fall_fest_config_is_consistent():
+    import json
+
+    cfg = ce.load_event_config("fall_fest_2026_boston")
+    assert cfg["site"] == "boston" and cfg["live"]["crowd"] <= cfg["live"]["max_crowd"]
+    tables = {z: v["tables"] for z, v in cfg["tables"]["zones"].items()}
+    # Every zone's categories add up to its tables, and the saved areas cover every zone.
+    assert {
+        z: sum(v["tables"].values()) for z, v in cfg["categories"].items()
+    } == tables
+    areas = json.loads((ce.REPO_ROOT / cfg["zone_areas"]).read_text())
+    assert {f["properties"]["zone"] for f in areas["features"]} == set(cfg["zones"])
+    assert sum(cfg["origins"]["station_weights"].values()) == pytest.approx(1.0)

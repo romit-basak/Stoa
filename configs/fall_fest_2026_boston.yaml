@@ -1,0 +1,57 @@
+# Fall Fest 2026 on the Boston site, run live from the Explore page (src/api/fair_routes.py,
+# docs/api/explore_api.md "Campus fairs"). It is configs/fall_fest_2026.yaml with what the
+# Boston serving release needs: the city graph cut down to the campus, the zone areas saved
+# from the NEU extract (Boston's release lacks the green and pedestrian-area layers four zones
+# come from), and fixed station shares. Planning guidance, never a crowd-safety or capacity
+# assessment (CLAUDE.md core rule 7); outdoor paths only.
+extends: fall_fest_2026
+site: boston
+# The NEU site's extent with a small margin, [west, south, east, north].
+network_clip: [-71.104, 42.324, -71.071, 42.351]
+zone_areas: configs/fall_fest_2026_zones.geojson
+origins:
+  # The gated split of the NEU case study (docs/case_studies/neu_boston.md, "Assumptions"):
+  # MBTA gated entries (CC0) on September-October weekdays, 12:00 to 18:00; Symphony from
+  # its 2025 entries; Northeastern, which has no gates, set equal to Symphony (an assumption).
+  station_weights: {Ruggles: 0.63, Massachusetts Avenue: 0.27, Symphony: 0.05, Northeastern: 0.05}
+
+# The live run's defaults. No attendance figure has been published (fall_fest_2026.yaml,
+# grid): 6,000 sits between the 2,820 first-years and Convocation's ~5,000 on one side and
+# the ~10,400 students in university housing on the other. The user can change it.
+live:
+  crowd: 6000
+  max_crowd: 20000
+  on_campus_share: 0.6
+  t_split: gated
+  seed: 1
+  # Routes drawn on the map: the busiest ones, the rest folded into a count.
+  max_routes: 1500
+
+# What the clubs at each zone's tables are, grouped by us from the club names in the
+# organisers' table list (local copy, not committed: it names clubs and a contact). Counts of
+# tables per category. Greek-letter names count as Greek life in Robinson Quad and JDOAAI
+# Quad, where the councils table, and as professional elsewhere (pharmacy, law, business and
+# honour societies). An approximate grouping, labelled as ours wherever it is shown.
+categories:
+  Robinson Quad:
+    tables: {Greek life: 27, Professional and academic: 12, Cultural and identity: 4, Faith: 2, Campus offices and government: 1, Service and advocacy: 1}
+  Sculpture Park:
+    tables: {Games and hobbies: 8, Professional and academic: 3}
+  Library Quad:
+    tables: {Arts and performance: 18, Faith: 17, Professional and academic: 6, Campus offices and government: 4, Service and advocacy: 1, Cultural and identity: 1}
+  World Series Way:
+    tables: {Service and advocacy: 42, Sports and outdoors: 3}
+  Cabot Pathway and Quad:
+    tables: {Sports and outdoors: 50, Service and advocacy: 1, Other: 1}
+  Krentzman Quad:
+    tables: {Games and hobbies: 16, Media and publications: 16, Professional and academic: 7, Sports and outdoors: 4, Arts and performance: 2, Other: 1}
+  Egan Pathway:
+    tables: {Campus offices and government: 14, Professional and academic: 14, Cultural and identity: 1}
+  Centennial Common:
+    tables: {Professional and academic: 49, Campus offices and government: 3}
+  JDOAAI Quad:
+    tables: {Cultural and identity: 26, Greek life: 16, Faith: 1}
+  West Village Quad:
+    tables: {Arts and performance: 42, Cultural and identity: 33, Service and advocacy: 11, Campus offices and government: 1}
+  West Campus:
+    tables: {Professional and academic: 64, Service and advocacy: 24, Campus offices and government: 13, Cultural and identity: 2, Games and hobbies: 2}

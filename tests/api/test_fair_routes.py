@@ -207,3 +207,37 @@ def test_stall_points_spread_evenly():
     pts = fr.stall_points([[[0.0, 0.0], [0.0, 0.001]]], 4)
     ys = [p[1] for p in pts]
     assert ys == pytest.approx([0.000125, 0.000375, 0.000625, 0.000875])
+
+
+def test_a_race_reports_stations_and_skips_finishers_in_zone_counts(monkeypatch):
+    from tests.simulation.test_campus_event import race_setup
+
+    cfg = {
+        **CFG,
+        "caveats": ["Planning guidance only: a race.", "Validated in Melbourne."],
+    }
+    cfg.pop("categories")
+    monkeypatch.setattr(ce, "load_event_config", lambda name: dict(cfg))
+    s = race_setup(finish_total=120)
+    lines = lines_for(s)
+    app = FastAPI()
+    app.include_router(
+        fr.router(
+            lambda: SimpleNamespace(sessions=Store(), site="testsite"),
+            setup_for=lambda ev: (s, lines),
+        )
+    )
+    b = (
+        TestClient(app)
+        .post("/agent/sessions/s1/fair", json={"event": "fair_test", "crowd": 200})
+        .json()
+    )
+    st = b["stations"]
+    total = sum(x["total"] for x in st["stations"])
+    assert total == 100 + 120  # half the 200 by T, and every finisher (t_share 1)
+    assert all(sum(x["per_slot"]) == x["total"] for x in st["stations"])
+    assert sum(x["by_kind"].get("finisher", 0) for x in st["stations"]) == 120
+    assert b["caveats"][0] == "Planning guidance only: a race."
+    assert "on_campus_share" not in b["inputs"]
+    assert all(z["stalls"] == [] and z["spots"] for z in b["zones"])
+    assert sum(z["chose_it"] for z in b["zones"]) >= 200

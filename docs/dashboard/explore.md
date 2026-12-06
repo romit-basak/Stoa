@@ -69,6 +69,8 @@ The Event tab offers past events from `src/dashboard/explore_presets.json` for t
 
 A preset of kind `fair` (Fall Fest at Northeastern on Boston) opens a short panel in place of the event form: attendees, the share living on campus and the chance a passer-by stops at each stall, all prefilled with labelled assumptions, and "Run fair walkers", which posts `/fair` (explore_api.md, "Campus fairs"). The map then shows each zone's table paths in the colour of its most common club category (Okabe-Ito colours, with a text label giving its name, stall count and category), its stalls as small circles spread evenly along its paths, people at the stalls as purple dots (as many as that 5 minutes holds), walkers as orange dots that pause where people stop, and people on each path per 5 minutes. The results list the zones by how many people walked along their tables without picking them, and how many of those stopped at a stall.
 
+A fair preset lists the inputs it shows (`inputs`: `crowd`, `on_campus`, `stop`), with its own `crowd_label`, `hint` and `run_label`. Boston's "Boston Marathon finish, Mon 20 Apr 2026" shows only the spectator count. The map then draws the closed course as a dashed line with the finish, spectators as purple dots along the course, runners and spectators walking to the stations, and a table of people leaving by each station with its busiest half hour ([boston_marathon_2026.md](../case_studies/boston_marathon_2026.md)).
+
 ## Tests
 
 `tests/dashboard/test_serve.py` covers `/api-config.json` and the page routes; `tests/dashboard/test_record_replay.py` covers the recorder with a fake API and checks that the page's `replayName` matches the recorder's (with node installed).

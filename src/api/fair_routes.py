@@ -221,6 +221,62 @@ def stall_points(coords: list[list[list[float]]], n: int) -> list[list[float]]:
     return out
 
 
+def is_special(zone: Any) -> bool:
+    """A leg end that isn't a zone: the finishers' meeting point ("@finish")."""
+    return isinstance(zone, str) and zone.startswith("@")
+
+
+WORDS = {
+    "in_zones": "at the tables",
+    "zones_title": "Zones, by people who walked through without picking them",
+    "chose": "chose it",
+    "through": "walked through",
+}
+
+
+def station_table(
+    returns: pd.DataFrame, start: pd.Timestamp, slot_minutes: int = 30
+) -> dict[str, Any]:
+    """People entering each station per slot (spectators and finishers leaving by T).
+    `returns` minutes count from `start`, the event's start."""
+    if returns.empty:
+        return {"slot_minutes": slot_minutes, "slots": [], "stations": []}
+    at = start + pd.to_timedelta(returns["minute"], unit="min")
+    slot = at.dt.floor(f"{slot_minutes}min")
+    slots = pd.date_range(slot.min(), slot.max(), freq=f"{slot_minutes}min")
+    out = []
+    for st, g in returns.assign(slot=slot).groupby("station"):
+        per = g.groupby("slot").size().reindex(slots, fill_value=0)
+        kinds = g["kind"].value_counts().to_dict() if "kind" in g else {}
+        out.append(
+            {
+                "station": st,
+                "total": len(g),
+                "by_kind": {str(k): int(v) for k, v in kinds.items()},
+                "per_slot": [int(x) for x in per],
+            }
+        )
+    out.sort(key=lambda x: -x["total"])
+    return {
+        "slot_minutes": slot_minutes,
+        "slots": [t.isoformat() for t in slots],
+        "stations": out,
+    }
+
+
+def course_geojson(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """The closed course and finish as GeoJSON (WGS84), for the map; None without one."""
+    import json
+
+    from src.simulation import campus_event as ce
+
+    cc = cfg.get("closed_course")
+    if not cc:
+        return None
+    g = json.loads((ce.REPO_ROOT / cc["file"]).read_text())
+    return {"type": "FeatureCollection", "features": g.get("features", [])}
+
+
 def figure(
     key: str, value: float, unit: str, text: str | None = None
 ) -> dict[str, Any]:
@@ -258,6 +314,8 @@ def summarise(
         extra = rest[0] if rest else np.zeros(len(segs))
         for k, i in enumerate(segs):
             z = zone_of[i]
+            if is_special(frm):
+                break  # finishers aren't spectators: they don't count towards a zone
             if z is not None and z not in picked[att]:
                 through[z].add(att)
                 if extra[k] > 0:
@@ -333,13 +391,23 @@ def summarise(
         coords = [lines[i] for i in pos if len(lines[i]) > 1]
         pts = np.array([p for c in coords for p in c])
         peak_b = int(zp[z].to_numpy().argmax()) if z in zp else 0
-        stalls = stall_points(coords, int(s.zone_tables.get(z, 0)))
+        stalls = (
+            stall_points(coords, int(s.zone_tables.get(z, 0)))
+            if s.cfg["behaviour"].get("stalls")
+            else []
+        )
+        # Where people in the zone are drawn: its stalls, else spots every 6 m of its paths.
+        spots = stalls or stall_points(
+            coords, min(400, max(10, int(lengths[pos].sum() // 6)))
+        )
         if z in zp:
             at_stalls[z] = np.round(zp[z].reindex(range(nb), fill_value=0), 2).tolist()
         zones.append(
             {
                 "zone": z,
-                "tables": int(s.zone_tables.get(z, 0)),
+                "tables": None
+                if s.cfg.get("zone_weights") == "path_length"
+                else int(s.zone_tables.get(z, 0)),
                 "categories": tables,
                 "mostly": top,
                 "path_m": round(float(lengths[pos].sum())),
@@ -347,6 +415,7 @@ def summarise(
                 "walked_through": len(through.get(z, ())),
                 "stopped_in_passing": len(stopped.get(z, ())),
                 "stalls": stalls,
+                "spots": spots,
                 "peak_at_tables": round(float(zp[z].max()) if z in zp else 0.0),
                 "peak_block": block_times[peak_b].isoformat() if nb else None,
                 "centre": np.round(pts.mean(axis=0), 6).tolist() if len(pts) else None,
@@ -424,7 +493,7 @@ def router(
         seen: set[tuple[int, str]] = set()
         for att, frm, to, *_ in record:
             for z in (frm, to):
-                if z is not None and (att, z) not in seen:
+                if z is not None and not is_special(z) and (att, z) not in seen:
                     seen.add((att, z))
                     chose[z] += 1
         times = ce.block_times(s, result.present.shape[1])
@@ -449,7 +518,9 @@ def router(
                 if body.crowd is not None
                 else f"configs/{body.event}.yaml live.crowd (no attendance is published)",
             },
-            "on_campus_share": {
+        }
+        if not s.halls.empty:
+            sourced["on_campus_share"] = {
                 "value": share,
                 "source": "user_text"
                 if body.on_campus_share is not None
@@ -457,8 +528,7 @@ def router(
                 "evidence": "entered on the page"
                 if body.on_campus_share is not None
                 else f"configs/{body.event}.yaml live.on_campus_share (an assumption)",
-            },
-        }
+            }
         if stop_chance is not None:
             sourced["passer_stop_chance"] = {
                 "value": stop_chance,
@@ -469,6 +539,14 @@ def router(
                 if body.passer_stop_chance is not None
                 else f"configs/{body.event}.yaml behaviour.stalls (an assumption)",
             }
+        if "caveats" in cfg:
+            # An event with its own caveats (a race, say): they lead, the user's numbers follow.
+            caveats = list(cfg["caveats"])
+            if body.crowd is not None:
+                caveats.append(f"The crowd of {crowd:,} is the figure you entered.")
+            caveats.append(unchecked_caveat(cfg.get("case_study")))
+        else:
+            caveats = None
         crowd_caveat = (
             f"No attendance has been published for this fair; {crowd:,} is "
             + (
@@ -489,7 +567,7 @@ def router(
             "figures": [
                 figure("attendees", crowd, "people"),
                 figure(
-                    "at_tables_peak",
+                    "in_zones_peak",
                     round(float(on_site.max())) if len(on_site) else 0,
                     "people",
                 ),
@@ -502,7 +580,12 @@ def router(
                 figure("zones", len(s.zone_share), "zones"),
             ],
             **out,
-            "caveats": [
+            "words": {**WORDS, **(live.get("words") or {})},
+            # station_returns minutes count from the event's start (campus_event.run_once).
+            "stations": station_table(result.station_returns, s.start),
+            "course": course_geojson(cfg),
+            "caveats": caveats
+            or [
                 PLANNING,
                 crowd_caveat,
                 BLIND,

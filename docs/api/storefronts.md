@@ -24,7 +24,7 @@ curl -s localhost:8000/storefronts/compare -H 'content-type: application/json' -
 | `variant` | `rich` (default) or `portable` | The flow model variant for pass-by |
 | `directional` | `true` (default) | `false` counts a face whichever way the walker is heading |
 
-Hours the forecast covers use the forecast; earlier hours use the weather archive. A request beyond both is 422, and a site without visibility links is 503.
+Hours the forecast covers use the forecast; earlier hours use the weather archive. A request beyond both is 422, and a site without visibility links is 503. `GET /storefronts` says whether a site serves store siting without running a comparison: its `site`, visibility `area` and `max_candidates`, or 503.
 
 ## Response
 

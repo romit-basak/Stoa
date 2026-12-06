@@ -11,7 +11,7 @@ steps:
   - GET /model
   - {method: POST, path: /agent/sessions, body: {site: boston}}
   - GET /agent/sessions/{session}/scenario
-  - GET /map/segments?bbox=-71.1000,42.3450,-71.0700,42.3530
+  - GET /map/segments?bbox=-71.0950,42.3455,-71.0740,42.3525
   - method: POST
     path: /agent/sessions/{session}/fair
     body: {event: boston_marathon_2026_boston, crowd: 23000}

@@ -9,7 +9,7 @@ steps:
   - GET /model
   - {method: POST, path: /agent/sessions, body: {site: melbourne}}
   - GET /agent/sessions/{session}/scenario
-  - GET /map/segments?bbox=144.9600,-37.8160,144.9720,-37.7960
+  - GET /map/segments?bbox=144.9630,-37.8155,144.9690,-37.7975
   - method: POST
     path: /storefronts/compare
     body:

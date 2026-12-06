@@ -1,0 +1,22 @@
+# Replay script for /explore?replay=melbourne-store-siting, the case study in
+# docs/case_studies/melbourne_store_siting_live.md: five shopfronts, three on Lygon St at sensors
+# the model never trained on and two in the CBD, compared for the week from Monday 30 November
+# 2026 on the live Melbourne API. Needs the release with the melbourne_cbd_carlton visibility.
+label: A café on Lygon St or in the CBD? Week from 30 Nov 2026
+site: melbourne
+steps:
+  - GET /site
+  - GET /model
+  - {method: POST, path: /agent/sessions, body: {site: melbourne}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=144.9600,-37.8160,144.9720,-37.7960
+  - method: POST
+    path: /storefronts/compare
+    body:
+      week_start: "2026-11-30"
+      candidates:
+        - {label: "Lygon St west (sensor 31)", lon: 144.96658911, lat: -37.80169681}
+        - {label: "Lygon St east (sensor 37)", lon: 144.96704554, lat: -37.80107122}
+        - {label: "Lygon St at Faraday St (sensor 50)", lon: 144.96721013, lat: -37.79808192}
+        - {label: "Bourke St Mall north (sensor 1)", lon: 144.965137, lat: -37.813539}
+        - {label: "Swanston St at Little Collins (sensor 45)", lon: 144.9660307, lat: -37.8141387}

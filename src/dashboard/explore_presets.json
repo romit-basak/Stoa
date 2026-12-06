@@ -1,5 +1,5 @@
 {
-  "_about": "Past events the Explore page can fill its form with (docs/dashboard/explore.md, 'Past events'). Filling only types the values in: the presenter still sends the event and runs the walkers, so everything is computed live. A preset shows only on its site. Kind \"event\" fills the event form; kind \"fair\" opens the campus-fair panel for a fair config under configs/ (POST /fair). The venue and gates are looked up by place_id and label in that site's live /map/venues.",
+  "_about": "Past events the Explore page can fill its form with (docs/dashboard/explore.md, 'Past events'). Filling only types the values in: the presenter still sends the event and runs the walkers, so everything is computed live. A preset shows only on its site. Kind \"event\" fills the event form; kind \"fair\" opens the campus-fair panel for a fair config under configs/ (POST /fair); kind \"storefront\" fills the Store siting section (POST /storefronts/compare). The venue and gates are looked up by place_id and label in that site's live /map/venues.",
   "presets": [
     {
       "id": "redsox-2026-09-22",
@@ -47,6 +47,41 @@
         "stop_pct": 5
       },
       "note": "12:30 to 4:30 pm, 564 tables in 11 zones (Northeastern Global News and the organisers' table list). No attendance is published: 6,000 is an assumption between the first-year class and the students in university housing. 60% living on campus and 5% of passers-by stopping at each stall are assumptions too. Details in docs/case_studies/neu_boston.md."
+    },
+    {
+      "id": "melbourne-shopfronts-2026-11-30",
+      "site": "melbourne",
+      "kind": "storefront",
+      "label": "A café on Lygon St or in the CBD? Week from Mon 30 Nov 2026",
+      "week_start": "2026-11-30",
+      "candidates": [
+        {
+          "label": "Lygon St west (sensor 31)",
+          "lon": 144.96658911,
+          "lat": -37.80169681
+        },
+        {
+          "label": "Lygon St east (sensor 37)",
+          "lon": 144.96704554,
+          "lat": -37.80107122
+        },
+        {
+          "label": "Lygon St at Faraday St (sensor 50)",
+          "lon": 144.96721013,
+          "lat": -37.79808192
+        },
+        {
+          "label": "Bourke St Mall north (sensor 1)",
+          "lon": 144.965137,
+          "lat": -37.813539
+        },
+        {
+          "label": "Swanston St at Little Collins (sensor 45)",
+          "lon": 144.9660307,
+          "lat": -37.8141387
+        }
+      ],
+      "note": "Five shopfronts, each in front of a pedestrian counter. The three on Lygon St, Carlton, are sensors the model never trained on; the two in the CBD it did. The week starts the day after the model's data ends (29 Nov), so every count is new to it. The check against the counts is in docs/case_studies/melbourne_store_siting_live.md."
     }
   ]
 }

@@ -68,6 +68,10 @@ The Event tab offers past events from `src/dashboard/explore_presets.json` for t
 
 A preset of kind `fair` (Fall Fest at Northeastern on Boston) opens a short panel in place of the event form: attendees, the share living on campus and the chance a passer-by stops at each stall, all prefilled with labelled assumptions, and "Run fair walkers", which posts `/fair` (explore_api.md, "Campus fairs"). The map then shows each zone's table paths in the colour of its most common club category (Okabe-Ito colours, with a text label giving its name, stall count and category), its stalls as small circles spread evenly along its paths, people at the stalls as purple dots (as many as that 5 minutes holds), walkers as orange dots that pause where people stop, and people on each path per 5 minutes. The results list the zones by how many people walked along their tables without picking them, and how many of those stopped at a stall.
 
+## Store siting
+
+On a site whose API serves `POST /storefronts/compare` (Melbourne), a Store siting section appears; the page checks with an empty request, which such a site answers 422. Place up to five shopfronts on the map (or fill in the past comparison from `explore_presets.json`, kind `storefront`), pick one day or a week, and Compare. The results list each shopfront's predicted people walking past (with the 80% range) and impressions, both ranks, and draw an hourly line chart: one line per shopfront in Okabe-Ito colours, one axis, a legend, and a readout of every line's figure for the hour under the pointer. The caveats say that neither number is customers (CLAUDE.md rule 8) and that a shop changes the traffic around it. The live case study is [melbourne_store_siting_live.md](../case_studies/melbourne_store_siting_live.md).
+
 ## Tests
 
 `tests/dashboard/test_serve.py` covers `/api-config.json` and the page routes; `tests/dashboard/test_record_replay.py` covers the recorder with a fake API and checks that the page's `replayName` matches the recorder's (with node installed).

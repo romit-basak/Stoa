@@ -329,6 +329,9 @@
     } else if (S.mode === "choke") {
       endMode(false);
       runChokepoint(pt);
+    } else if (S.mode === "shop") {
+      addShop(pt, null);
+      if (S.shops.length >= SHOP_MAX) endMode(false);
     }
   });
 
@@ -457,6 +460,7 @@
     if (info && info.site) siteName = info.site;
     renderValidation();
     renderPresets();
+    probeShops();
     if (info && info.bbox && choice.kind === "box") {
       L.rectangle(bboxBounds(info.bbox), { color: "#1b64be", weight: 2, fill: false, dashArray: "6 4", interactive: false }).addTo(boxLayer);
     }
@@ -1980,6 +1984,197 @@
     resultLayer.addLayer(zoneLayer);
     const all = zones.filter((z) => z.centre).map((z) => [z.centre[1], z.centre[0]]);
     if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.25));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Store siting: POST /storefronts/compare (sites with a visibility build)
+  // ---------------------------------------------------------------------------
+  const SHOP_MAX = 5;
+  // Okabe-Ito, colour-blind safe, in a fixed order by candidate.
+  const SHOP_COLOURS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00"];
+  S.shops = [];
+  const shopLayer = L.layerGroup().addTo(map);
+
+  /** Show the section only where the API serves storefronts: a body-less POST answers 422 there. */
+  async function probeShops() {
+    $("secShop").hidden = true;
+    S.shops.forEach((x) => shopLayer.removeLayer(x.marker));
+    S.shops = [];
+    renderShops();
+    const mine = (S.presets || []).filter((p) => S.site && p.site === S.site.key && p.kind === "storefront");
+    $("shopPresetBox").hidden = !mine.length;
+    $("shopPreset").innerHTML = '<option value="">Fill in a past comparison</option>' + mine.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
+    if (S.replay) {
+      $("secShop").hidden = !mine.length;
+      return;
+    }
+    try {
+      await site("POST", "/storefronts/compare", {});
+      $("secShop").hidden = false;
+    } catch (e) {
+      $("secShop").hidden = e.status !== 422;
+    }
+  }
+
+  function addShop(pt, label) {
+    if (S.shops.length >= SHOP_MAX) return;
+    const i = S.shops.length;
+    const shop = { point: [pt[0], pt[1]], label: label || `Shopfront ${i + 1}` };
+    shop.marker = L.circleMarker([pt[1], pt[0]], { radius: 7, color: "#fff", weight: 2, fillColor: SHOP_COLOURS[i], fillOpacity: 1 })
+      .bindTooltip(() => esc(shop.label))
+      .addTo(shopLayer);
+    S.shops.push(shop);
+    renderShops();
+  }
+
+  function renderShops() {
+    const box = $("shopList");
+    if (!S.shops.length) {
+      box.className = "list muted";
+      box.textContent = "No shopfronts yet.";
+      return;
+    }
+    box.className = "list";
+    box.innerHTML = "";
+    S.shops.forEach((x, i) => {
+      x.marker.setStyle({ fillColor: SHOP_COLOURS[i] });
+      const row = document.createElement("div");
+      row.className = "item";
+      row.innerHTML = `<div class="row"><span class="swatch" style="background:${SHOP_COLOURS[i]}"></span><input type="text" aria-label="Name" value="${esc(x.label)}" /><button class="btn small">Remove</button></div>`;
+      row.querySelector("input").addEventListener("change", (e) => (x.label = e.target.value.trim() || x.label));
+      row.querySelector("button").addEventListener("click", () => {
+        shopLayer.removeLayer(x.marker);
+        S.shops.splice(i, 1);
+        renderShops();
+      });
+      box.appendChild(row);
+    });
+  }
+
+  $("shopAdd").addEventListener("click", () => startMode("shop", "Click shopfronts on the map, up to 5. Done when finished.", { done: () => {} }));
+
+  $("shopPresetFill").addEventListener("click", () => {
+    const p = (S.presets || []).find((x) => x.id === $("shopPreset").value);
+    if (!p) {
+      $("shopPresetNote").textContent = "Pick a past comparison first.";
+      return;
+    }
+    S.shops.forEach((x) => shopLayer.removeLayer(x.marker));
+    S.shops = [];
+    (p.candidates || []).forEach((c) => addShop([c.lon, c.lat], c.label));
+    $("shopPeriod").value = p.week_start ? "week_start" : "date";
+    $("shopDate").value = p.week_start || p.date || "";
+    const pts = S.shops.map((x) => [x.point[1], x.point[0]]);
+    if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.3));
+    $("shopPresetNote").textContent = `${p.note || ""} Check the shopfronts, then Compare.`;
+  });
+
+  $("shopRun").addEventListener("click", async () => {
+    const date = $("shopDate").value;
+    if ($("shopDate").validity.badInput) {
+      msg("shopPresetNote", "The date isn't finished: fill in every part.", "error");
+      return;
+    }
+    if (!S.shops.length || !date) {
+      msg("shopPresetNote", "Place at least one shopfront and pick a date.", "error");
+      return;
+    }
+    const body = { candidates: S.shops.map((x) => ({ lon: x.point[0], lat: x.point[1], label: x.label })) };
+    body[$("shopPeriod").value] = date;
+    $("shopRun").disabled = true;
+    openResults("Comparing the shopfronts (about half a minute on a cold start)");
+    $("guidanceLine").hidden = false;
+    $("compareBox").hidden = true;
+    $("chokeBox").hidden = true;
+    try {
+      showShops(await site("POST", "/storefronts/compare", body));
+    } catch (e) {
+      msg("resultSummary", explain(e), "error");
+    } finally {
+      $("shopRun").disabled = false;
+    }
+  });
+
+  function showShops(r) {
+    const cands = r.candidates || [];
+    const per = r.period || {};
+    const days = Math.max(1, Math.round((per.hours || 24) / 24));
+    const fmt = (v) => Math.round(v).toLocaleString();
+    $("resultSummary").innerHTML = `<div>${esc((per.start || "").slice(0, 10))}${days > 1 ? ` for ${days} days` : ""}, ${esc(r.variant || "")} model. ${esc(r.note || "")}</div>`;
+    const rows = cands
+      .slice()
+      .sort((a, b) => a.rank_passby - b.rank_passby)
+      .map((c) => {
+        const seg = c.fronting_segment || {};
+        return `<tr><td><span class="swatch" style="background:${SHOP_COLOURS[c.index] || "#777"}"></span>${esc(c.label)}<div class="muted">${esc(seg.label || "")}${seg.has_sensor ? " (has a sensor)" : ""}</div></td>
+          <td class="num">${fmt(c.passby.total.predicted)}<div class="muted">${fmt(c.passby.total.lower)} to ${fmt(c.passby.total.upper)}</div></td>
+          <td class="num">${fmt(c.exposure.total.exposure)}</td><td class="num">${c.rank_passby}</td><td class="num">${c.rank_exposure}</td></tr>`;
+      })
+      .join("");
+    $("resultFigures").innerHTML = `<table class="fig-table"><tr><td></td><td class="num">walking past</td><td class="num">impressions</td><td class="num">rank, past</td><td class="num">rank, seen</td></tr>${rows}</table>
+      <p class="hint">Walking past: the flow model's prediction for the frontage's segment, with its 80% range. Impressions: how often the frontage is in view of people walking nearby, weighted by distance and direction. Neither is customers.</p>
+      <h3>Walking past, by hour</h3><div id="shopChart" class="chart"></div>`;
+    drawShopChart($("shopChart"), cands);
+    setCaveats("bundle", r.caveats);
+    shopLayer.clearLayers();
+    cands.forEach((c) => {
+      const sp = c.snapped || {};
+      const col = SHOP_COLOURS[c.index] || "#777";
+      if (sp.lon != null) {
+        L.polyline([[c.input[1], c.input[0]], [sp.lat, sp.lon]], { color: col, weight: 1, dashArray: "3 3" }).addTo(shopLayer);
+        L.circleMarker([sp.lat, sp.lon], { radius: 8, color: "#fff", weight: 2, fillColor: col, fillOpacity: 1 })
+          .bindTooltip(`<strong>${esc(c.label)}</strong><br>Walking past: ${fmt(c.passby.total.predicted)}<br>Impressions: ${fmt(c.exposure.total.exposure)}<br>Faces ${esc(sp.faces || "")}, ${esc(sp.snap_m)} m from your click`, { permanent: false })
+          .addTo(shopLayer);
+      }
+    });
+    S.shops.forEach((x) => shopLayer.addLayer(x.marker));
+  }
+
+  /** One line per shopfront, predicted walking past per hour: one axis, a legend, and a hover readout below. */
+  function drawShopChart(box, cands) {
+    const series = cands.map((c) => ({ c, pts: (c.passby.hourly || []).map((h) => h.predicted) }));
+    const n = Math.max(0, ...series.map((x) => x.pts.length));
+    if (!n) return;
+    const W = 340;
+    const H = 170;
+    const m = { l: 40, r: 8, t: 8, b: 22 };
+    const max = Math.max(1, ...series.flatMap((x) => x.pts));
+    const X = (i) => m.l + (i / Math.max(1, n - 1)) * (W - m.l - m.r);
+    const Y = (v) => H - m.b - (v / max) * (H - m.t - m.b);
+    const hours = (cands[0].passby.hourly || []).map((h) => h.hour);
+    const ticks = [0, 0.5, 1].map((f) => Math.round(max * f));
+    const step = n > 48 ? 24 : 6;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Predicted people walking past each shopfront, by hour">`;
+    ticks.forEach((v) => (svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${m.l - 4}" y="${Y(v) + 3}" text-anchor="end" class="axis">${v.toLocaleString()}</text>`));
+    for (let i = 0; i < n; i += step) svg += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" class="axis">${esc(n > 48 ? (hours[i] || "").slice(5, 10) : (hours[i] || "").slice(11, 13) + "h")}</text>`;
+    series.forEach((x) => {
+      const col = SHOP_COLOURS[x.c.index] || "#777";
+      svg += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${x.pts.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/>`;
+    });
+    svg += `<line id="shopCross" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" class="cross" visibility="hidden"/><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" id="shopHit"/></svg>`;
+    const legend = `<div class="chart-legend">${series.map((x) => `<span><span class="swatch" style="background:${SHOP_COLOURS[x.c.index]}"></span>${esc(x.c.label)}</span>`).join("")}</div>`;
+    svg += `${legend}<div id="shopTip" class="chart-tip muted">Hover over the chart for each hour's figures.</div>`;
+    box.innerHTML = svg;
+    const el = box.querySelector("svg");
+    const hit = box.querySelector("#shopHit");
+    const tip = box.querySelector("#shopTip");
+    const cross = box.querySelector("#shopCross");
+    const idle = tip.innerHTML;
+    hit.addEventListener("mousemove", (ev) => {
+      const r = el.getBoundingClientRect();
+      const fx = ((ev.clientX - r.left) / r.width) * W;
+      const i = Math.max(0, Math.min(n - 1, Math.round(((fx - m.l) / (W - m.l - m.r)) * (n - 1))));
+      cross.setAttribute("x1", X(i));
+      cross.setAttribute("x2", X(i));
+      cross.setAttribute("visibility", "visible");
+      tip.classList.remove("muted");
+      tip.innerHTML = `<strong>${esc((hours[i] || "").replace("T", " "))}</strong>${series.map((x) => `<div><span class="swatch" style="background:${SHOP_COLOURS[x.c.index]}"></span>${esc(x.c.label)}: ${Math.round(x.pts[i] || 0).toLocaleString()}</div>`).join("")}`;
+    });
+    hit.addEventListener("mouseleave", () => {
+      tip.classList.add("muted");
+      tip.innerHTML = idle;
+      cross.setAttribute("visibility", "hidden");
+    });
   }
 
   // ---------------------------------------------------------------------------

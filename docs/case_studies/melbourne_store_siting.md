@@ -4,6 +4,9 @@ A store owner picks between candidate shopfronts in Melbourne's CBD. For each on
 
 Exposure is **visible impressions, not predicted customers** (CLAUDE.md core rule 8). Melbourne's sensors count people walking past and never store visits, so the step from "seen" to "came in" can't be tested with this data. Pass-by is not walk-in either: the share who enter depends on the store. And a store changes the traffic around it, since shops open where people already walk (the amenity caveat). The method is in [docs/viewshed/storefront_exposure.md](../viewshed/storefront_exposure.md) and the API in [docs/api/storefronts.md](../api/storefronts.md).
 
+
+The Explore page now serves a wider area (`melbourne_cbd_carlton`), and a live case study checks store siting against sensors the model never trained on: [melbourne_store_siting_live.md](melbourne_store_siting_live.md). The CBD shopfronts here are unchanged by the wider box, since a face's links reach only 80 m.
+
 ## Setup
 
 | | |

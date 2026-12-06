@@ -2155,13 +2155,17 @@
       $("secShop").hidden = !mine.length;
       return;
     }
+    // An answer that arrives after the user has moved to another site is ignored.
+    const asked = S.site;
+    let serves = false;
     try {
       // 200 with the visibility area where the site serves store siting; 503 or 404 elsewhere.
       await site("GET", "/storefronts");
-      $("secShop").hidden = false;
+      serves = true;
     } catch (e) {
-      $("secShop").hidden = true;
+      serves = false;
     }
+    if (S.site === asked) $("secShop").hidden = !serves;
   }
 
   function addShop(pt, label) {

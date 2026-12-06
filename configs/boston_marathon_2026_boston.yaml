@@ -25,7 +25,7 @@ network_clip: [-71.108, 42.338, -71.062, 42.358]
 # configs/boston_marathon_2026_course.geojson is Beacon St from the clip edge to Kenmore Square,
 # the inbound (southern) carriageway of Commonwealth Ave, Hereford St, and Boylston St from
 # Hereford St to Berkeley St (the finish and the runners' recovery corridor), from the OSM road
-# edges. Only the inbound side of Commonwealth Ave is closed: the Boston Police race-day
+# edges (ops/case_studies/marathon_course.py rebuilds it). Only the inbound side of Commonwealth Ave is closed: the Boston Police race-day
 # notice posts "Commonwealth Ave, inbound side from Beacon/Kenmore to 80' east of Hereford St"
 # (https://police.boston.gov/2026/04/17/traffic-advisory-for-boston-marathon-patriots-day-activities-2026/).
 # Everything within buffer_m of the line is removed, except edges on another level and edges

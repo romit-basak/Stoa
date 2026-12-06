@@ -161,6 +161,30 @@
       </div>
     </details>
 
+    <details id="secShop" class="sec" hidden>
+      <summary>Store siting</summary>
+      <div class="sec-body">
+        <p class="hint">Compare shopfronts by how many people are predicted to walk past and how visible each frontage is. Visible impressions, not customers.</p>
+        <div id="shopPresetBox" class="row" hidden>
+          <select id="shopPreset" aria-label="Past comparison"></select>
+          <button id="shopPresetFill" class="btn small">Fill in</button>
+        </div>
+        <div id="shopPresetNote" class="hint"></div>
+        <div class="row">
+          <button id="shopAdd" class="btn small">Place a shopfront</button>
+          <span class="muted">up to 5</span>
+        </div>
+        <div id="shopList" class="list muted">No shopfronts yet.</div>
+        <div class="grid2">
+          <label>Period
+            <select id="shopPeriod"><option value="date">one day</option><option value="week_start">a week from</option></select>
+          </label>
+          <label>Date <input id="shopDate" type="date" /></label>
+        </div>
+        <button id="shopRun" class="btn primary">Compare shopfronts</button>
+      </div>
+    </details>
+
     <details id="secResults" class="sec">
       <summary>Results</summary>
       <div class="sec-body">

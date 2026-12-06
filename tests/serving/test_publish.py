@@ -10,6 +10,7 @@ import pytest
 
 from src.api import model as model_mod
 from src.serving import publish as pub
+from src.viewshed.surface import viewshed_config
 
 
 class FakeBlob:
@@ -162,10 +163,12 @@ AGENT_TABLES = [
     "data/interim/osm/melbourne/venues.parquet",
     "data/interim/osm/melbourne/transit_lines.parquet",
 ]
+# The area Melbourne serves (configs/viewshed.yaml serving.melbourne).
+_AREA = viewshed_config()["serving"]["melbourne"]
 STOREFRONT_TABLES = [
-    "data/viewshed/melbourne_cbd/face_points.parquet",
-    "data/viewshed/melbourne_cbd/visibility_links.parquet",
-    "data/viewshed/melbourne_cbd/links_meta.json",
+    f"data/viewshed/{_AREA}/face_points.parquet",
+    f"data/viewshed/{_AREA}/visibility_links.parquet",
+    f"data/viewshed/{_AREA}/links_meta.json",
 ]
 
 

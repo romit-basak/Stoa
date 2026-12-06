@@ -9,7 +9,7 @@ Exposure is **visible impressions, not predicted customers** (CLAUDE.md core rul
 The ray casting happens once, in the site build. A request only sums over the stored table, so exposure updates for any hour and any flow scenario without casting a ray.
 
 ```
-python -m src.viewshed.links --area melbourne_cbd     # needs the viewshed extra (torch)
+python -m src.viewshed.links --area melbourne_cbd_carlton   # needs the viewshed extra (torch)
 python -m src.viewshed.splits --site melbourne        # measured direction splits
 ```
 
@@ -52,8 +52,9 @@ A walker counts on every segment from which they see the storefront, in proporti
 |---|---|---|---|---|---|---|
 | One block (Swanston, Collins, Elizabeth, Bourke) | 1,123 | 1,092 | 69,943 | 35,191 | 24,262 | 1.7 s (0.9 s casting) |
 | CBD (Hoddle Grid box, 2.0 × 1.7 km) | 17,477 | 34,203 | 1,715,652 | 833,558 | 603,076 | 6.9 s (4.3 s casting) |
+| CBD and Carlton to Faraday St (2.0 × 2.9 km, an M4) | 30,256 | 68,136 | 3,449,272 | 1,550,812 | 1,132,286 | 17.4 s (11.1 s casting) |
 
-The CBD's `visibility_links.parquet` is 13 MB, and `eye_links.parquet` (kept for sensitivity runs) 15 MB. The surface is 2,039 × 2,392 cells at 1 m. A whole site is within reach at this speed; the CBD box is what the API serves for now (`serving.melbourne` in the config).
+The CBD's `visibility_links.parquet` is 13 MB, and `eye_links.parquet` (kept for sensitivity runs) 15 MB. The surface is 2,039 × 2,392 cells at 1 m. A whole site is within reach at this speed. The API serves `melbourne_cbd_carlton` (`serving.melbourne` in the config): the CBD box with its north edge moved to -37.796, so shopfronts on Lygon St sit in front of the held-out Carlton sensors ([melbourne_store_siting_live.md](../case_studies/melbourne_store_siting_live.md)). Its `visibility_links.parquet` is 23 MB. The CBD box stays in the config for the case study below.
 
 ## Limits
 

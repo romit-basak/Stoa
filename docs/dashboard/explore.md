@@ -71,6 +71,10 @@ A preset of kind `fair` (Fall Fest at Northeastern on Boston) opens a short pane
 
 A fair preset lists the inputs it shows (`inputs`: `crowd`, `on_campus`, `stop`), with its own `crowd_label`, `hint` and `run_label`. Boston's "Boston Marathon finish, Mon 20 Apr 2026" shows only the spectator count. The map then draws the closed course as a dashed line with the finish, spectators as purple dots along the course, runners and spectators walking to the stations, and a table of people leaving by each station with its busiest half hour ([boston_marathon_2026.md](../case_studies/boston_marathon_2026.md)).
 
+## Store siting
+
+On a site whose API serves `POST /storefronts/compare` (Melbourne), a Store siting section appears; the page checks with an empty request, which such a site answers 422. Place up to five shopfronts on the map (or fill in the past comparison from `explore_presets.json`, kind `storefront`), pick one day or a week, and Compare. The results list each shopfront's predicted people walking past (with the 80% range) and impressions, both ranks, and draw an hourly line chart: one line per shopfront in Okabe-Ito colours, one axis, a legend, and a readout of every line's figure for the hour under the pointer. The caveats say that neither number is customers (CLAUDE.md rule 8) and that a shop changes the traffic around it. The live case study is [melbourne_store_siting_live.md](../case_studies/melbourne_store_siting_live.md).
+
 ## Tests
 
 `tests/dashboard/test_serve.py` covers `/api-config.json` and the page routes; `tests/dashboard/test_record_replay.py` covers the recorder with a fake API and checks that the page's `replayName` matches the recorder's (with node installed).

@@ -160,7 +160,8 @@ def test_record_lists_each_attendees_legs_in_walking_order():
     ce.run_once(s, 300, 1.0, "even", seed=5, record=rec)
     spur = int(s.segments.index[s.segments["segment_id"] == "spur"][0])
     by_att: dict = {}
-    for att, frm, to, segs, t0 in rec:
+    for att, frm, to, segs, t0, extra in rec:
+        assert len(extra) == len(segs) and not extra.any()  # no stalls configured
         by_att.setdefault(att, []).append((frm, to, segs, t0))
     assert len(by_att) == 300
     for legs in by_att.values():
@@ -200,3 +201,37 @@ def test_the_boston_fall_fest_config_is_consistent():
     areas = json.loads((ce.REPO_ROOT / cfg["zone_areas"]).read_text())
     assert {f["properties"]["zone"] for f in areas["features"]} == set(cfg["zones"])
     assert sum(cfg["origins"]["station_weights"].values()) == pytest.approx(1.0)
+
+
+def with_stalls(s: ce.Setup, chance: float) -> ce.Setup:
+    import dataclasses
+
+    b = {
+        **s.cfg["behaviour"],
+        "stalls": {"passer_stop_chance": chance, "stop_minutes": [0.5, 1.5]},
+    }
+    return dataclasses.replace(s, cfg={**s.cfg, "behaviour": b})
+
+
+def test_stops_happen_only_at_stalls_of_zones_not_picked():
+    s = with_stalls(setup(), 0.5)
+    zone_of = s.segments["zone"].to_numpy()
+    rec: list = []
+    ce.run_once(s, 400, 1.0, "even", seed=6, record=rec)
+    picked: dict = {}
+    for att, frm, to, *_ in rec:
+        picked.setdefault(att, set()).update(z for z in (frm, to) if z is not None)
+    stopped = 0
+    for att, _frm, _to, segs, _t0, extra in rec:
+        for k in np.flatnonzero(extra > 0):
+            z = zone_of[segs[k]]
+            assert z is not None and z not in picked[att]
+            stopped += 1
+    assert stopped > 0
+
+
+def test_a_zero_stop_chance_changes_nothing():
+    plain = ce.run_once(setup(), 300, 0.6, "even", seed=7)
+    zero = ce.run_once(with_stalls(setup(), 0.0), 300, 0.6, "even", seed=7)
+    np.testing.assert_allclose(plain.present, zero.present)
+    np.testing.assert_allclose(plain.passes, zero.passes)

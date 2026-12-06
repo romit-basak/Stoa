@@ -1760,8 +1760,10 @@
         const cum = [0];
         for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + haversine(coords[i - 1], coords[i]));
         const geomLen = cum[cum.length - 1] || 1;
-        const duration = (r.length_m || geomLen) / speed;
-        return { r, coords, cum, geomLen, duration, spawns: spawnTimes(r.starts || [], ppd, blockS), pts: null };
+        // A route with `t` (seconds at each vertex) pauses where people stop; else constant speed.
+        const times = Array.isArray(r.t) && r.t.length === coords.length ? r.t : null;
+        const duration = times ? times[times.length - 1] || 1 : (r.length_m || geomLen) / speed;
+        return { r, coords, cum, times, geomLen, duration, spawns: spawnTimes(r.starts || [], ppd, blockS), pts: null };
       });
     const reproject = () => routes.forEach((x) => (x.pts = x.coords.map((c) => map.latLngToLayerPoint([c[1], c[0]]))));
     reproject();
@@ -1791,12 +1793,13 @@
       routes.forEach((x) => {
         const from = lowerBound(x.spawns, t - x.duration);
         for (let i = from; i < x.spawns.length && x.spawns[i] <= t; i++) {
-          const d = ((t - x.spawns[i]) / x.duration) * x.geomLen;
-          let k = lowerBound(x.cum, d);
+          const prof = x.times || x.cum;
+          const d = x.times ? t - x.spawns[i] : ((t - x.spawns[i]) / x.duration) * x.geomLen;
+          let k = lowerBound(prof, d);
           if (k <= 0) k = 1;
-          if (k >= x.cum.length) k = x.cum.length - 1;
-          const seg = x.cum[k] - x.cum[k - 1] || 1;
-          const f = Math.max(0, Math.min(1, (d - x.cum[k - 1]) / seg));
+          if (k >= prof.length) k = prof.length - 1;
+          const seg = prof[k] - prof[k - 1] || 1;
+          const f = Math.max(0, Math.min(1, (d - prof[k - 1]) / seg));
           const a = x.pts[k - 1];
           const b = x.pts[k];
           ctx.beginPath();
@@ -1805,8 +1808,12 @@
         }
       });
       ctx.globalAlpha = 1;
+      if (opts.extraDraw) opts.extraDraw(ctx, off, block);
     };
-    drawer.reproject = reproject;
+    drawer.reproject = () => {
+      reproject();
+      if (opts.extraReproject) opts.extraReproject();
+    };
     canvas.setDrawer(drawer);
     setPlayer({
       kind: "clock",
@@ -1844,6 +1851,7 @@
     "Campus offices and government": "#999999",
   };
   const catColour = (c) => CATEGORY_COLOURS[c] || "#777777";
+  const STALL_DOT = "#6a3d9a";
 
   function showFair(p) {
     S.fairPreset = p;
@@ -1855,6 +1863,7 @@
     $("fairMeta").textContent = p.note || "";
     $("fairCrowd").value = f.crowd ?? "";
     $("fairShare").value = f.on_campus_pct ?? "";
+    $("fairStop").value = f.stop_pct ?? "";
     $("evPresetNote").textContent = "Check the numbers, then Run fair walkers.";
   }
 
@@ -1879,9 +1888,15 @@
       msg("evPresetNote", "Living on campus is a percentage from 0 to 100.", "error");
       return;
     }
+    const stop = $("fairStop").value.trim();
+    if (stop && !(Number(stop) >= 0 && Number(stop) <= 50)) {
+      msg("evPresetNote", "Passers-by stopping is a percentage from 0 to 50.", "error");
+      return;
+    }
     const body = { event: p.event };
     if (crowd) body.crowd = Math.round(Number(crowd));
     if (share) body.on_campus_share = Number(share) / 100;
+    if (stop) body.passer_stop_chance = Number(stop) / 100;
     $("fairRun").disabled = true;
     openResults("Running the fair's walkers");
     $("guidanceLine").hidden = false;
@@ -1907,33 +1922,58 @@
     ];
     if (top) {
       lines.push(
-        `<strong>${esc(top.zone)}</strong>${top.mostly ? ` (mostly ${esc(top.mostly.toLowerCase())})` : ""} gets the most people who didn't pick it: ${top.walked_through.toLocaleString()} walked along its tables on the way somewhere else, against ${top.chose_it.toLocaleString()} who chose it.`,
+        `<strong>${esc(top.zone)}</strong>${top.mostly ? ` (mostly ${esc(top.mostly.toLowerCase())})` : ""} gets the most people who didn't pick it: ${top.walked_through.toLocaleString()} walked along its tables on the way somewhere else${top.stopped_in_passing ? `, and ${top.stopped_in_passing.toLocaleString()} of them stopped at a stall` : ""}, against ${top.chose_it.toLocaleString()} who chose it.`,
       );
     }
     $("resultSummary").innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
     const rows = zones
       .map(
         (z) =>
-          `<tr><td><span class="swatch" style="background:${catColour(z.mostly)}"></span>${esc(z.zone)}<div class="muted">${esc(z.mostly || "")}</div></td><td class="num">${z.tables}</td><td class="num">${z.chose_it.toLocaleString()}</td><td class="num">${z.walked_through.toLocaleString()}</td></tr>`,
+          `<tr><td><span class="swatch" style="background:${catColour(z.mostly)}"></span>${esc(z.zone)}<div class="muted">${esc(z.mostly || "")}</div></td><td class="num">${z.tables}</td><td class="num">${z.chose_it.toLocaleString()}</td><td class="num">${z.walked_through.toLocaleString()}</td><td class="num">${(z.stopped_in_passing || 0).toLocaleString()}</td></tr>`,
       )
       .join("");
     $("resultFigures").innerHTML = `<h3>Zones, by people who walked through without picking them</h3>
-      <table class="fig-table"><tr><td></td><td class="num">tables</td><td class="num">chose it</td><td class="num">walked through</td></tr>${rows}</table>
-      <p class="hint">"Walked through" means seeing a zone's tables in passing: visible impressions, not visits to any club. Club categories are our grouping of the organisers' table list.</p>`;
+      <table class="fig-table"><tr><td></td><td class="num">stalls</td><td class="num">chose it</td><td class="num">walked through</td><td class="num">stopped in passing</td></tr>${rows}</table>
+      <p class="hint">"Walked through" means seeing a zone's tables in passing, and "stopped in passing" stopping at one of its stalls without having picked the zone: visible impressions, not visits to any club. Club categories are our grouping of the organisers' table list.</p>`;
     setCaveats("bundle", r.caveats);
     setCaveats("anim", []);
     const cats = [...new Set(zones.map((z) => z.mostly).filter(Boolean))];
-    const legendExtra = `<div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>`;
-    startForecast(r.animation, r.geojson, { title: "People on the path, this 5 minutes (walking or at the tables)", legendExtra });
+    const legendExtra = `<div><span class="dot" style="background:${STALL_DOT}"></span>at a stall (same scale)</div><div><span class="stall-mark"></span>stall, spread evenly (positions aren't published)</div><div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>`;
+    // People at each zone's stalls: dots placed on its stall spots, as many as that 5 minutes holds.
+    const atStalls = (r.animation && r.animation.at_stalls) || {};
+    const ppd = (r.animation && r.animation.people_per_dot) || 1;
+    const stallZones = zones.filter((z) => (z.stalls || []).length && atStalls[z.zone]).map((z) => ({ z, pts: null }));
+    const projectStalls = () => stallZones.forEach((x) => (x.pts = x.z.stalls.map((c) => map.latLngToLayerPoint([c[1], c[0]]))));
+    projectStalls();
+    const drawStalls = (ctx, off, block) => {
+      ctx.fillStyle = STALL_DOT;
+      ctx.globalAlpha = 0.9;
+      stallZones.forEach((x) => {
+        const n = Math.round(((atStalls[x.z.zone] || [])[block] || 0) / ppd);
+        const m = x.pts.length;
+        for (let j = 0; j < n; j++) {
+          const p = x.pts[(j * 7) % m];
+          const ring = Math.floor(j / m);
+          const ang = j * 2.39996;
+          const rad = ring ? 3 + 3 * ring : 0;
+          ctx.beginPath();
+          ctx.arc(p.x + off.x + Math.cos(ang) * rad, p.y + off.y + Math.sin(ang) * rad, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+      ctx.globalAlpha = 1;
+    };
+    startForecast(r.animation, r.geojson, { title: "People on the path, this 5 minutes (walking or at the stalls)", legendExtra, extraDraw: drawStalls, extraReproject: projectStalls });
     const zoneLayer = L.layerGroup();
     zones.forEach((z) => {
-      const tip = `<strong>${esc(z.zone)}</strong><br>${z.tables} tables${Object.entries(z.categories || {})
+      const tip = `<strong>${esc(z.zone)}</strong><br>${z.tables} stalls${Object.entries(z.categories || {})
         .map(([c, n]) => `<br>${esc(c)}: ${n}`)
-        .join("")}<br>Chose it: ${z.chose_it.toLocaleString()}<br>Walked through: ${z.walked_through.toLocaleString()}`;
+        .join("")}<br>Chose it: ${z.chose_it.toLocaleString()}<br>Walked through: ${z.walked_through.toLocaleString()}<br>Stopped in passing: ${(z.stopped_in_passing || 0).toLocaleString()}`;
       L.geoJSON(z.paths, { style: { color: catColour(z.mostly), weight: 9, opacity: 0.45 } }).bindTooltip(tip, { sticky: true }).addTo(zoneLayer);
+      (z.stalls || []).forEach((c) => L.circleMarker([c[1], c[0]], { radius: 2, color: "#333", weight: 1, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(zoneLayer));
       if (z.centre) {
         L.marker([z.centre[1], z.centre[0]], { opacity: 0, interactive: false })
-          .bindTooltip(`${esc(z.zone)}${z.mostly ? `<br><span class="muted">${esc(z.mostly)}</span>` : ""}`, { permanent: true, direction: "center", className: "zone-label" })
+          .bindTooltip(`${esc(z.zone)} · ${z.tables} stalls${z.mostly ? `<br><span class="muted">${esc(z.mostly)}</span>` : ""}`, { permanent: true, direction: "center", className: "zone-label" })
           .addTo(zoneLayer);
       }
     });

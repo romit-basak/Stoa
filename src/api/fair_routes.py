@@ -18,6 +18,8 @@ Register it next to the agent routes in src/api/app.py:
 
 from __future__ import annotations
 
+import dataclasses
+import itertools
 import re
 from collections import defaultdict
 from collections.abc import Callable
@@ -46,8 +48,9 @@ BLIND = (
     "don't slow down or reroute when paths fill."
 )
 EXPOSURE = (
-    "'Walked through' counts attendees who crossed a zone's table paths without picking it: "
-    "visible impressions of its tables, not visits to any club."
+    "'Walked through' counts attendees who crossed a zone's table paths without picking it, "
+    "and 'stopped in passing' those of them who stopped at a stall: visible impressions of "
+    "its tables, not visits to any club."
 )
 
 
@@ -66,6 +69,16 @@ ORIGINS = (
 )
 
 
+def stalls_caveat(chance: float, minutes: list[float]) -> str:
+    lo, hi = (round(m * 60) for m in minutes)
+    return (
+        "Stall positions aren't published, so each zone's stalls stand evenly along its paths. "
+        f"At each stall, someone walking past who didn't pick the zone stops with a "
+        f"{chance:.0%} chance for {lo} to {hi} seconds, and people who picked a zone spend "
+        "their time there at its stalls. Both are assumptions."
+    )
+
+
 def categories_caveat(note: str | None) -> str:
     return note or (
         "Club categories are our grouping of the organisers' table list by club name, not the "
@@ -81,6 +94,9 @@ class FairBody(BaseModel):
         None, ge=1, description="Attendees; default from the config"
     )
     on_campus_share: float | None = Field(None, ge=0, le=1)
+    passer_stop_chance: float | None = Field(
+        None, ge=0, le=0.5, description="Chance a passer-by stops at each stall"
+    )
     seed: int | None = Field(None, ge=0, le=1000)
 
 
@@ -129,11 +145,20 @@ def segment_lines(s: Any) -> list[list[list[float]]]:
 
 def leg_line(segs: np.ndarray, lines: list[list[list[float]]]) -> list[list[float]]:
     """A leg's polyline in walking order: each segment flipped to join the last."""
+    return leg_line_spans(segs, lines)[0]
+
+
+def leg_line_spans(
+    segs: np.ndarray, lines: list[list[list[float]]]
+) -> tuple[list[list[float]], list[tuple[int, int, int]]]:
+    """The polyline and, per segment drawn, (its place in the leg, first vertex, last vertex)."""
     out: list[list[float]] = []
-    for i in segs:
+    spans: list[tuple[int, int, int]] = []
+    for k, i in enumerate(segs):
         c = lines[int(i)]
         if not c:
             continue
+        first = max(len(out) - 1, 0)
         if out:
             last = out[-1]
             d0 = (c[0][0] - last[0]) ** 2 + (c[0][1] - last[1]) ** 2
@@ -153,6 +178,46 @@ def leg_line(segs: np.ndarray, lines: list[list[list[float]]]) -> list[list[floa
                 ):
                     c = c[::-1]
             out.extend(c)
+        spans.append((k, first, len(out) - 1))
+    return out, spans
+
+
+def vertex_seconds(
+    line: list[list[float]], spans: list[tuple[int, int, int]], seg_seconds: np.ndarray
+) -> list[float]:
+    """Seconds from the leg's start at each vertex: each segment's time spread over its
+    vertices by distance, so a dot slows where people stop at stalls."""
+    xy = np.asarray(line, dtype=float)
+    xy[:, 0] *= np.cos(np.radians(xy[:, 1].mean()))
+    t = np.zeros(len(line))
+    clock = 0.0
+    for k, a, b in spans:
+        d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy[a : b + 1], axis=0).T))]
+        frac = d / d[-1] if d[-1] > 0 else np.linspace(0, 1, len(d))
+        t[a : b + 1] = clock + frac * seg_seconds[k]
+        clock += seg_seconds[k]
+    return np.round(t, 1).tolist()
+
+
+def stall_points(coords: list[list[list[float]]], n: int) -> list[list[float]]:
+    """n points spread evenly along a zone's table paths (where its stalls are assumed)."""
+    if n <= 0 or not coords:
+        return []
+    pieces = []
+    for c in coords:
+        xy = np.asarray(c, dtype=float)
+        pieces.extend(itertools.pairwise(xy))
+    scale = np.cos(np.radians(np.mean([p[0][1] for p in pieces])))
+    lens = np.array([np.hypot((b[0] - a[0]) * scale, b[1] - a[1]) for a, b in pieces])
+    cum = np.r_[0.0, np.cumsum(lens)]
+    out = []
+    for d in (np.arange(n) + 0.5) * cum[-1] / n:
+        j = min(int(np.searchsorted(cum, d, side="right")) - 1, len(pieces) - 1)
+        a, b = pieces[j]
+        f = (d - cum[j]) / lens[j] if lens[j] > 0 else 0.0
+        out.append(
+            [round(a[0] + (b[0] - a[0]) * f, 6), round(a[1] + (b[1] - a[1]) * f, 6)]
+        )
     return out
 
 
@@ -181,17 +246,22 @@ def summarise(
 
     # Who walked along each zone's table paths without having picked that zone.
     through: dict[str, set[int]] = defaultdict(set)
+    stopped: dict[str, set[int]] = defaultdict(set)
     picked: dict[int, set[str]] = defaultdict(set)
     routes: dict[tuple, dict[str, Any]] = {}
-    for att, frm, to, segs, t0 in record:
+    for att, frm, to, *_ in record:
         if frm is not None:
             picked[att].add(frm)
         if to is not None:
             picked[att].add(to)
-    for att, frm, to, segs, t0 in record:
-        for z in {zone_of[i] for i in segs if zone_of[i] is not None}:
-            if z not in picked[att]:
+    for att, frm, to, segs, t0, *rest in record:
+        extra = rest[0] if rest else np.zeros(len(segs))
+        for k, i in enumerate(segs):
+            z = zone_of[i]
+            if z is not None and z not in picked[att]:
                 through[z].add(att)
+                if extra[k] > 0:
+                    stopped[z].add(att)
         if not len(segs):
             continue
         key = tuple(int(i) for i in segs)
@@ -200,7 +270,13 @@ def summarise(
             phase = (
                 "arrival" if frm is None else ("departure" if to is None else "between")
             )
-            r = routes[key] = {"phase": phase, "starts": np.zeros(nb), "segs": segs}
+            r = routes[key] = {
+                "phase": phase,
+                "starts": np.zeros(nb),
+                "segs": segs,
+                "extra": np.zeros(len(segs)),
+            }
+        r["extra"] += extra
         b = int(t0 // block)
         if 0 <= b < nb:
             r["starts"][b] += 1
@@ -212,18 +288,22 @@ def summarise(
     ppd = max(1, round(shown / 6000))
     anim_routes = []
     for k, r in enumerate(kept):
-        line = leg_line(r["segs"], lines)
+        line, spans = leg_line_spans(r["segs"], lines)
         if len(line) < 2:
             continue
-        anim_routes.append(
-            {
-                "route_id": f"f{k}",
-                "phase": r["phase"],
-                "length_m": round(float(lengths[r["segs"]].sum()), 1),
-                "geometry": {"type": "LineString", "coordinates": line},
-                "starts": np.round(r["starts"], 3).tolist(),
-            }
-        )
+        route = {
+            "route_id": f"f{k}",
+            "phase": r["phase"],
+            "length_m": round(float(lengths[r["segs"]].sum()), 1),
+            "geometry": {"type": "LineString", "coordinates": line},
+            "starts": np.round(r["starts"], 3).tolist(),
+        }
+        n_walks = r["starts"].sum()
+        if n_walks and r["extra"].any():
+            # The average stop on each segment over everyone who walked this route.
+            secs = lengths[r["segs"]] / speed + r["extra"] / n_walks * 60.0
+            route["t"] = vertex_seconds(line, spans, secs)
+        anim_routes.append(route)
 
     # People on each path per block (walkers plus people at the tables), busiest paths only.
     present = result.present
@@ -246,12 +326,16 @@ def summarise(
     zp = result.zone_present.pivot(index="block", columns="zone", values="people")
     cats = categories or {}
     zones = []
+    at_stalls = {}
     for z, (pos, _share) in s.zone_share.items():
         tables = (cats.get(z) or {}).get("tables", {})
         top = max(tables, key=tables.get) if tables else None
         coords = [lines[i] for i in pos if len(lines[i]) > 1]
         pts = np.array([p for c in coords for p in c])
         peak_b = int(zp[z].to_numpy().argmax()) if z in zp else 0
+        stalls = stall_points(coords, int(s.zone_tables.get(z, 0)))
+        if z in zp:
+            at_stalls[z] = np.round(zp[z].reindex(range(nb), fill_value=0), 2).tolist()
         zones.append(
             {
                 "zone": z,
@@ -261,6 +345,8 @@ def summarise(
                 "path_m": round(float(lengths[pos].sum())),
                 "chose_it": int(chose.get(z, 0)),
                 "walked_through": len(through.get(z, ())),
+                "stopped_in_passing": len(stopped.get(z, ())),
+                "stalls": stalls,
                 "peak_at_tables": round(float(zp[z].max()) if z in zp else 0.0),
                 "peak_block": block_times[peak_b].isoformat() if nb else None,
                 "centre": np.round(pts.mean(axis=0), 6).tolist() if len(pts) else None,
@@ -280,6 +366,8 @@ def summarise(
             "routes_folded": len(folded),
             "walks_shown_share": round(shown / walks, 3) if walks else 1.0,
             "segments": segments,
+            # People at each zone's stalls per block: the attendees who picked it.
+            "at_stalls": at_stalls,
         },
         "geojson": {"type": "FeatureCollection", "features": features},
     }
@@ -317,11 +405,24 @@ def router(
         )
         seed = body.seed if body.seed is not None else int(live.get("seed", 1))
         s, lines = setup_for(body.event)
+        stalls_cfg = s.cfg["behaviour"].get("stalls")
+        stop_chance = None
+        if stalls_cfg:
+            stop_chance = (
+                body.passer_stop_chance
+                if body.passer_stop_chance is not None
+                else float(stalls_cfg["passer_stop_chance"])
+            )
+            behaviour = {
+                **s.cfg["behaviour"],
+                "stalls": {**stalls_cfg, "passer_stop_chance": stop_chance},
+            }
+            s = dataclasses.replace(s, cfg={**s.cfg, "behaviour": behaviour})
         record: list = []
         result = ce.run_once(s, crowd, share, live["t_split"], seed, record=record)
         chose: dict[str, int] = defaultdict(int)
         seen: set[tuple[int, str]] = set()
-        for att, frm, to, _segs, _t0 in record:
+        for att, frm, to, *_ in record:
             for z in (frm, to):
                 if z is not None and (att, z) not in seen:
                     seen.add((att, z))
@@ -358,6 +459,16 @@ def router(
                 else f"configs/{body.event}.yaml live.on_campus_share (an assumption)",
             },
         }
+        if stop_chance is not None:
+            sourced["passer_stop_chance"] = {
+                "value": stop_chance,
+                "source": "user_text"
+                if body.passer_stop_chance is not None
+                else "default",
+                "evidence": "entered on the page"
+                if body.passer_stop_chance is not None
+                else f"configs/{body.event}.yaml behaviour.stalls (an assumption)",
+            }
         crowd_caveat = (
             f"No attendance has been published for this fair; {crowd:,} is "
             + (
@@ -396,6 +507,11 @@ def router(
                 crowd_caveat,
                 BLIND,
                 TABLES,
+                *(
+                    [stalls_caveat(stop_chance, stalls_cfg["stop_minutes"])]
+                    if stop_chance is not None
+                    else []
+                ),
                 EXPOSURE,
                 categories_caveat(cfg.get("categories_note")),
                 ORIGINS,

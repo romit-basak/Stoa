@@ -43,9 +43,10 @@
       "label": "Fall Fest at Northeastern, Tue 8 Sep 2026",
       "form": {
         "crowd": 6000,
-        "on_campus_pct": 60
+        "on_campus_pct": 60,
+        "stop_pct": 5
       },
-      "note": "12:30 to 4:30 pm, 564 tables in 11 zones (Northeastern Global News and the organisers' table list). No attendance is published: 6,000 is an assumption between the first-year class and the students in university housing. 60% living on campus is an assumption too. Details in docs/case_studies/neu_boston.md."
+      "note": "12:30 to 4:30 pm, 564 tables in 11 zones (Northeastern Global News and the organisers' table list). No attendance is published: 6,000 is an assumption between the first-year class and the students in university housing. 60% living on campus and 5% of passers-by stopping at each stall are assumptions too. Details in docs/case_studies/neu_boston.md."
     }
   ]
 }

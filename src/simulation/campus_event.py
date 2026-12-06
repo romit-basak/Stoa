@@ -638,8 +638,8 @@ def run_once(
     to tail_minutes after the end.
 
     With `record`, every leg walked is appended to it as (attendee, from zone, to zone,
-    segment positions in walking order, start minute on the grid); a zone is None for the
-    attendee's origin."""
+    segment positions in walking order, start minute on the grid, minutes stopped at stalls
+    on each segment); a zone is None for the attendee's origin."""
     rng = np.random.default_rng(seed)
     b = s.cfg["behaviour"]
     speed, block = b["speed_mps"] * 60.0, float(b["block_minutes"])
@@ -658,7 +658,42 @@ def run_once(
     def leg(frm: Any, zone: str) -> Leg | None:
         return s.trees[(zone, int(rng.integers(draws)))].get(frm)
 
-    def walk(lg: Leg, t0: float, reverse: bool = False, tag: tuple = ()) -> float:
+    # Stops at stalls in passing (behaviour.stalls, opt-in): each zone's tables stand evenly
+    # along its table paths, and at each one an attendee walks past without having picked
+    # the zone, they stop with chance passer_stop_chance for stop_minutes.
+    stalls = b.get("stalls")
+    seg_tables = np.zeros(nseg)
+    seg_zone = s.segments["zone"].to_numpy()
+    if stalls:
+        for z, (pos, share) in s.zone_share.items():
+            seg_tables[pos] += s.zone_tables.get(z, 0) * share
+        p_stop = float(stalls["passer_stop_chance"])
+        lo_m, hi_m = (float(x) for x in stalls["stop_minutes"])
+
+    def stops(seg_i: np.ndarray, picked: set) -> np.ndarray:
+        """Minutes stopped on each segment of a leg (zeros without stalls)."""
+        extra = np.zeros(len(seg_i))
+        if not stalls or not len(seg_i):
+            return extra
+        tab = seg_tables[seg_i]
+        hit = np.flatnonzero(tab > 0)
+        if not len(hit):
+            return extra
+        ok = np.array([seg_zone[seg_i[k]] not in picked for k in hit], dtype=bool)
+        hit = hit[ok]
+        n_stops = rng.poisson(tab[hit] * p_stop)
+        for k, m in zip(hit, n_stops):
+            if m:
+                extra[k] = rng.uniform(lo_m, hi_m, size=m).sum()
+        return extra
+
+    def walk(
+        lg: Leg,
+        t0: float,
+        reverse: bool = False,
+        tag: tuple = (),
+        extra: np.ndarray | None = None,
+    ) -> float:
         seg_i, lens = (
             (lg.seg_idx[::-1], lg.lengths[::-1])
             if reverse
@@ -667,9 +702,11 @@ def run_once(
                 lg.lengths,
             )
         )
-        cum = np.concatenate([[0.0], np.cumsum(lens)]) / speed
+        if extra is None:
+            extra = np.zeros(len(seg_i))
+        cum = np.concatenate([[0.0], np.cumsum(lens / speed + extra)])
         if record is not None and tag:
-            record.append((*tag, seg_i, t0))
+            record.append((*tag, seg_i, t0, extra))
         seg_parts.append(seg_i)
         tin_parts.append(t0 + cum[:-1])
         tout_parts.append(t0 + cum[1:])
@@ -686,30 +723,42 @@ def run_once(
                 zone_occ[zone][bi] += hi - lo
             lo = hi
 
+    def walking_order(lg: Leg, reverse: bool) -> np.ndarray:
+        return lg.seg_idx[::-1] if reverse else lg.seg_idx
+
     lead = lead_minutes
     for i in range(n):
         zs, origin = a.zones[i], a.origin[i]
+        picked = set(zs)
         first = leg(origin, zs[0])
         if first is None:
             continue
         t_first = lead + a.arrive[i]
-        walk(first, t_first - first.length / speed, tag=(i, None, zs[0]))
+        x_first = stops(walking_order(first, False), picked)
+        walk(
+            first,
+            t_first - first.length / speed - x_first.sum(),
+            tag=(i, None, zs[0]),
+            extra=x_first,
+        )
         # Time between zones comes out of the dwell; the rest is split evenly.
         hops = [leg(s.zone_nodes[zs[j]], zs[j + 1]) for j in range(len(zs) - 1)]
         hops = [
             h if h is not None else Leg(np.array([], int), np.array([])) for h in hops
         ]
-        walking = sum(h.length for h in hops) / speed
+        x_hops = [stops(walking_order(h, False), picked) for h in hops]
+        walking = sum(h.length / speed + x.sum() for h, x in zip(hops, x_hops))
         stay = max(lead + a.leave[i] - t_first - walking, 0.0) / len(zs)
         t = t_first
         for j, z in enumerate(zs):
             dwell(z, t, t + stay)
             t += stay
             if j < len(hops):
-                t = walk(hops[j], t, tag=(i, z, zs[j + 1]))
+                t = walk(hops[j], t, tag=(i, z, zs[j + 1]), extra=x_hops[j])
         back = leg(origin, zs[-1])
         if back is not None:
-            t_end = walk(back, t, reverse=True, tag=(i, zs[-1], None))
+            x_back = stops(walking_order(back, True), picked)
+            t_end = walk(back, t, reverse=True, tag=(i, zs[-1], None), extra=x_back)
             if origin in station_of and a.kind[i] == "t":
                 returns.append((station_of[origin], t_end - lead))
     if seg_parts:

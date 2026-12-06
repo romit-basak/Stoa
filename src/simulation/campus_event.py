@@ -51,6 +51,7 @@ import numpy as np
 import pandas as pd
 import yaml
 from scipy.spatial import cKDTree
+from shapely.geometry import Point
 
 from src.analysis.site_day import osm_geometry
 from src.features.common import site_settings
@@ -58,6 +59,9 @@ from src.ingest.common import REPO_ROOT
 from src.simulation import walkers
 
 log = logging.getLogger("stoa.simulation.campus_event")
+
+# The root that finishers leave from (origins.finish), kept apart from the zones.
+FINISH = "@finish"
 
 # Walkable segments tables can stand on, before a zone's own additions.
 TABLE_HIGHWAYS = {"footway", "path", "pedestrian", "cycleway"}
@@ -107,6 +111,16 @@ def table_paths(edges: gpd.GeoDataFrame, allow: Iterable[str] = ()) -> pd.Series
     return hw & ~fw & ~indoor & ~steps
 
 
+def sidewalk_paths(edges: gpd.GeoDataFrame) -> pd.Series:
+    """Where spectators stand: footways (sidewalks included), paths and pedestrian ways, not
+    roads, crossings, steps or indoor corridors."""
+    hw = edges["highway"].isin(TABLE_HIGHWAYS)
+    fw = edges["footway"].isin({"crossing", "traffic_island", "indoor"})
+    indoor = edges["is_indoor"].fillna(False).astype(bool)
+    steps = edges["is_steps"].fillna(False).astype(bool)
+    return hw & ~fw & ~indoor & ~steps
+
+
 def zone_area(edges: gpd.GeoDataFrame, site: str, spec: dict[str, Any]):
     """The area a zone's tables stand in (site CRS)."""
     if "geometry" in spec:  # a saved area (load_zone_areas)
@@ -146,9 +160,12 @@ def zone_segments(
     out: dict[str, list[str]] = {}
     by_road = near_roads(edges, road_clearance_m)
     for name, spec in zones.items():
-        ok = table_paths(edges, spec.get("allow_highway", ()))
-        if "way_name" not in spec:
-            ok &= ~by_road
+        if spec.get("paths") == "sidewalks":
+            ok = sidewalk_paths(edges)
+        else:
+            ok = table_paths(edges, spec.get("allow_highway", ()))
+            if "way_name" not in spec:
+                ok &= ~by_road
         area = zone_area(edges, site, spec)
         hit = edges[ok & edges.intersects(area)]
         segs = [s for s in hit["segment_id"] if s not in taken]
@@ -209,6 +226,72 @@ def load_network(site: str, clip: list[float] | None = None) -> Network:
         node_xy.setdefault(u, coords[0])
         node_xy.setdefault(v, coords[-1])
     return Network(walkers.build_graph(edges), edges, node_xy)
+
+
+def network_from_edges(edges: gpd.GeoDataFrame) -> Network:
+    """A Network over these edges, keeping their largest connected piece."""
+    g = nx.Graph()
+    g.add_edges_from(zip(edges["u"], edges["v"]))
+    biggest = max(nx.connected_components(g), key=len)
+    edges = edges[edges["u"].isin(biggest) & edges["v"].isin(biggest)]
+    edges = edges.reset_index(drop=True)
+    node_xy: dict[Any, tuple[float, float]] = {}
+    for u, v, geom in edges[["u", "v", "geometry"]].itertuples(index=False):
+        coords = list(geom.coords)
+        node_xy.setdefault(u, coords[0])
+        node_xy.setdefault(v, coords[-1])
+    return Network(walkers.build_graph(edges), edges, node_xy)
+
+
+def course_line(cfg: dict[str, Any], crs: Any):
+    """The closed course (`closed_course.file`, GeoJSON in WGS84, features with part
+    "course") as one geometry in the site CRS, or None without a closed course."""
+    cc = cfg.get("closed_course")
+    if not cc:
+        return None
+    g = gpd.read_file(REPO_ROOT / cc["file"])
+    g = g[g["part"] == "course"] if "part" in g else g
+    return g.to_crs(crs).geometry.union_all()
+
+
+def close_course(net: Network, cfg: dict[str, Any], crs: Any) -> Network:
+    """The network with the closed course as a barrier.
+
+    Every edge within `closed_course.buffer_m` of the course line is removed (the carriageway,
+    its crossings and the ends of side streets), except edges on another level (bridges and
+    tunnels, so an overpass still crosses) and edges within `crossing_radius_m` of a listed
+    crossing point, where people can still cross. Sidewalks further out stay. Keeps the
+    largest connected piece, so a crossing list that cuts one side off shows up as lost edges.
+    """
+    cc = cfg["closed_course"]
+    line = course_line(cfg, crs)
+    zone = line.buffer(float(cc.get("buffer_m", 6.0)))
+    edges = net.edges
+    hit = edges.intersects(zone)
+    level = pd.Series(False, index=edges.index)
+    for col in ("bridge", "tunnel"):
+        if col in edges:
+            level |= edges[col].notna() & ~edges[col].isin(["no", ""])
+    if "layer" in edges:
+        level |= edges["layer"].fillna("0").astype(str).ne("0")
+    keep_cross = pd.Series(False, index=edges.index)
+    pts = [Point(to_site_xy(c, crs)) for c in cc.get("crossings", [])]
+    if pts:
+        near = gpd.GeoSeries(pts, crs=crs).buffer(
+            float(cc.get("crossing_radius_m", 25.0))
+        )
+        keep_cross = edges.intersects(near.union_all())
+    drop = hit & ~level & ~keep_cross
+    out = network_from_edges(edges[~drop])
+    log.info(
+        "closed course: %d edges removed, %d kept at crossings or on other levels, "
+        "%d of %d edges left in the largest piece",
+        int(drop.sum()),
+        int((hit & ~drop).sum()),
+        len(out.edges),
+        int((~drop).sum()),
+    )
+    return out
 
 
 def zone_nodes(net: Network, zsegs: dict[str, list[str]]) -> dict[str, Any]:
@@ -407,6 +490,7 @@ class Setup:
     zone_dist: dict[tuple[str, Any], float]  # (zone, node) -> shortest length
     start: pd.Timestamp
     end: pd.Timestamp
+    finish_node: Any = None  # the finishers' meeting point (origins.finish), if any
 
 
 def gated_weights(entries: pd.DataFrame, cfg_stations: dict[str, Any]) -> dict:
@@ -455,6 +539,8 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
     for name, area in load_zone_areas(cfg, crs).items():
         if name in zones:
             zones[name] = {**zones[name], "geometry": area}
+    if cfg.get("closed_course"):
+        net = close_course(net, cfg, crs)
     zsegs = zone_segments(net.edges, site, zones, cfg.get("road_clearance_m", 0.0))
     seg = net.edges[["segment_id", "length_m", "is_indoor", "highway"]]
     seg = seg.drop_duplicates("segment_id").reset_index(drop=True)
@@ -472,10 +558,20 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
         zone_share[z] = (pos, lens / lens.sum())
     znodes = zone_nodes(net, zsegs)
     ocfg = cfg["origins"]
-    st_xy = station_points(site, ocfg, crs)
+    closed = set(ocfg.get("stations_closed", []))
+    open_cfg = {
+        **ocfg,
+        "stations": {k: v for k, v in ocfg["stations"].items() if k not in closed},
+    }
+    st_xy = station_points(site, open_cfg, crs)
     stations = {k: net.snap(v) for k, v in st_xy.items()}
-    halls = residence_halls(site, ocfg, crs)
-    halls["node"] = [net.snap((x, y)) for x, y in zip(halls["x"], halls["y"])]
+    if "campus_box" in ocfg:
+        halls = residence_halls(site, ocfg, crs)
+        halls["node"] = [net.snap((x, y)) for x, y in zip(halls["x"], halls["y"])]
+    else:  # no residence halls: everyone comes by T or on foot
+        halls = pd.DataFrame(
+            columns=["key", "name", "x", "y", "area_m2", "beds", "node"]
+        )
     centre = net.snap(to_site_xy(ocfg["campus_centre"], crs))
     ring = ring_nodes(net, centre, ocfg["walk_ring_m"])
     entries_path = REPO_ROOT / "data" / "raw" / "mbta_gated" / "gated_entries.parquet"
@@ -492,12 +588,18 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
     targets = (
         set(halls["node"]) | set(stations.values()) | set(ring) | set(znodes.values())
     )
+    roots = dict(znodes)
+    fin = ocfg.get("finish")
+    if fin:
+        # Finishers leave from the meeting point: a root like a zone, never visited as one.
+        roots[FINISH] = net.snap(to_site_xy(fin["meeting_point"], crs))
+        targets.add(roots[FINISH])
     b = cfg["behaviour"]
     trees = route_trees(
-        net, znodes, targets, b["route_draws"], b["route_noise"], seed, seg_pos
+        net, roots, targets, b["route_draws"], b["route_noise"], seed, seg_pos
     )
     zone_dist = {}
-    for z, root in znodes.items():
+    for z, root in roots.items():
         d = nx.single_source_dijkstra_path_length(net.graph, root, weight="length_m")
         for t in targets:
             if t in d:
@@ -510,7 +612,7 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
         segments=seg,
         zone_nodes=znodes,
         zone_share=zone_share,
-        zone_tables={z: int(v["tables"]) for z, v in cfg["tables"]["zones"].items()},
+        zone_tables=zone_weights(cfg, zone_share, seg),
         stations=stations,
         station_weights=weights,
         halls=halls,
@@ -519,7 +621,34 @@ def build_setup(cfg: dict[str, Any], alternative: str | None, seed: int) -> Setu
         zone_dist=zone_dist,
         start=day + pd.Timedelta(ev["start"] + ":00"),
         end=day + pd.Timedelta(ev["end"] + ":00"),
+        finish_node=roots.get(FINISH),
     )
+
+
+def zone_weights(
+    cfg: dict[str, Any], zone_share: dict[str, Any], seg: pd.DataFrame
+) -> dict[str, int]:
+    """How attendees pick zones: tables per zone, or with `zone_weights: path_length` the
+    metres of path in each zone (spectators line the course wherever there is room)."""
+    if cfg.get("zone_weights") == "path_length":
+        lens = seg["length_m"].to_numpy()
+        return {
+            z: max(1, round(float(lens[pos].sum())))
+            for z, (pos, _) in zone_share.items()
+        }
+    return {z: int(v["tables"]) for z, v in cfg["tables"]["zones"].items()}
+
+
+def station_probs(s: Setup, place: str, names: list[str]) -> np.ndarray | None:
+    """Chances of each open station for someone at `place` (a zone or the finish), under
+    `origins.station_choice`: 1 / (1 + d / decay_m) over stations within radius_m along the
+    network, as the forecast's transit access does. None when nothing is in reach."""
+    sc = s.cfg["origins"]["station_choice"]
+    d = np.array([s.zone_dist.get((place, s.stations[k]), np.inf) for k in names])
+    w = np.where(
+        d <= float(sc["radius_m"]), 1.0 / (1.0 + d / float(sc["decay_m"])), 0.0
+    )
+    return w / w.sum() if w.sum() > 0 else None
 
 
 @dataclass
@@ -539,8 +668,16 @@ def draw_attendees(
     n_campus = round(n * on_campus)
     n_t = round((n - n_campus) * g["t_share_of_rest"])
     n_walk = n - n_campus - n_t
-    beds = s.halls["beds"].to_numpy()
-    hi = rng.choice(len(s.halls), n_campus, p=beds / beds.sum())
+    if s.halls.empty:
+        n_campus = 0
+        n_t = round(n * g["t_share_of_rest"])
+        n_walk = n - n_t
+    beds = s.halls["beds"].to_numpy(dtype=float)
+    hi = (
+        rng.choice(len(s.halls), n_campus, p=beds / beds.sum())
+        if n_campus
+        else np.array([], dtype=int)
+    )
     w = s.station_weights[t_split]
     names = list(s.stations)
     si = rng.choice(len(names), n_t, p=np.array([w[k] for k in names]))
@@ -566,10 +703,23 @@ def draw_attendees(
     tables = np.array([s.zone_tables[z] for z in s.zone_tables], dtype=float)
     znames = list(s.zone_tables)
     ks = rng.choice(b["zones_visited"], size=n)
+    by_distance = "station_choice" in s.cfg.get("origins", {})
     zones = []
     for i in range(n):
         pick = rng.choice(len(znames), ks[i], replace=False, p=tables / tables.sum())
-        zones.append(order_zones([znames[j] for j in pick], origin[i], s))
+        chosen = [znames[j] for j in pick]
+        if by_distance and kind[i] == "t":
+            # Arrive at a station near the zones picked, by the distance rule.
+            near = min(
+                chosen,
+                key=lambda z: min(
+                    s.zone_dist.get((z, s.stations[k]), np.inf) for k in names
+                ),
+            )
+            p = station_probs(s, near, names)
+            k = names[int(rng.choice(len(names), p=p))] if p is not None else names[0]
+            origin[i], origin_name[i] = s.stations[k], k
+        zones.append(order_zones(chosen, origin[i], s))
     return Attendees(kind, origin, origin_name, arrive, leave, zones)
 
 
@@ -619,7 +769,9 @@ class RunResult:
     present: np.ndarray  # mean people present per segment and block
     passes: np.ndarray
     zone_present: pd.DataFrame  # block, zone, people
-    station_returns: pd.DataFrame  # station, minute reached (from the grid start)
+    station_returns: (
+        pd.DataFrame
+    )  # station, minute reached (from the event's start), kind
     attendees: int
     by_kind: dict[str, int]
 
@@ -726,6 +878,35 @@ def run_once(
     def walking_order(lg: Leg, reverse: bool) -> np.ndarray:
         return lg.seg_idx[::-1] if reverse else lg.seg_idx
 
+    by_distance = "station_choice" in s.cfg.get("origins", {})
+    st_names = list(s.stations)
+
+    def walk_finishers(fin: dict[str, Any], first_id: int, lead: float) -> None:
+        """Finishers from the meeting point: those taking the T walk to a station near it by
+        the distance rule, the rest out to the walk-in ring. They appear at the meeting point
+        at their wave start plus their finishing time plus the recovery walk (assumptions)."""
+        total = int(fin["total"])
+        t0_grid = s.start - pd.Timedelta(minutes=lead)
+        w0, w1 = (pd.Timestamp(f"{s.start.date()} {x}") for x in fin["wave_starts"])
+        span_w = (w1 - w0).total_seconds() / 60
+        start = (w0 - t0_grid).total_seconds() / 60 + rng.uniform(0, span_w, size=total)
+        h = fin["finish_hours"]
+        hours = np.clip(rng.normal(h["mean"], h["sd"], size=total), h["min"], h["max"])
+        appear = start + hours * 60 + rng.uniform(*fin["recovery_minutes"], size=total)
+        by_t = rng.random(total) < float(fin["t_share"])
+        p = station_probs(s, FINISH, st_names)
+        for j in range(total):
+            if by_t[j] and p is not None:
+                dest = s.stations[st_names[int(rng.choice(len(st_names), p=p))]]
+            else:
+                dest = s.ring[int(rng.integers(len(s.ring)))]
+            lg = leg(dest, FINISH)
+            if lg is None:
+                continue
+            t_end = walk(lg, appear[j], reverse=True, tag=(first_id + j, FINISH, None))
+            if dest in station_of and by_t[j]:
+                returns.append((station_of[dest], t_end - lead, "finisher"))
+
     lead = lead_minutes
     for i in range(n):
         zs, origin = a.zones[i], a.origin[i]
@@ -755,12 +936,21 @@ def run_once(
             t += stay
             if j < len(hops):
                 t = walk(hops[j], t, tag=(i, z, zs[j + 1]), extra=x_hops[j])
-        back = leg(origin, zs[-1])
+        home = origin
+        if by_distance and a.kind[i] == "t":
+            # Leave by a station near the last zone, by the distance rule.
+            p = station_probs(s, zs[-1], st_names)
+            if p is not None:
+                home = s.stations[st_names[int(rng.choice(len(st_names), p=p))]]
+        back = leg(home, zs[-1])
         if back is not None:
             x_back = stops(walking_order(back, True), picked)
             t_end = walk(back, t, reverse=True, tag=(i, zs[-1], None), extra=x_back)
-            if origin in station_of and a.kind[i] == "t":
-                returns.append((station_of[origin], t_end - lead))
+            if home in station_of and a.kind[i] == "t":
+                returns.append((station_of[home], t_end - lead, "attendee"))
+    fin = s.cfg.get("origins", {}).get("finish")
+    if fin and s.finish_node is not None:
+        walk_finishers(fin, n, lead)
     if seg_parts:
         add_traversals(
             occ,
@@ -783,7 +973,7 @@ def run_once(
         present=occ / block,
         passes=passes,
         zone_present=zone_present,
-        station_returns=pd.DataFrame(returns, columns=["station", "minute"]),
+        station_returns=pd.DataFrame(returns, columns=["station", "minute", "kind"]),
         attendees=n,
         by_kind={k: int((a.kind == k).sum()) for k in ("campus", "t", "walk")},
     )

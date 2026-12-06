@@ -222,6 +222,15 @@ Attendees start from residence halls, T stations and the streets about 1 km out,
 - **`figures`**: attendees, people at the tables at the busiest moment, its time, and the zone count.
 - **`caveats`**: planning guidance only (rule 7); the assumed attendance; the blind-walker behaviour; table placement inside zones; the stall stops and their chance; "walked through" as visible impressions, not visits (rule 8); the category grouping; origins; no counts to check against.
 
+Further fields, used by events that aren't campus fairs (Boston has `boston_marathon_2026_boston`, the [marathon case study](../case_studies/boston_marathon_2026.md)):
+- **`stations`**: people entering each station per 30 minutes (`slot_minutes`, `slots`, and per station `total`, `by_kind` with `attendee` and `finisher`, `per_slot`), from the walkers who leave by T. Closed stations (`origins.stations_closed`) get nobody.
+- **`course`**: the closed course and the finish as GeoJSON, for a config with `closed_course`. The course is a barrier: walking edges within `buffer_m` of it are removed except at listed `crossings` and on bridges.
+- **`words`**: the labels the page uses for this event (people, zones, "chose", "walked through"), from `live.words`.
+- **`zones[].spots`**: where people in the zone are drawn, its stalls or else points every 6 m along its paths; `zones[].tables` is null when zones are weighted by path length (`zone_weights: path_length`).
+- **`caveats`**: a config with its own `caveats` list (a race) uses it instead of the fair's, followed by the user's numbers and the no-counts line.
+
+Configs can also set `origins.station_choice` (people use stations near the zones they arrive at and leave from, 1 / (1 + d / decay_m) within radius_m), leave out residence halls (no `campus_box`), and add `origins.finish`, a second stream leaving a meeting point at times from an assumed finish curve.
+
 Refusals: 404 for a gone session or a name that isn't a live fair, 422 for a bad name, another site's fair or a crowd above `live.max_crowd`.
 
 ## Chokepoint microsimulation

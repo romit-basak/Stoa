@@ -1856,6 +1856,10 @@
   };
   const catColour = (c) => CATEGORY_COLOURS[c] || "#777777";
   const STALL_DOT = "#6a3d9a";
+  const COURSE = "#c2185b";
+
+  const FAIR_HINT =
+    "No attendance is published: the number is an assumption you can change. Walkers go in blind, picking zones by how many tables they have, and spend their time there at the stalls. Someone walking past a stall in a zone they didn't pick stops for about a minute with the chance above.";
 
   function showFair(p) {
     S.fairPreset = p;
@@ -1865,10 +1869,18 @@
     const f = p.form || {};
     $("fairTitle").textContent = p.label;
     $("fairMeta").textContent = p.note || "";
+    // Only the inputs the preset lists (a race has no "living on campus").
+    const inputs = p.inputs || ["crowd", "on_campus", "stop"];
+    $("fairCrowdRow").hidden = !inputs.includes("crowd");
+    $("fairShareRow").hidden = !inputs.includes("on_campus");
+    $("fairStopRow").hidden = !inputs.includes("stop");
+    $("fairCrowdLabel").textContent = p.crowd_label || "Attendees";
+    $("fairHint").textContent = p.hint || FAIR_HINT;
+    $("fairRun").textContent = p.run_label || "Run fair walkers";
     $("fairCrowd").value = f.crowd ?? "";
     $("fairShare").value = f.on_campus_pct ?? "";
     $("fairStop").value = f.stop_pct ?? "";
-    $("evPresetNote").textContent = "Check the numbers, then Run fair walkers.";
+    $("evPresetNote").textContent = `Check the numbers, then ${p.run_label || "Run fair walkers"}.`;
   }
 
   $("fairBack").addEventListener("click", () => {
@@ -1882,8 +1894,8 @@
     if (!p) return;
     const crowdEl = $("fairCrowd");
     const shareEl = $("fairShare");
-    const crowd = crowdEl.value.trim();
-    const share = shareEl.value.trim();
+    const crowd = $("fairCrowdRow").hidden ? "" : crowdEl.value.trim();
+    const share = $("fairShareRow").hidden ? "" : shareEl.value.trim();
     if (crowd && !(Number(crowd) >= 1)) {
       msg("evPresetNote", "Attendees must be a whole number above 0.", "error");
       return;
@@ -1892,7 +1904,7 @@
       msg("evPresetNote", "Living on campus is a percentage from 0 to 100.", "error");
       return;
     }
-    const stop = $("fairStop").value.trim();
+    const stop = $("fairStopRow").hidden ? "" : $("fairStop").value.trim();
     if (stop && !(Number(stop) >= 0 && Number(stop) <= 50)) {
       msg("evPresetNote", "Passers-by stopping is a percentage from 0 to 50.", "error");
       return;
@@ -1902,7 +1914,7 @@
     if (share) body.on_campus_share = Number(share) / 100;
     if (stop) body.passer_stop_chance = Number(stop) / 100;
     $("fairRun").disabled = true;
-    openResults("Running the fair's walkers");
+    openResults(p.kind === "fair" && p.run_label ? `${p.run_label}: running` : "Running the fair's walkers");
     $("guidanceLine").hidden = false;
     $("compareBox").hidden = true;
     $("chokeBox").hidden = true;
@@ -1919,12 +1931,19 @@
 
   function showFairResult(r) {
     const fig = Object.fromEntries((r.figures || []).map((f) => [f.key, f]));
+    const words = r.words || {};
     const zones = r.zones || [];
     const top = zones[0];
+    const hasStalls = zones.some((z) => (z.stalls || []).length);
+    const hasTables = zones.some((z) => z.tables !== null && z.tables !== undefined);
+    const peak = fig.in_zones_peak || fig.at_tables_peak || {};
     const lines = [
-      `${esc(r.date)}, ${esc(r.start)} to ${esc(r.end)}: ${esc((fig.attendees || {}).text || "")} attendees (${esc(SOURCE_LABEL[(r.inputs.crowd || {}).source] || "")}), ${esc((fig.at_tables_peak || {}).text || "")} at the tables at the busiest moment (${esc((fig.peak_time || {}).text || "")}).`,
+      `${esc(r.date)}, ${esc(r.start)} to ${esc(r.end)}: ${esc((fig.attendees || {}).text || "")} ${esc(words.people || "attendees")} (${esc(SOURCE_LABEL[(r.inputs.crowd || {}).source] || "")}), ${esc(peak.text || "")} ${esc(words.in_zones || "at the tables")} at the busiest moment (${esc((fig.peak_time || {}).text || "")}).`,
     ];
-    if (top) {
+    const st = (r.stations && r.stations.stations) || [];
+    if (st.length && !hasStalls) {
+      lines.push(`Leaving by T: ${st.map((x) => `${esc(x.station)} ${x.total.toLocaleString()}`).join(", ")}.`);
+    } else if (top) {
       lines.push(
         `<strong>${esc(top.zone)}</strong>${top.mostly ? ` (mostly ${esc(top.mostly.toLowerCase())})` : ""} gets the most people who didn't pick it: ${top.walked_through.toLocaleString()} walked along its tables on the way somewhere else${top.stopped_in_passing ? `, and ${top.stopped_in_passing.toLocaleString()} of them stopped at a stall` : ""}, against ${top.chose_it.toLocaleString()} who chose it.`,
       );
@@ -1933,21 +1952,39 @@
     const rows = zones
       .map(
         (z) =>
-          `<tr><td><span class="swatch" style="background:${catColour(z.mostly)}"></span>${esc(z.zone)}<div class="muted">${esc(z.mostly || "")}</div></td><td class="num">${z.tables}</td><td class="num">${z.chose_it.toLocaleString()}</td><td class="num">${z.walked_through.toLocaleString()}</td><td class="num">${(z.stopped_in_passing || 0).toLocaleString()}</td></tr>`,
+          `<tr><td><span class="swatch" style="background:${catColour(z.mostly)}"></span>${esc(z.zone)}<div class="muted">${esc(z.mostly || "")}</div></td>${hasTables ? `<td class="num">${z.tables}</td>` : ""}<td class="num">${z.chose_it.toLocaleString()}</td><td class="num">${z.walked_through.toLocaleString()}</td>${hasStalls ? `<td class="num">${(z.stopped_in_passing || 0).toLocaleString()}</td>` : ""}</tr>`,
       )
       .join("");
-    $("resultFigures").innerHTML = `<h3>Zones, by people who walked through without picking them</h3>
-      <table class="fig-table"><tr><td></td><td class="num">stalls</td><td class="num">chose it</td><td class="num">walked through</td><td class="num">stopped in passing</td></tr>${rows}</table>
-      <p class="hint">"Walked through" means seeing a zone's tables in passing, and "stopped in passing" stopping at one of its stalls without having picked the zone: visible impressions, not visits to any club. Club categories are our grouping of the organisers' table list.</p>`;
+    const slots = ((r.stations && r.stations.slots) || []).map((t) => t.slice(11, 16));
+    const stationRows = st
+      .map((x) => {
+        const k = x.per_slot.indexOf(Math.max(...x.per_slot));
+        const kinds = Object.entries(x.by_kind || {})
+          .map(([kk, n]) => `${n.toLocaleString()} ${kk === "finisher" ? "runners" : "spectators"}`)
+          .join(", ");
+        return `<tr><td>${esc(x.station)}<div class="muted">${esc(kinds)}</div></td><td class="num">${x.total.toLocaleString()}</td><td class="num">${esc(slots[k] || "")}</td></tr>`;
+      })
+      .join("");
+    $("resultFigures").innerHTML = `<h3>${esc(words.zones_title || "Zones, by people who walked through without picking them")}</h3>
+      <table class="fig-table"><tr><td></td>${hasTables ? '<td class="num">stalls</td>' : ""}<td class="num">${esc(words.chose || "chose it")}</td><td class="num">${esc(words.through || "walked through")}</td>${hasStalls ? '<td class="num">stopped in passing</td>' : ""}</tr>${rows}</table>
+      ${hasStalls ? `<p class="hint">"Walked through" means seeing a zone's tables in passing, and "stopped in passing" stopping at one of its stalls without having picked the zone: visible impressions, not visits to any club. Club categories are our grouping of the organisers' table list.</p>` : ""}
+      ${stationRows && !hasStalls ? `<h3>Leaving by T</h3><table class="fig-table"><tr><td></td><td class="num">people</td><td class="num">busiest half hour</td></tr>${stationRows}</table>` : ""}`;
     setCaveats("bundle", r.caveats);
     setCaveats("anim", []);
     const cats = [...new Set(zones.map((z) => z.mostly).filter(Boolean))];
-    const legendExtra = `<div><span class="dot" style="background:${STALL_DOT}"></span>at a stall (same scale)</div><div><span class="stall-mark"></span>stall, spread evenly (positions aren't published)</div><div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>`;
+    const legendExtra =
+      (hasStalls
+        ? `<div><span class="dot" style="background:${STALL_DOT}"></span>at a stall (same scale)</div><div><span class="stall-mark"></span>stall, spread evenly (positions aren't published)</div>`
+        : `<div><span class="dot" style="background:${STALL_DOT}"></span>${esc(words.in_zones || "in a zone")} (same scale)</div>`) +
+      (cats.length ? `<div class="cat-legend"><strong>Zones, by their most common clubs</strong>${cats.map((c) => `<div><span class="swatch" style="background:${catColour(c)}"></span>${esc(c)}</div>`).join("")}</div>` : "") +
+      (r.course ? `<div><span class="swatch" style="background:${COURSE}"></span>closed course (crossable only at marked points)</div>` : "");
     // People at each zone's stalls: dots placed on its stall spots, as many as that 5 minutes holds.
     const atStalls = (r.animation && r.animation.at_stalls) || {};
     const ppd = (r.animation && r.animation.people_per_dot) || 1;
-    const stallZones = zones.filter((z) => (z.stalls || []).length && atStalls[z.zone]).map((z) => ({ z, pts: null }));
-    const projectStalls = () => stallZones.forEach((x) => (x.pts = x.z.stalls.map((c) => map.latLngToLayerPoint([c[1], c[0]]))));
+    // Stalls where there are some, else the zone's standing spots (a race's spectators).
+    const spotsOf = (z) => ((z.stalls || []).length ? z.stalls : z.spots || []);
+    const stallZones = zones.filter((z) => spotsOf(z).length && atStalls[z.zone]).map((z) => ({ z, pts: null }));
+    const projectStalls = () => stallZones.forEach((x) => (x.pts = spotsOf(x.z).map((c) => map.latLngToLayerPoint([c[1], c[0]]))));
     projectStalls();
     const drawStalls = (ctx, off, block) => {
       ctx.fillStyle = STALL_DOT;
@@ -1967,20 +2004,34 @@
       });
       ctx.globalAlpha = 1;
     };
-    startForecast(r.animation, r.geojson, { title: "People on the path, this 5 minutes (walking or at the stalls)", legendExtra, extraDraw: drawStalls, extraReproject: projectStalls });
+    const title = hasStalls ? "People on the path, this 5 minutes (walking or at the stalls)" : `People on the path, this 5 minutes (walking or ${words.in_zones || "in a zone"})`;
+    startForecast(r.animation, r.geojson, { title, legendExtra, extraDraw: drawStalls, extraReproject: projectStalls });
     const zoneLayer = L.layerGroup();
     zones.forEach((z) => {
-      const tip = `<strong>${esc(z.zone)}</strong><br>${z.tables} stalls${Object.entries(z.categories || {})
+      const tip = `<strong>${esc(z.zone)}</strong>${hasStalls ? `<br>${z.tables} stalls` : ""}${Object.entries(z.categories || {})
         .map(([c, n]) => `<br>${esc(c)}: ${n}`)
-        .join("")}<br>Chose it: ${z.chose_it.toLocaleString()}<br>Walked through: ${z.walked_through.toLocaleString()}<br>Stopped in passing: ${(z.stopped_in_passing || 0).toLocaleString()}`;
+        .join("")}<br>${esc(words.chose || "chose it")}: ${z.chose_it.toLocaleString()}<br>${esc(words.through || "walked through")}: ${z.walked_through.toLocaleString()}${hasStalls ? `<br>Stopped in passing: ${(z.stopped_in_passing || 0).toLocaleString()}` : ""}`;
       L.geoJSON(z.paths, { style: { color: catColour(z.mostly), weight: 9, opacity: 0.45 } }).bindTooltip(tip, { sticky: true }).addTo(zoneLayer);
       (z.stalls || []).forEach((c) => L.circleMarker([c[1], c[0]], { radius: 2, color: "#333", weight: 1, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(zoneLayer));
       if (z.centre) {
         L.marker([z.centre[1], z.centre[0]], { opacity: 0, interactive: false })
-          .bindTooltip(`${esc(z.zone)} · ${z.tables} stalls${z.mostly ? `<br><span class="muted">${esc(z.mostly)}</span>` : ""}`, { permanent: true, direction: "center", className: "zone-label" })
+          .bindTooltip(`${esc(z.zone)}${hasStalls ? ` · ${z.tables} stalls` : ""}${z.mostly ? `<br><span class="muted">${esc(z.mostly)}</span>` : ""}`, { permanent: true, direction: "center", className: "zone-label" })
           .addTo(zoneLayer);
       }
     });
+    if (r.course) {
+      L.geoJSON(r.course, {
+        filter: (f) => (f.properties || {}).part === "course",
+        style: { color: COURSE, weight: 5, opacity: 0.8, dashArray: "8 6" },
+        interactive: false,
+      }).addTo(zoneLayer);
+      (r.course.features || [])
+        .filter((f) => (f.properties || {}).part === "finish")
+        .forEach((f) => {
+          const c = f.geometry.coordinates;
+          L.circleMarker([c[1], c[0]], { radius: 6, color: "#111", weight: 2, fillColor: "#fff", fillOpacity: 1 }).bindTooltip("Finish", { permanent: true, direction: "top", className: "zone-label" }).addTo(zoneLayer);
+        });
+    }
     resultLayer.addLayer(zoneLayer);
     const all = zones.filter((z) => z.centre).map((z) => [z.centre[1], z.centre[0]]);
     if (all.length) map.fitBounds(L.latLngBounds(all).pad(0.25));

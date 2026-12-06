@@ -235,3 +235,123 @@ def test_a_zero_stop_chance_changes_nothing():
     zero = ce.run_once(with_stalls(setup(), 0.0), 300, 0.6, "even", seed=7)
     np.testing.assert_allclose(plain.present, zero.present)
     np.testing.assert_allclose(plain.passes, zero.passes)
+
+
+def race_setup(finish_total: int = 0) -> ce.Setup:
+    """The synthetic campus as a race: no halls, two stations chosen by distance, and an
+    optional finishers' meeting point at node 0."""
+    import dataclasses
+
+    s = setup()
+    net = grid_network()
+    pos = {sid: i for i, sid in enumerate(s.segments["segment_id"])}
+    roots = {**s.zone_nodes, ce.FINISH: 0}
+    targets = {"home", 15, 3, 12, 6, 10, 0}
+    trees = ce.route_trees(net, roots, targets, 3, 0.6, 7, pos)
+    dist = {
+        (z, t): trees[(z, 0)][t].length
+        for z in roots
+        for t in targets
+        if t in trees[(z, 0)]
+    }
+    origins = {"station_choice": {"decay_m": 100, "radius_m": 1000}}
+    if finish_total:
+        origins["finish"] = {
+            "total": finish_total,
+            "wave_starts": ["12:30", "13:00"],
+            "finish_hours": {"mean": 0.5, "sd": 0.1, "min": 0.2, "max": 1.0},
+            "recovery_minutes": [5, 10],
+            "meeting_point": [0, 0],
+            "t_share": 1.0,
+        }
+    return dataclasses.replace(
+        s,
+        cfg={**s.cfg, "origins": origins},
+        halls=s.halls.iloc[0:0],
+        stations={"North": 15, "South": 12},
+        station_weights={"even": {"North": 0.5, "South": 0.5}},
+        trees=trees,
+        zone_dist=dist,
+        finish_node=0 if finish_total else None,
+    )
+
+
+def test_without_halls_everyone_comes_by_t_or_on_foot():
+    s = race_setup()
+    a = ce.draw_attendees(s, 400, 0.6, "even", np.random.default_rng(8))
+    assert set(a.kind) == {"t", "walk"} and (a.kind == "t").sum() == 200
+
+
+def test_t_riders_arrive_and_leave_by_the_stations_near_their_zones():
+    s = race_setup()
+    r = ce.run_once(s, 600, 0.0, "even", seed=9)
+    sr = r.station_returns
+    assert len(sr) == 300 and set(sr["kind"]) == {"attendee"}
+    assert set(sr["station"]) <= {"North", "South"}
+
+
+def test_finishers_leave_the_meeting_point_by_station():
+    s = race_setup(finish_total=250)
+    rec: list = []
+    r = ce.run_once(s, 100, 0.0, "even", seed=10, record=rec)
+    fin = r.station_returns[r.station_returns["kind"] == "finisher"]
+    assert len(fin) == 250
+    legs = [x for x in rec if x[1] == ce.FINISH]
+    assert len(legs) == 250 and all(x[2] is None for x in legs)
+
+
+def test_the_course_is_a_barrier_except_at_crossings(tmp_path):
+    import json
+
+    from shapely.geometry import LineString
+
+    net = grid_network()
+    # The course runs across the grid between rows 1 and 2 (y = 75 m); one crossing at x = 100.
+    line = gpd.GeoSeries([LineString([(-40, 75), (190, 75)])], crs=26919).to_crs(4326)
+    cross = gpd.GeoSeries(gpd.points_from_xy([100], [75]), crs=26919).to_crs(4326)
+    path = tmp_path / "course.geojson"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"part": "course"},
+                        "geometry": json.loads(line.to_json())["features"][0][
+                            "geometry"
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    cfg = {
+        "closed_course": {
+            "file": str(path),
+            "buffer_m": 5,
+            "crossing_radius_m": 10,
+            "crossings": [[cross.x.iloc[0], cross.y.iloc[0]]],
+        }
+    }
+    out = ce.close_course(net, cfg, 26919)
+    crossing = out.edges[out.edges.intersects(line.to_crs(26919).iloc[0])]
+    assert list(crossing["segment_id"]) == ["s6-10"]  # the vertical edge at x = 100
+    assert len(out.edges) == len(net.edges) - 3
+    cfg["closed_course"]["crossings"] = []
+    alone = ce.close_course(net, cfg, 26919)
+    assert len(alone.edges) < len(out.edges) - 3  # one side is cut off
+
+
+def test_the_boston_marathon_config_is_consistent():
+    import json
+
+    cfg = ce.load_event_config("boston_marathon_2026_boston")
+    o = cfg["origins"]
+    assert set(o["stations_closed"]) <= set(o["stations"])
+    assert o["finish"]["total"] == 29033 and 0 <= o["finish"]["t_share"] <= 1
+    areas = json.loads((ce.REPO_ROOT / cfg["zone_areas"]).read_text())
+    assert {f["properties"]["zone"] for f in areas["features"]} == set(cfg["zones"])
+    course = json.loads((ce.REPO_ROOT / cfg["closed_course"]["file"]).read_text())
+    assert {f["properties"]["part"] for f in course["features"]} == {"course", "finish"}
+    assert cfg["caveats"][0].startswith("Planning guidance only")

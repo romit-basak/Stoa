@@ -1,0 +1,17 @@
+# Replay script for /explore?replay=boston-marathon-2026, the case study in
+# docs/case_studies/boston_marathon_2026.md: the finish of the Boston Marathon on Monday 20
+# April 2026 on the live Boston API, run through POST /fair with the config's defaults
+# (configs/boston_marathon_2026_boston.yaml: 23,000 spectators, the B.A.A.'s 29,033 finishers,
+# the closed course and its assumed crossings, Copley closed). Record it after the deploy that
+# carries the config.
+label: Boston Marathon finish, 20 Apr 2026
+site: boston
+steps:
+  - GET /site
+  - GET /model
+  - {method: POST, path: /agent/sessions, body: {site: boston}}
+  - GET /agent/sessions/{session}/scenario
+  - GET /map/segments?bbox=-71.0950,42.3455,-71.0740,42.3525
+  - method: POST
+    path: /agent/sessions/{session}/fair
+    body: {event: boston_marathon_2026_boston, crowd: 23000}

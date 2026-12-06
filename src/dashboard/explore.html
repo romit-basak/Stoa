@@ -113,11 +113,11 @@
             <h3 id="fairTitle">Campus fair</h3>
             <div id="fairMeta" class="hint"></div>
             <div class="grid2">
-              <label>Attendees <input id="fairCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>
-              <label>Living on campus (%) <input id="fairShare" type="number" min="0" max="100" step="1" inputmode="numeric" /></label>
-              <label>Passers-by stopping at a stall (%) <input id="fairStop" type="number" min="0" max="50" step="1" inputmode="numeric" /></label>
+              <label id="fairCrowdRow"><span id="fairCrowdLabel">Attendees</span> <input id="fairCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>
+              <label id="fairShareRow">Living on campus (%) <input id="fairShare" type="number" min="0" max="100" step="1" inputmode="numeric" /></label>
+              <label id="fairStopRow">Passers-by stopping at a stall (%) <input id="fairStop" type="number" min="0" max="50" step="1" inputmode="numeric" /></label>
             </div>
-            <p class="hint">No attendance is published: the number is an assumption you can change. Walkers go in blind, picking zones by how many tables they have, and spend their time there at the stalls. Someone walking past a stall in a zone they didn't pick stops for about a minute with the chance above.</p>
+            <p id="fairHint" class="hint"></p>
             <div class="row">
               <button id="fairRun" class="btn primary">Run fair walkers</button>
               <button id="fairBack" class="btn small">Back to a custom event</button>

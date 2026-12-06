@@ -1,0 +1,148 @@
+# The finish of the Boston Marathon, Monday 20 April 2026, run live from the Explore page
+# (POST /fair, src/api/fair_routes.py) on the Boston site with the zone walkers of
+# src/simulation/campus_event.py. Write-up and checks: docs/case_studies/boston_marathon_2026.md.
+# Spectators come to watch along the last 1.2 miles, and finishers leave the finish area. The
+# course is a barrier that can be crossed only at listed points. Facts carry their source;
+# everything else is an assumption and is labelled as one. Planning guidance, never a
+# crowd-safety or capacity assessment (CLAUDE.md core rule 7).
+site: boston
+name: boston_marathon_2026
+case_study: docs/case_studies/boston_marathon_2026.md
+
+event:
+  # 130th Boston Marathon, Patriots' Day, Monday 20 April 2026
+  # (https://en.wikipedia.org/wiki/2026_Boston_Marathon). The window runs from the elite finish
+  # to the last finishers; spectators can't stay past `end`.
+  date: "2026-04-20"
+  start: "10:00"
+  end: "17:00"
+  source: https://www.wmur.com/article/130th-boston-marathon-race-start-times-schedule/71006707
+
+# The walking graph: Boston's, cut to the Back Bay and Kenmore with room for the walk-in ring.
+network_clip: [-71.108, 42.338, -71.062, 42.358]
+
+# The course's last miles as a barrier (src/simulation/campus_event.py close_course).
+# configs/boston_marathon_2026_course.geojson is Beacon St from the clip edge to Kenmore Square,
+# the inbound (southern) carriageway of Commonwealth Ave, Hereford St, and Boylston St from
+# Hereford St to Berkeley St (the finish and the runners' recovery corridor), from the OSM road
+# edges (ops/case_studies/marathon_course.py rebuilds it). Only the inbound side of Commonwealth Ave is closed: the Boston Police race-day
+# notice posts "Commonwealth Ave, inbound side from Beacon/Kenmore to 80' east of Hereford St"
+# (https://police.boston.gov/2026/04/17/traffic-advisory-for-boston-marathon-patriots-day-activities-2026/).
+# Everything within buffer_m of the line is removed, except edges on another level and edges
+# near a crossing. No source lists where people may cross on race day, so the crossings below
+# are assumptions: the Massachusetts Ave overpass (a real bridge over the Commonwealth Ave
+# underpass), and assumed controlled crossings at major cross streets about every 300 to 500 m,
+# with none between Exeter St and Berkeley St (the finish and recovery area).
+closed_course:
+  file: configs/boston_marathon_2026_course.geojson
+  buffer_m: 6
+  crossing_radius_m: 25
+  crossings:
+    - [-71.101853, 42.347536]   # Beacon St at Maitland St (assumed)
+    - [-71.09682, 42.348959]    # Kenmore Square at Brookline Ave (assumed)
+    - [-71.094974, 42.348808]   # Commonwealth Ave at Kenmore St (assumed)
+    - [-71.088524, 42.348907]   # Massachusetts Ave overpass (a bridge)
+    - [-71.085655, 42.34875]    # Hereford St at Newbury St (assumed)
+    - [-71.083749, 42.348373]   # Boylston St at Gloucester St (assumed)
+    - [-71.080775, 42.34917]    # Boylston St at Ring Road, Prudential Center (assumed)
+
+# Spectator areas (configs/boston_marathon_2026_zones.geojson): the course's sidewalks in each
+# stretch. People pick an area by how much sidewalk it has (`zone_weights: path_length`).
+zone_areas: configs/boston_marathon_2026_zones.geojson
+zone_weights: path_length
+zones:
+  Kenmore Square: {paths: sidewalks}
+  "Comm Ave, mile 25": {paths: sidewalks}
+  Hereford turn: {paths: sidewalks}
+  Boylston St: {paths: sidewalks}
+  Finish area: {paths: sidewalks}
+
+origins:
+  # Station access points: the mapped entrance nearest the course's middle, within
+  # exit_radius_m. Copley is closed on race day: it recorded 29 gated entries on 20 April 2026
+  # against 7,795 on Monday 13 April (MBTA Gated Station Entries, CC0).
+  stations:
+    Kenmore: {osm: node/69496958}
+    Hynes: {osm: node/7846627501}
+    Prudential: {osm: node/13906039247}
+    Back Bay: {osm: relation/20313627}
+    Copley: {osm: node/13821643652}
+    Arlington: {osm: node/13879289322}
+    Boylston: {osm: node/69504517}
+  stations_closed: [Copley]
+  exit_radius_m: 150
+  # Which station people use: 1 / (1 + d / decay_m) over open stations within radius_m along
+  # the network, near the area they arrive at and near the area they leave from (the
+  # forecast's transit rule, configs/simulation.yaml forecast.distance_decay_m). An
+  # assumption: people also pick stations by line, and nobody queues.
+  station_choice: {decay_m: 400, radius_m: 1500}
+  # Spectators not on the T walk in from the streets about 1 to 1.3 km out (an assumption).
+  campus_centre: [-71.0855, 42.349]
+  walk_ring_m: [1000, 1300]
+  # Finishers. 29,033 runners finished (B.A.A. statistics, 2026:
+  # https://registration.baa.org/2026/cf/Public/iframe_Statistics.htm); only that total is
+  # used, never individual results. Waves started from 10:00, and every athlete had to cross
+  # the start by 11:30 (WMUR, B.A.A. schedule). Finishers reach the Family Meeting Area on
+  # Stuart St between Berkeley and Clarendon Sts (B.A.A. Info for Athletes; boston.com), the
+  # point below. Assumptions: finishing times normal with mean 3.75 h and sd 0.6 h, cut to
+  # 2 to 6.5 h (no distribution is published); 20 to 45 minutes from the finish line through
+  # the recovery area to the meeting area; half leave by T, the rest walk out.
+  finish:
+    total: 29033
+    wave_starts: ["10:00", "11:30"]
+    finish_hours: {mean: 3.75, sd: 0.6, min: 2.0, max: 6.5}
+    recovery_minutes: [20, 45]
+    meeting_point: [-71.073828, 42.349091]
+    t_share: 0.5
+
+grid:
+  attendance: [23000]
+  on_campus_share: [0.0]
+  # Spectators coming by T (an assumption); the rest walk in.
+  t_share_of_rest: 0.5
+  t_split: [even]
+  seeds: [1, 2, 3]
+
+behaviour:
+  # Spectators arrive between 10:00 and 14:00, most around noon, and watch for 1 to 3 hours;
+  # some move once (assumptions).
+  dwell_minutes: [60, 180]
+  arrival_shape: [2.0, 2.0]
+  arrival_window_minutes: 240
+  zones_visited: [1, 2]
+  speed_mps: 1.2
+  route_draws: 6
+  route_noise: 0.6
+  block_minutes: 5
+
+hotspots:
+  top_n: 25
+  robust_share: 0.9
+  min_length_m: 10
+
+# The live run's defaults. Spectators along the last 1.2 miles: Meet Boston puts the whole
+# course at about 500,000 ("according to estimates by police and public safety officials",
+# https://www.meetboston.com/events/festivals-and-annual-events/boston-marathon/history/).
+# Spread evenly over 26.2 miles, 1.2 miles holds about 23,000; the finish is likely denser, so
+# this is a floor-like assumption the presenter can change.
+live:
+  crowd: 23000
+  max_crowd: 200000
+  on_campus_share: 0.0
+  t_split: even
+  seed: 1
+  max_routes: 1500
+  words:
+    people: "spectators"
+    in_zones: "watching along the course"
+    zones_title: "Spectator areas, by people who walked through without watching there"
+    chose: "watched here"
+    through: "walked through"
+
+caveats:
+  - "Planning guidance only: simulated spectators and runners at a race finish, never a crowd-safety or capacity assessment. Walkers don't slow down, queue at stations or reroute when paths fill."
+  - "Validated in Melbourne. Here the walkers are built from published facts and labelled assumptions, not measured counts."
+  - "The course is a modelled barrier: crossing points other than the Massachusetts Ave overpass are assumptions, since none are published."
+  - "Spectators: about 23,000 along the last 1.2 miles by default (500,000 for the whole course spread evenly), half by T, arriving 10:00 to 14:00 and watching 1 to 3 hours. All assumptions."
+  - "Finishers: the B.A.A.'s 29,033 finishers, with an assumed spread of finishing times and recovery walk, half leaving by T. Station choice follows distance only."
+  - "Copley station was closed on race day, so nobody is sent there."

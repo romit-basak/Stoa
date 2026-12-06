@@ -29,6 +29,7 @@ EXPLORE_ROUTES = {
     "/explore.html": ("explore.html", "text/html; charset=utf-8"),
     "/explore.js": ("explore.js", "text/javascript; charset=utf-8"),
     "/explore.css": ("explore.css", "text/css; charset=utf-8"),
+    "/explore_presets.json": ("explore_presets.json", "application/json; charset=utf-8"),
 }
 
 WAITING_HTML = """<!DOCTYPE html>

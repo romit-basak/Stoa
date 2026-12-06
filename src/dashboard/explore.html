@@ -102,6 +102,13 @@
           <button id="dayRun" class="btn primary">Run this day</button>
         </div>
         <div id="tabEvent" class="tab-body" hidden>
+          <div id="evPresetBox" class="subsec" hidden>
+            <div class="row">
+              <select id="evPreset" aria-label="Past event"></select>
+              <button id="evPresetFill" class="btn small">Fill in</button>
+            </div>
+            <div id="evPresetNote" class="hint"></div>
+          </div>
           <label>Name (optional) <input id="evName" type="text" /></label>
           <div class="grid2">
             <label>Guests <input id="evCrowd" type="number" min="1" step="1" inputmode="numeric" /></label>

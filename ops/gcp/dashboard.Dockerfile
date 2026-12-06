@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir google-cloud-storage>=2.18
 
 COPY src/__init__.py src/__init__.py
 COPY src/dashboard/__init__.py src/dashboard/serve.py src/dashboard/
-COPY src/dashboard/explore.html src/dashboard/explore.js src/dashboard/explore.css src/dashboard/
+COPY src/dashboard/explore.html src/dashboard/explore.js src/dashboard/explore.css src/dashboard/explore_presets.json src/dashboard/
 
 ENV PORT=8080
 ENV STOA_DASHBOARD_GCS=gs://stoa-dvc-data/dashboard

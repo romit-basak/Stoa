@@ -49,10 +49,16 @@ EXPOSURE = (
     "'Walked through' counts attendees who crossed a zone's table paths without picking it: "
     "visible impressions of its tables, not visits to any club."
 )
-UNCHECKED = (
-    "Nothing here is checked against counts: there are none on campus. The walkers are built "
-    "from published facts and labelled assumptions (docs/case_studies/neu_boston.md)."
-)
+
+
+def unchecked_caveat(case_study: str | None) -> str:
+    where = f" ({case_study})" if case_study else ""
+    return (
+        "Nothing here is checked against counts: there are none on campus. The walkers are "
+        f"built from published facts and labelled assumptions{where}."
+    )
+
+
 ORIGINS = (
     "Attendees start from residence halls (weighted by beds: 2012 figures where published, "
     "footprint area otherwise), T stations (shares from gated entries) and the streets about "
@@ -70,7 +76,7 @@ def categories_caveat(note: str | None) -> str:
 class FairBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    event: str = Field(description="A fair config's name, e.g. fall_fest_2026_boston")
+    event: str = Field(description="A fair config's name under configs/")
     crowd: int | None = Field(
         None, ge=1, description="Attendees; default from the config"
     )
@@ -393,7 +399,7 @@ def router(
                 EXPOSURE,
                 categories_caveat(cfg.get("categories_note")),
                 ORIGINS,
-                UNCHECKED,
+                unchecked_caveat(cfg.get("case_study")),
             ],
         }
 

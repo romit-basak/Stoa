@@ -9,6 +9,8 @@ site: boston
 # The NEU site's extent with a small margin, [west, south, east, north].
 network_clip: [-71.104, 42.324, -71.071, 42.351]
 zone_areas: configs/fall_fest_2026_zones.geojson
+# Where the facts and assumptions are written up; the response's caveats point here.
+case_study: docs/case_studies/neu_boston.md
 origins:
   # The gated split of the NEU case study (docs/case_studies/neu_boston.md, "Assumptions"):
   # MBTA gated entries (CC0) on September-October weekdays, 12:00 to 18:00; Symphony from

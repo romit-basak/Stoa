@@ -1762,13 +1762,16 @@
 
   async function runChokepoint(pt) {
     const box = $("chokeStatus");
+    const minutes = Number($("chokeMinutes").value) || 5;
+    // Measured on Cloud Run at a busy station: about 90 s for 5 minutes, 165 s for 15.
+    const expect = minutes <= 5 ? "about 1.5 minutes" : "up to 3 minutes";
     const started = Date.now();
     const timer = setInterval(() => {
-      box.innerHTML = `<div class="msg notice">Simulating the 15 busiest minutes at that spot. This can take about 2 minutes (${Math.round((Date.now() - started) / 1000)} s so far).</div>`;
+      box.innerHTML = `<div class="msg notice">Simulating the ${minutes} busiest minutes at that spot. This can take ${expect} (${Math.round((Date.now() - started) / 1000)} s so far).</div>`;
     }, 1000);
-    box.innerHTML = '<div class="msg notice">Simulating the 15 busiest minutes at that spot.</div>';
+    box.innerHTML = `<div class="msg notice">Simulating the ${minutes} busiest minutes at that spot.</div>`;
     try {
-      const r = await sess("POST", `/bundles/${encodeURIComponent(S.forecast.bundle_id)}/chokepoint`, { point: pt, radius_m: 150, minutes: 15 });
+      const r = await sess("POST", `/bundles/${encodeURIComponent(S.forecast.bundle_id)}/chokepoint`, { point: pt, radius_m: 150, minutes });
       clearInterval(timer);
       showMicrosim(r);
     } catch (e) {

@@ -102,7 +102,7 @@ def test_the_response_has_the_contract_shape():
     assert "Jülich" in b["caveats"][1]
     assert "3 m either side" in b["caveats"][2]
     assert len(b["caveats"]) == 3
-    assert calls[0][1] == 150
+    assert calls[0][1] == cr.chokepoint_settings()["timeout_s"]
     assert calls[0][0]["model"] == {"speed_mps": 1.3}
 
 

@@ -22,7 +22,7 @@ The Explore map can run JuPedSim at one point a planner picks on an event foreca
    - each agent follows waypoints along its route and leaves at the route's end;
    - positions are kept every 0.5 s;
    - crossings of the counting line, either way, are counted per 5-minute block from the tracks.
-6. Service (`src/simulation/chokepoint_service.py`): `POST /run` and `GET /health` over the standard library's HTTP server, one run at a time. The site API calls it at `STOA_MICROSIM_URL` with a 150 s timeout and converts the tracks to WGS84.
+6. Service (`src/simulation/chokepoint_service.py`): `POST /run` and `GET /health` over the standard library's HTTP server, one run at a time. The site API calls it at `STOA_MICROSIM_URL` with a 280 s timeout (`chokepoint.timeout_s`), short of the service's own 300 s and converts the tracks to WGS84.
 
 Two changes to `microsim.simulate` serve this; the Melbourne runs behave as before:
 - it can record tracks (`tracks=`), and routes with no counting line aren't counted;
@@ -47,7 +47,14 @@ JuPedSim 1.4.2 on an Apple M4, 15 simulated minutes, wall time of `chokepoint_ru
 | NEU, 40 sampled routes to one node, real buildings (5,818 m²) | 1,500 | 233 | 3.1 s | 8.9 MB |
 | NEU, same | 2,000 (400 left out) | 363 | 4.8 s | 12.9 MB |
 
-Cloud Run's vCPUs are slower than an M4, but even a 5 to 10 times slowdown keeps runs well inside the 150 s timeout.
+Cloud Run (2 vCPU, 4 GiB) is much slower than the M4 once the area is crowded. Measured through the live Boston API on 5 Dec 2026, at Kenmore station after a Red Sox game (radius 150 m), with request time including the area build and the response:
+
+| Window | Agents | Most at once | Request time |
+|---|---|---|---|
+| 5 minutes | 1,960 | 1,336 | 89 s |
+| 15 minutes | 2,000 (capped) | unknown (the API gave up) | about 165 s |
+
+The 15-minute run passed the API's old 150 s timeout, so the timeout is now 280 s and the Explore page asks for 5 minutes unless the user picks 10 or 15.
 
 ## Caveats the response carries
 

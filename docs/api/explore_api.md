@@ -217,7 +217,7 @@ The bundle must be a forecast bundle. The site API:
 2. takes the busiest `minutes` of walkers on those routes;
 3. sends both to the microsimulation service.
 
-It answers within about 2 minutes:
+At a busy spot on Cloud Run it answers in about 90 s for 5 minutes and up to about 3 minutes for 15:
 
 ```json
 {

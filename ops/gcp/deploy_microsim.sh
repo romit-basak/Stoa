@@ -10,7 +10,7 @@
 #
 # The image is x86 only (JuPedSim has no Linux ARM wheel). The service runs 2 vCPU and 4 GiB,
 # --concurrency 1 (the service refuses a second run on one instance with 503, so each run gets
-# its own instance), min 0 and max 2 instances, and a 300 s timeout (the API waits 150 s).
+# its own instance), min 0 and max 2 instances, and a 300 s timeout (the API waits 280 s).
 # After the deploy, smoke_microsim.sh checks /health and a tiny run; if that fails, traffic
 # goes back to the revision that served before.
 #

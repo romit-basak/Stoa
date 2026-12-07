@@ -390,6 +390,36 @@ def test_cloud_build_and_prebuilt_image_skip_local_docker(tmp_path):
     assert "--image reg/stoa-api:some-tag" in e.calls
 
 
+def _path_without_docker(d: Deploy) -> str:
+    """The test's PATH with every docker removed: links to each other command found on it."""
+    keep = d.tmp / "nodocker"
+    keep.mkdir()
+    for folder in d.env["PATH"].split(os.pathsep):
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            src = os.path.join(folder, name)
+            if (
+                name != "docker"
+                and not (keep / name).exists()
+                and os.access(src, os.X_OK)
+            ):
+                (keep / name).symlink_to(src)
+    return str(keep)
+
+
+def test_a_machine_without_docker_can_plan_and_cloud_build(tmp_path):
+    d = _same(tmp_path)
+    d.env["PATH"] = _path_without_docker(d)
+    r = d.run("--force", "--cloud-build")
+    assert r.returncode == 0, r.stderr
+    assert "builds submit" in d.calls
+    assert d.run("--plan").returncode == 0
+    # A local build still says plainly that docker is missing.
+    r = d.run("--force")
+    assert r.returncode != 0 and "docker isn't installed" in r.stderr
+
+
 # --- The deploy lock (deploy_lock.sh): one deploy or rollback at a time, from any machine.
 
 

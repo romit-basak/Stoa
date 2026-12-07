@@ -166,7 +166,7 @@ GOOGLE_APPLICATION_CREDENTIALS=$PWD/.secrets/stoa-airflow-dvc.json \
 Automatic after a publish. By hand, either **Actions → Deploy prediction API → Run workflow** (optionally a release name, or *force* to redeploy the same one), or run the same script the workflow runs from any machine:
 
 ```bash
-# A fresh machine needs only: git, the gcloud CLI, Docker (running), python3 and curl.
+# A fresh machine needs only: git, the gcloud CLI, python3 and curl, plus Docker (running) for a local build. With --cloud-build, Docker isn't needed.
 # Google Cloud Shell has all of them.
 git clone https://github.com/romit-basak/Stoa.git && cd Stoa
 gcloud auth login                      # an account with the roles in step 1

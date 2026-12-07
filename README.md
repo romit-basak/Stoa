@@ -56,6 +56,27 @@ Numbers in the first column are the sections of the model development guidelines
 | 7.6 Rollback | `registry.py`: a retrain worse than the champion is never promoted, and `--rollback` restores earlier versions. See [Registry, promotion and rollback](#registry-promotion-and-rollback) |
 | 8.1 Docker | `Dockerfile` and `docker-compose.yaml`: both DAGs and the MLflow server run in containers. See [Running it](#running-it) |
 
+### Deployment
+
+Numbers in the first column are the sections of the model deployment guidelines. The full write-up is [docs/api/deployment.md](docs/api/deployment.md).
+
+| Course requirement | Where to look |
+|---|---|
+| 2, 3.1 Cloud deployment and the service used | Google Cloud Platform, **Cloud Run** (project `stoa-511822`, `us-east1`): the prediction API `stoa-api` is a container with the model release baked in. Why Cloud Run, and the service's settings: [docs/api/deployment.md](docs/api/deployment.md#why-cloud-run-and-why-bake-the-model-in) |
+| 3.2 Deployment automation: pull the latest model, deploy or update it, log the status | `ops/gcp/deploy_api.sh`. It pulls the release that `stoa_train` published from the MLflow registry's champions (`src/serving/publish.py`, `gs://stoa-dvc-data/serving/melbourne/CURRENT`), builds `ops/gcp/api.Dockerfile` (locally or on Cloud Build), deploys a revision with no traffic, smoke-tests it (`ops/gcp/smoke_api.sh`), moves traffic, checks the live URL and rolls back on failure. Each run writes a summary and emails the team |
+| 3.3 Connection to the repository (CI/CD) | `.github/workflows/deploy-api.yml`: runs the same script when `stoa_train` publishes a new champion, on a push to main that changes the API's code or image, every 6 hours as a fallback, and by hand. `.github/workflows/train.yml` starts training on the VM when model code changes. See [How a new model reaches production](docs/api/deployment.md#how-a-new-model-reaches-production) |
+| 3.4 Replication steps: set up, deploy, verify | [Deploying it on a fresh machine](#deploying-it-on-a-fresh-machine) below, and [Replicating the deployment](docs/api/deployment.md#replicating-the-deployment) for the one-time project setup and rollback |
+| 5.1 Monitoring for model decay | `check_decay` in `stoa_pipeline` (`src/models/flow/monitor.py`): every Monday it scores each champion on the holdout sensors over the latest 28 days against its training-time score. [docs/models/monitoring.md](docs/models/monitoring.md) |
+| 5.2 Detecting data shift | `drift_decision` (`src/pipeline/drift_trigger.py`): a population stability index for each monitored input and for the counts, the latest 28 days against the same weeks in earlier years; plus prediction drift from the API's logged summaries. [docs/pipeline/drift_retrain.md](docs/pipeline/drift_retrain.md) |
+| 5.3 Thresholds for retraining | Decay: more than 20% above the training-time error on two weekly checks in a row (`monitor` in `configs/models.yaml`). Drift: PSI above 0.25 in the counts (`drift_monitor` in `configs/validation.yaml`). Input drift alone only alerts |
+| 5.4 Automated retraining and redeployment | `request_retrain` (`src/models/flow/retrain_trigger.py`) starts `stoa_train`, which retrains on the latest versioned data, runs the gates, and promotes the new model only if it beats the champion; otherwise the champion keeps serving. A promotion publishes a release, and `deploy-api.yml` deploys it |
+| 5.5 Notifications | Emails when retraining is triggered and why, when training ends, when a new model is deployed (old and new versions) and when a deploy fails. [Notifications](docs/api/deployment.md#notifications) |
+| 6.1 Deployment scripts | `ops/gcp/deploy_api.sh`, `rollback_api.sh`, `smoke_api.sh`, `deploy_lock.sh`; the other services' scripts are in `ops/gcp/` ([Explore services](docs/api/deployment.md#explore-services)) |
+| 6.4 Environment configuration | `ops/gcp/api.Dockerfile` and `ops/gcp/api-requirements.txt` (the API image); `Dockerfile` and `docker-compose.yaml` (Airflow, MLflow and the pipelines) |
+| 6.5 Logs and monitoring | JSON logs to Cloud Logging with a summary of every prediction (`src/api/prediction_log.py`); Cloud Monitoring uptime check, alert policies and log-based metrics set up by `ops/gcp/monitoring_setup.sh` (`ops/gcp/monitoring/`). [Logs and monitoring](docs/api/deployment.md#logs-and-monitoring) |
+| 7 Video | The deployment from a fresh Debian container, recorded with the steps below: **link to be added** |
+| Rollback, tested | `ops/gcp/rollback_api.sh`; a staged test on 4 December 2026 showed a bad candidate never taking traffic, and one that failed live rolled back in 19 s ([Staged bad-canary test](docs/api/deployment.md#staged-bad-canary-test-4-december-2026)) |
+
 ## Quickstart
 
 Give Docker at least 8 GB of memory (Docker Desktop → Settings → Resources). You don't need any credentials: every input comes from public sources, so the first run downloads and builds everything itself.
@@ -652,6 +673,42 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 
 `src/api/` serves the registered model over HTTP (FastAPI) with CORS restricted via `STOA_CORS_ORIGINS` (defaulting to the live `stoa-dashboard` origin and local dev dashboard). `POST /predict` takes segments and local hours and returns the predicted pedestrians per hour with an 80% range; `GET /health` and `GET /model` report service readiness, model version, timezone, and map center; and `GET /locations` lists searchable valid `segment_id`s (prioritizing sensor segments). The dashboard's map layers and the planning agent's sessions are under `/map/...` and `/agent/...` ([docs/api/agent_api.md](docs/api/agent_api.md)). The model's 163 inputs are built from the segment and hour with the training code itself, and `tests/api/test_parity.py` checks on 3,000 real training rows that every column matches what training built. Weather is Open-Meteo's forecast instead of the archive, the one known difference. Details, the example request and how to run it locally: [docs/api/serving.md](docs/api/serving.md). It is deployed on Cloud Run: `stoa_train` publishes each new champion as a release in the bucket, and `.github/workflows/deploy-api.yml` builds an image with it baked in, smoke-tests the new revision before moving traffic to it, and rolls back on failure ([docs/api/deployment.md](docs/api/deployment.md)). Cloud Monitoring watches it (deployment guidelines 5.1, 5.2 and 6.5): an uptime check on `/health`, email alerts when it fails or when 5xx responses pass 5% of requests, log-based metrics on a summary the API logs with every prediction, and a daily prediction-drift check that alerts without retraining. `ops/gcp/monitoring_setup.sh` sets it up ([docs/api/deployment.md](docs/api/deployment.md#logs-and-monitoring)).
 
+### Deploying it on a fresh machine
+
+The deployment needs only git, Python 3, curl and the Google Cloud CLI, plus Docker for a local image build. It needs no project Python packages, data or model files: the script downloads the published release. The one-time project setup (APIs, service accounts, the image registry) is done once by the project owner and is listed in [docs/api/deployment.md](docs/api/deployment.md#1-one-time-setup-project-owner). On a clean Debian or Ubuntu machine:
+
+```bash
+# 1. Install the dependencies
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl gnupg git python3
+curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+  | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+  > /etc/apt/sources.list.d/google-cloud-sdk.list
+apt-get update && apt-get install -y google-cloud-cli
+
+# 2. Get the code and log in (an account with Editor on stoa-511822)
+git clone https://github.com/romit-basak/Stoa.git && cd Stoa
+gcloud auth login --no-launch-browser
+gcloud config set project stoa-511822
+
+# 3. Deploy
+ops/gcp/deploy_api.sh --plan                 # what would be deployed; changes nothing
+ops/gcp/deploy_api.sh --force --cloud-build  # build on Cloud Build, canary, then move traffic
+
+# 4. Verify
+URL=$(gcloud run services describe stoa-api --region us-east1 --format='value(status.url)')
+ops/gcp/smoke_api.sh "$URL"                  # health, release, a prediction from each model
+curl -s "$URL/model"                         # release, commit, model versions, training metrics
+SEG=$(curl -s "$URL/model" | python3 -c 'import json,sys; print(json.load(sys.stdin)["example_segment_id"])')
+curl -s "$URL/predict" -H 'content-type: application/json' \
+  -d "{\"variant\":\"rich\",\"segment_ids\":[\"$SEG\"],\"hours\":[\"2026-12-10T08:00\",\"2026-12-10T17:00\"]}"
+```
+
+`hours` are Melbourne clock times within the weather forecast (the past 92 days to about 16 days ahead), so pick a date in that window. `$URL/docs` has the interactive API docs. A deploy takes about 10 minutes, mostly the build. The script takes a lock so two deploys never overlap, and if the new revision fails its checks, the old one keeps serving. Without `--cloud-build` the image is built locally with Docker. To deploy elsewhere without touching `stoa-api`, set `STOA_API_SERVICE=<name>` (and delete that service afterwards).
+
+In normal running nobody types these commands: `deploy-api.yml` runs the same script whenever a new champion is published.
+
 ### Interactive live dashboard and hourly forecast playback
 
 The main demo is the Explore page at [/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore) ([docs/dashboard/explore.md](docs/dashboard/explore.md)). It runs the four live case studies from presets (the Red Sox at Fenway, Fall Fest on the NEU campus, the Boston Marathon finish and a Melbourne store-siting comparison), with walkers animated on the map, a JuPedSim run at one chokepoint, and replays recorded from real API runs. The write-ups are in [docs/case_studies/](docs/case_studies/). The page described below, at the root of the same service, is the forecasting dashboard.
@@ -899,12 +956,15 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 - Data: ingestion for all three sites; the walking graph with plazas, entrances and inferred crossings; street, shade, event and surroundings features; the hourly table and the training frame for Melbourne; graph and features for NEU Boston and NYC; the Airflow pipelines with validation, drift, alerts, bias slicing and DVC versioning; the per-minute archive (including a 15-minute Cloud Run Job + Cloud Scheduler); CI. The state of each gap from the pipeline review is in [docs/pipeline/gaps_and_changes.md](docs/pipeline/gaps_and_changes.md).
 - Model: the flow model with its baseline ladder, tuning, selection on accuracy and bias, holdout precincts, the NYC cross-city test, the calibration curve, bias mitigation, gates, the MLflow registry with promotion and rollback, result emails, and training from GitHub Actions (`stoa_train`).
 - Serving & Dashboard: FastAPI inference service (`stoa-api`) deployed on Cloud Run with CI deploy, smoke tests, and rollback ([docs/api/deployment.md](docs/api/deployment.md)); interactive live forecasting & map simulation dashboard (`stoa-dashboard`) live on Cloud Run, with the Explore page as the main demo ([https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore)).
-- Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
+- Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api` for Melbourne, `stoa-api-boston`, `stoa-api-manhattan`, `stoa-api-sandbox` for boxes drawn on the map, `stoa-microsim`, `stoa-dashboard`, `stoa-minute-feed`).
 - Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 
 - Path segmentation (NEU campus): a U-Net trained from scratch on OSM-derived labels over MassGIS 2025 leaf-off imagery, evaluated on held-out blocks, with detected paths written as unconfirmed candidates and an augmented graph copy. The informal-path recall criterion (>= 0.7) is not met (0.45); the default graph stays OSM-only ([docs/models/segmentation.md](docs/models/segmentation.md)).
 
-**Planned:** an LLM intake agent, crowd simulation beyond Melbourne Park, and viewshed.
+- Simulation and visibility beyond Melbourne Park: forecast-mode walkers for events, zone walkers for campus fairs and races, JuPedSim at a chosen chokepoint on Cloud Run, and the viewshed engine behind store siting ([docs/case_studies/](docs/case_studies/)).
+- LLM intake: a planner's event description becomes a structured event spec with evidence for every value, evaluated at 97.9% field accuracy ([docs/agents/eval_set_plan.md](docs/agents/eval_set_plan.md)); local knowledge becomes an adjustment whose strength the planner picks.
+
+**Not built:** the planning assistant (an LLM that runs scenarios by calling the tools in turn) is Tier 2 and wasn't started; the chat answers with intake only, and narration of results isn't wired into the pages.
 
 ## Ground rules
 

@@ -159,7 +159,10 @@ print(",".join(dict.fromkeys(u.rstrip("/") for u in urls if isinstance(u, str) a
 }
 
 # --- 0. Preflight: what a fresh machine needs, said plainly instead of failing half way.
-for tool in gcloud docker git python3 curl; do
+# Docker is needed only for a local build: --plan, --cloud-build and --image never call it.
+tools=(gcloud git python3 curl)
+if ! "$plan_only" && ! "$cloud_build" && [ -z "$image_tag" ]; then tools+=(docker); fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || die "$tool isn't installed (docs/api/deployment.md lists what to install)"
 done
 # --limit=1, and `|| true`: under pipefail, `| head -1` could kill gcloud with SIGPIPE and stop

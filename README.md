@@ -1,6 +1,6 @@
 # Stoa
 
-**Live Dashboard:** [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app)
+**Live demo (Explore):** [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore). Pick Melbourne, Boston or Manhattan, or draw a box anywhere, then run an ordinary day, an event or store siting from the presets. Recorded replays of the case studies, which play without live calls: [Red Sox](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=redsox-2026-09-22), [Boston Marathon](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=boston-marathon-2026), [Melbourne store siting](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=melbourne-store-siting).
 
 Stoa predicts where people walk, how many, and when, on every path of a site. Planners can test a change ("close this path", "add an entrance", "it's game day") before building it, and store owners can see the hourly pass-by at a candidate storefront and how many of those people can see it.
 
@@ -654,6 +654,8 @@ The full write-up, with every group and the trade-offs: [docs/bias/model_bias.md
 
 ### Interactive live dashboard and hourly forecast playback
 
+The main demo is the Explore page at [/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore) ([docs/dashboard/explore.md](docs/dashboard/explore.md)). It runs the four live case studies from presets (the Red Sox at Fenway, Fall Fest on the NEU campus, the Boston Marathon finish and a Melbourne store-siting comparison), with walkers animated on the map, a JuPedSim run at one chokepoint, and replays recorded from real API runs. The write-ups are in [docs/case_studies/](docs/case_studies/). The page described below, at the root of the same service, is the forecasting dashboard.
+
 The live web dashboard is hosted on Cloud Run at [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app) (`src/dashboard/`). It connects directly to the live `stoa-api` service (auto-discovered via `/api-config.json` from `STOA_API_URL` in `src/dashboard/serve.py`) and ships with no hardcoded default predictions, dates, or landmarks:
 
 - **On-demand user forecasting:** Users choose a **Date** within Open-Meteo's forecast window (past 92 days to next 16 days), **Time Window** (single hour, custom hour range, or full 24-hour forecast playback), **Location(s)** (click markers on the interactive OpenStreetMap Leaflet map, search/toggle sensor or segment chips from `GET /locations`, or enter custom `segment_id`s), and **Model Variant** (`rich` or `portable` from `GET /model`), then run live `POST /predict` requests directly against `stoa-api`.
@@ -896,7 +898,7 @@ Details and caveats are in [`docs/data_cards/`](docs/data_cards/) and [`docs/dat
 **Done:**
 - Data: ingestion for all three sites; the walking graph with plazas, entrances and inferred crossings; street, shade, event and surroundings features; the hourly table and the training frame for Melbourne; graph and features for NEU Boston and NYC; the Airflow pipelines with validation, drift, alerts, bias slicing and DVC versioning; the per-minute archive (including a 15-minute Cloud Run Job + Cloud Scheduler); CI. The state of each gap from the pipeline review is in [docs/pipeline/gaps_and_changes.md](docs/pipeline/gaps_and_changes.md).
 - Model: the flow model with its baseline ladder, tuning, selection on accuracy and bias, holdout precincts, the NYC cross-city test, the calibration curve, bias mitigation, gates, the MLflow registry with promotion and rollback, result emails, and training from GitHub Actions (`stoa_train`).
-- Serving & Dashboard: FastAPI inference service (`stoa-api`) deployed on Cloud Run with CI deploy, smoke tests, and rollback ([docs/api/deployment.md](docs/api/deployment.md)); interactive live forecasting & map simulation dashboard (`stoa-dashboard`) live on Cloud Run ([https://stoa-dashboard-v7azbc7y7a-ue.a.run.app](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app)).
+- Serving & Dashboard: FastAPI inference service (`stoa-api`) deployed on Cloud Run with CI deploy, smoke tests, and rollback ([docs/api/deployment.md](docs/api/deployment.md)); interactive live forecasting & map simulation dashboard (`stoa-dashboard`) live on Cloud Run, with the Explore page as the main demo ([https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore)).
 - Infrastructure: a shared Airflow and MLflow server on a GCP VM ([docs/pipeline/cloud_vm.md](docs/pipeline/cloud_vm.md)) and serverless Cloud Run services (`stoa-api`, `stoa-dashboard`, `stoa-minute-feed`).
 - Simulation: observed crowds leaving Melbourne Park after concerts, route-sampling walkers fitted to them, and a JuPedSim microsimulation around one sensor ([docs/simulation/observed_egress.md](docs/simulation/observed_egress.md)).
 

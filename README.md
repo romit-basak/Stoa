@@ -74,7 +74,7 @@ Numbers in the first column are the sections of the model deployment guidelines.
 | 6.1 Deployment scripts | `ops/gcp/deploy_api.sh`, `rollback_api.sh`, `smoke_api.sh`, `deploy_lock.sh`; the other services' scripts are in `ops/gcp/` ([Explore services](docs/api/deployment.md#explore-services)) |
 | 6.4 Environment configuration | `ops/gcp/api.Dockerfile` and `ops/gcp/api-requirements.txt` (the API image); `Dockerfile` and `docker-compose.yaml` (Airflow, MLflow and the pipelines) |
 | 6.5 Logs and monitoring | JSON logs to Cloud Logging with a summary of every prediction (`src/api/prediction_log.py`); Cloud Monitoring uptime check, alert policies and log-based metrics set up by `ops/gcp/monitoring_setup.sh` (`ops/gcp/monitoring/`). [Logs and monitoring](docs/api/deployment.md#logs-and-monitoring) |
-| 7 Video | The deployment from a fresh Debian container, recorded with the steps below: **link to be added** |
+| 7 Video | The deployment from a fresh Debian container, recorded with the steps below: [youtu.be/fd6JroflzLE](https://youtu.be/fd6JroflzLE) |
 | Rollback, tested | `ops/gcp/rollback_api.sh`; a staged test on 4 December 2026 showed a bad candidate never taking traffic, and one that failed live rolled back in 19 s ([Staged bad-canary test](docs/api/deployment.md#staged-bad-canary-test-4-december-2026)) |
 
 ## Quickstart

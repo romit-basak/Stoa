@@ -39,6 +39,7 @@ from src.agents.event_spec import (
 )
 from src.agents.fields import Source, Sourced
 from src.agents.places import ConfirmedPlace, Place, PlaceQuery
+from src.api.sim_slot import simulation_slot
 from src.scenarios.new_ids import is_new_id, owner
 
 MAX_MAP_FEATURES = 5000
@@ -1150,10 +1151,13 @@ def router(get_deps: Callable[[], AgentDeps]) -> APIRouter:
         try:
             if ids:
                 a.session.confirm_segments(ids)
-            return tools.run_walkers(
-                a.session,
-                tools.RunWalkers(scenario_id=a.scenario_id, segment_ids=ids or None),
-            )
+            with simulation_slot():
+                return tools.run_walkers(
+                    a.session,
+                    tools.RunWalkers(
+                        scenario_id=a.scenario_id, segment_ids=ids or None
+                    ),
+                )
         except tools.ToolError as e:
             raise HTTPException(422, str(e)) from e
 

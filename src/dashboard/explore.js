@@ -115,9 +115,20 @@
       opts.body = JSON.stringify(body);
     }
     let res;
+    const started = Date.now();
     try {
       res = await fetch(base + path, opts);
     } catch (e) {
+      // Cloud Run's timeout answer (504 after 900 s) carries no CORS headers, so the browser
+      // reports it as a failed fetch. A long wait before the failure is that, not the network.
+      const mins = (Date.now() - started) / 60000;
+      if (mins >= 1) {
+        throw new ApiError(
+          `No answer after ${Math.round(mins)} minutes: the run probably timed out on the server, ` +
+            "often because another simulation was running there. Try again, or play a recorded replay.",
+          504,
+        );
+      }
       throw new ApiError(`Couldn't reach the API (${e.message}).`, 0);
     }
     const txt = await res.text();

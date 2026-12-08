@@ -128,6 +128,8 @@ This sets the session's event from the page's form. Everything typed is the user
 
 It returns the scenario (agent_api.md), with each field's source. Then call `POST /walkers` as in agent_api.md.
 
+**One crowd simulation at a time.** Each API instance runs one `POST /walkers` or `POST /fair` at a time (`src/api/sim_slot.py`). Runs that overlapped used to share the CPU until one hit Cloud Run's 900 s timeout (issue #163). A request that arrives while another is running gets `429` straight away, with a `detail` the page shows and `Retry-After: 60`. A run from a page that was reloaded keeps the slot until it finishes.
+
 ## Local knowledge
 
 ### `POST /agent/sessions/{session_id}/knowledge`

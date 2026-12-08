@@ -260,3 +260,13 @@ def test_a_race_reports_stations_and_skips_finishers_in_zone_counts(monkeypatch)
     assert "on_campus_share" not in b["inputs"]
     assert all(z["stalls"] == [] and z["spots"] for z in b["zones"])
     assert sum(z["chose_it"] for z in b["zones"]) >= 200
+
+
+def test_a_fair_waits_for_no_other_simulation(client):
+    from src.api import sim_slot
+
+    with sim_slot.simulation_slot():
+        r = client.post("/agent/sessions/s1/fair", json={"event": "fair_test"})
+    assert r.status_code == 429 and "Another crowd simulation" in r.json()["detail"]
+    r = client.post("/agent/sessions/s1/fair", json={"event": "fair_test"})
+    assert r.status_code == 200

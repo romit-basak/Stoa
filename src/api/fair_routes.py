@@ -31,6 +31,8 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.api.sim_slot import simulation_slot
+
 NAME = re.compile(r"^[a-z0-9_]{1,64}$")
 
 PLANNING = (
@@ -459,7 +461,8 @@ def router(
             }
             s = dataclasses.replace(s, cfg={**s.cfg, "behaviour": behaviour})
         record: list = []
-        result = ce.run_once(s, crowd, share, live["t_split"], seed, record=record)
+        with simulation_slot():
+            result = ce.run_once(s, crowd, share, live["t_split"], seed, record=record)
         chose: dict[str, int] = defaultdict(int)
         seen: set[tuple[int, str]] = set()
         for att, frm, to, *_ in record:

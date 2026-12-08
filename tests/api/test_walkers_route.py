@@ -97,3 +97,17 @@ def test_the_ui_route_does_not_spend_the_models_budget(monkeypatch):
     for _ in range(4):  # more than a turn's 3 model runs
         assert c.post(f"/agent/sessions/{sid}/walkers", json={}).status_code == 200
     assert agent.sessions.get(sid).session.runs == 0
+
+
+def test_a_second_run_while_one_is_running_gets_429_and_runs_nothing(monkeypatch):
+    from src.api import sim_slot
+
+    agent, c = make(True, monkeypatch)
+    sid = new(c)
+    with_event(agent, sid, spec())
+    with sim_slot.simulation_slot():
+        r = c.post(f"/agent/sessions/{sid}/walkers", json={})
+    assert r.status_code == 429 and "Another crowd simulation" in r.json()["detail"]
+    assert r.headers["retry-after"] == "60"
+    assert agent.runtime.calls == []
+    assert c.post(f"/agent/sessions/{sid}/walkers", json={}).status_code == 200

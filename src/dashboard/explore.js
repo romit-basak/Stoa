@@ -1282,13 +1282,11 @@
         if (v > 0) shares[inp.dataset.mode] = v / 100;
       }
     });
-    if (any) {
-      if (Math.abs(total - 100) > 0.6) {
-        msg(out, "The arrival shares you typed must add up to 100, or leave them all empty for the labelled defaults.", "error");
-        return;
-      }
-      body.arrival_modes = shares;
+    if (!any || Math.abs(total - 100) > 0.6) {
+      msg(out, "Enter how guests arrive: the shares must add up to 100.", "error");
+      return;
     }
+    body.arrival_modes = shares;
     $("evSubmit").disabled = true;
     msg(out, "Setting the event", "notice");
     try {

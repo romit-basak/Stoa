@@ -1,5 +1,5 @@
 # Stoa
-
+  
 **Live demo (Explore):** [https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore). Pick Melbourne, Boston or Manhattan, or draw a box anywhere, then run an ordinary day, an event or store siting from the presets. Recorded replays of the case studies, which play without live calls: [Red Sox](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=redsox-2026-09-22), [Boston Marathon](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=boston-marathon-2026), [Melbourne store siting](https://stoa-dashboard-v7azbc7y7a-ue.a.run.app/explore?replay=melbourne-store-siting).
 
 Stoa predicts where people walk, how many, and when, on every path of a site. Planners can test a change ("close this path", "add an entrance", "it's game day") before building it, and store owners can see the hourly pass-by at a candidate storefront and how many of those people can see it.
